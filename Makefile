@@ -559,7 +559,7 @@ gotestsum: ## Download gotestsum locally if necessary.
 .PHONY: test-clean
 test-clean: gotestsum ## Clean the go test cache
 	@echo "Cleaning test cache"
-	@mkdir -p $(TEST_LOGS_DIR)
+	@mkdir -p $(TEST_LOGS_DIR) $(COVERAGE_DIR)
 	go clean -testcache
 
 
