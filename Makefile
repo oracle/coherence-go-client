@@ -1,5 +1,5 @@
 # ----------------------------------------------------------------------------------------------------------------------
-# Copyright (c) 2021, 2025 Oracle and/or its affiliates.
+# Copyright (c) 2021, 2026 Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 #
@@ -85,7 +85,8 @@ DOCKER_COMPOSE:=$(shell type -p docker-compose || echo docker compose)
 # Options to append to the Maven command
 # ----------------------------------------------------------------------------------------------------------------------
 MAVEN_OPTIONS ?= -Dmaven.wagon.httpconnectionManager.ttlSeconds=25 -Dmaven.wagon.http.retryHandler.count=3
-MAVEN_BUILD_OPTS :=$(USE_MAVEN_SETTINGS) -Drevision=$(MVN_VERSION) -Dcoherence.version=$(COHERENCE_VERSION) -Dcoherence.group.id=$(COHERENCE_GROUP_ID) $(MAVEN_OPTIONS)
+MAVEN_SNAPSHOT_OPTIONS := $(if $(filter %-SNAPSHOT,$(COHERENCE_VERSION)),-U)
+MAVEN_BUILD_OPTS :=$(USE_MAVEN_SETTINGS) $(MAVEN_SNAPSHOT_OPTIONS) -Drevision=$(MVN_VERSION) -Dcoherence.version=$(COHERENCE_VERSION) -Dcoherence.group.id=$(COHERENCE_GROUP_ID) $(MAVEN_OPTIONS)
 
 CURRDIR := $(shell pwd)
 GOROOT=$(shell go env GOROOT)
@@ -532,7 +533,7 @@ profile-near-cache: ## Run Near Cache Profile Tests
 # ----------------------------------------------------------------------------------------------------------------------
 .PHONY: test-coherence-startup
 test-coherence-startup: ## Startup standalone cluster
-	scripts/startup-clusters.sh $(TEST_LOGS_DIR) $(CLUSTER_PORT) $(COHERENCE_GROUP_ID) ${COHERENCE_VERSION}
+	scripts/startup-clusters.sh $(TEST_LOGS_DIR) $(CLUSTER_PORT) $(COHERENCE_GROUP_ID) $(COHERENCE_VERSION)
 	@echo "Clusters started up"
 
 # ----------------------------------------------------------------------------------------------------------------------

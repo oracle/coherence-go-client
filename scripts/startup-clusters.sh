@@ -1,7 +1,7 @@
 #!/bin/bash
 
 #
-# Copyright (c) 2022, 2023 Oracle and/or its affiliates.
+# Copyright (c) 2022, 2026 Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 #
@@ -25,11 +25,16 @@ if [ "$COHERENCE_GROUP_ID" == "com.oracle.coherence" ] ; then
    PROFILE="-P commercial"
 fi
 
+MAVEN_SNAPSHOT_OPTIONS=()
+if [[ "$COHERENCE_VERSION" == *-SNAPSHOT ]]; then
+  MAVEN_SNAPSHOT_OPTIONS=(-U)
+fi
+
 COHERENCE_STARTUP="-Dcoherence.wka=127.0.0.1 -Dcoherence.ttl=0 -Dcoherence.clusterport=${CLUSTER_PORT} -D${TAG} -Dcoherence.management.http=all -Dcoherence.management.http.port=0"
 
 set -x
 echo "Generating Classpath..."
-CP=`mvn -f java/coherence-go-test/pom.xml dependency:build-classpath -Dcoherence.group.id=${COHERENCE_GROUP_ID} -Dcoherence.version=${COHERENCE_VERSION} ${PROFILE} | sed -ne '/Dependencies classpath/,$ p' | sed '/INFO/d'`
+CP=$(mvn "${MAVEN_SNAPSHOT_OPTIONS[@]}" -f java/coherence-go-test/pom.xml dependency:build-classpath -Dcoherence.group.id="${COHERENCE_GROUP_ID}" -Dcoherence.version="${COHERENCE_VERSION}" ${PROFILE} | sed -ne '/Dependencies classpath/,$ p' | sed '/INFO/d')
 
 echo "Starting $CLUSTERS clusters..."
 for i in $(seq 1 $CLUSTERS)

@@ -24,6 +24,7 @@ jobs:
     uses: ./.github/workflows/coherence-releases.yaml
 
   build:
+    name: ${{ matrix.release.version }} / Go ${{ matrix.go-version }}
     needs: releases
     runs-on: ubuntu-22.04
     env:

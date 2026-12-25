@@ -62,7 +62,8 @@ func RunNSTestWithNamedMap(ctx context.Context, g *gomega.WithT, session *cohere
 
 	value, err := namedMap.Get(ctx, "one")
 	g.Expect(err).NotTo(gomega.HaveOccurred())
-	g.Expect(value).To(gomega.PointTo(gomega.Equal("ONE")))
+	g.Expect(value).NotTo(gomega.BeNil())
+	g.Expect(*value).To(gomega.Equal("ONE"))
 
 	size, err := namedMap.Size(ctx)
 	g.Expect(err).To(gomega.Not(gomega.HaveOccurred()))

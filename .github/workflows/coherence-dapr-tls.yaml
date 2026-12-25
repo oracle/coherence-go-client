@@ -3,9 +3,9 @@
 # https://oss.oracle.com/licenses/upl.
 
 # ---------------------------------------------------------------------------
-# Coherence Go Client GitHub Actions CI build Queues
+# Coherence Go Client GitHub Actions CI build DAPR TLS
 # ---------------------------------------------------------------------------
-name: CI Queues
+name: CI DAPR TLS
 
 on:
   workflow_dispatch:
@@ -24,6 +24,7 @@ jobs:
     uses: ./.github/workflows/coherence-releases.yaml
 
   build:
+    name: ${{ matrix.release.version }} / Go ${{ matrix.go-version }}
     needs: releases
     runs-on: ubuntu-22.04
     env:
@@ -34,9 +35,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        release: ${{ fromJSON(needs.releases.outputs.grpc) }}
+        release: ${{ fromJSON(needs.releases.outputs.dapr) }}
         go-version:
-          - 1.26.x
           - 1.27.x
 
 #   Checkout the source, we need a depth of zero to fetch all of the history otherwise
@@ -46,7 +46,7 @@ jobs:
       with:
         fetch-depth: 0
 
-    - name: Set up JDK 17 for Build
+    - name: Set up JDK for Build
       uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # actions/setup-java@v6.3.0
       with:
         java-version: ${{ matrix.release.jdk }}
@@ -72,10 +72,11 @@ jobs:
       with:
         go-version: '${{ matrix.go-version }}'
 
-    - name: E2E Queue Tests
+    - name: Test DAPR
       shell: bash
       run: |
-        INCLUDE_LONG_RUNNING=true PROFILES="${PROFILES},queues" make build-test-images test-e2e-standalone-queues
+        PROFILES="${PROFILES},secure" make certs build-test-images test-cluster-startup test-dapr-tls
+        make test-cluster-shutdown
 
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
       if: failure()
