@@ -1,0 +1,41 @@
+# Copyright 2026 Oracle Corporation and/or its affiliates.
+# Licensed under the Universal Permissive License v 1.0 as shown at
+# https://oss.oracle.com/licenses/upl.
+
+name: Resolve Coherence CE releases
+
+on:
+  workflow_call:
+    outputs:
+      startup_only:
+        value: ${{ jobs.resolve.outputs.startup_only }}
+      grpc:
+        value: ${{ jobs.resolve.outputs.grpc }}
+      dapr:
+        value: ${{ jobs.resolve.outputs.dapr }}
+      topics:
+        value: ${{ jobs.resolve.outputs.topics }}
+      perf:
+        value: ${{ jobs.resolve.outputs.perf }}
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      startup_only: ${{ steps.releases.outputs.startup_only }}
+      grpc: ${{ steps.releases.outputs.grpc }}
+      dapr: ${{ steps.releases.outputs.dapr }}
+      topics: ${{ steps.releases.outputs.topics }}
+      perf: ${{ steps.releases.outputs.perf }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+      - name: Select the latest patch of each supported line
+        id: releases
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --retry 5 --max-time 30 \
+            https://repo.maven.apache.org/maven2/com/oracle/coherence/ce/coherence/maven-metadata.xml |
+            python3 scripts/coherence-releases.py >> "$GITHUB_OUTPUT"

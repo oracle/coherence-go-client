@@ -10,9 +10,6 @@ name: CI-Examples Jakarta - v1.2.2
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - '*'
 
 permissions:
   contents: read

@@ -1,4 +1,4 @@
-# Copyright 2022, 2025 Oracle Corporation and/or its affiliates.
+# Copyright 2022, 2026 Oracle Corporation and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -10,24 +10,26 @@ name: Resolver Compatability Multiple
 on:
   workflow_dispatch:
   push:
-    branches:
-      - '*'
+    branches-ignore:
+      - gh-pages
 
 permissions:
   contents: read
 
 jobs:
+  releases:
+    uses: ./.github/workflows/coherence-releases.yaml
+
   build:
+    needs: releases
     runs-on: ubuntu-22.04
     env:
+      COHERENCE_VERSION: ${{ matrix.release.version }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     strategy:
       fail-fast: false
       matrix:
-        coherenceVersion:
-          - 22.06.13
-          - 25.03.2
-          - 14.1.2-0-3
+        release: ${{ fromJSON(needs.releases.outputs.grpc) }}
         go-version:
           - 1.26.x
           - 1.27.x
@@ -42,7 +44,7 @@ jobs:
     - name: Set up JDK
       uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # actions/setup-java@v6.3.0
       with:
-        java-version: '17'
+        java-version: ${{ matrix.release.jdk }}
         distribution: 'zulu'
 
     - name: Cache Go Modules
@@ -68,11 +70,10 @@ jobs:
     - name: Discovery Compatability Tests
       shell: bash
       run: |
-        export COHERENCE_VERSION=${{ matrix.coherenceVersion }}
-        make clean test-clean test-resolver-cluster
+        make test-resolver-cluster
 
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
       if: failure()
       with:
-        name: test-output-${{ matrix.go-version }}-${{ matrix.coherenceVersion }}
+        name: test-output-${{ matrix.go-version }}-${{ matrix.release.version }}
         path: build/_output/test-logs

@@ -10,8 +10,8 @@ name: CI DAPR
 on:
   workflow_dispatch:
   push:
-    branches:
-      - '*'
+    branches-ignore:
+      - gh-pages
   schedule:
     # Every day at midnight
     - cron: '0 0 * * *'
@@ -20,18 +20,21 @@ permissions:
   contents: read
 
 jobs:
+  releases:
+    uses: ./.github/workflows/coherence-releases.yaml
+
   build:
+    needs: releases
     runs-on: ubuntu-22.04
     env:
-      COHERENCE_BASE_IMAGE: ${{ matrix.coherenceVersion == '27.01-SNAPSHOT' && 'gcr.io/distroless/java21-debian13' || 'gcr.io/distroless/java17-debian12' }}
+      COHERENCE_VERSION: ${{ matrix.release.version }}
+      COHERENCE_BASE_IMAGE: ${{ matrix.release.base_image }}
+      PROFILES: ${{ matrix.release.profiles }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     strategy:
       fail-fast: false
       matrix:
-        coherenceVersion:
-          - 27.01-SNAPSHOT
-          - 25.03.2
-          - 25.03.3-SNAPSHOT
+        release: ${{ fromJSON(needs.releases.outputs.dapr) }}
         go-version:
           - 1.27.x
 
@@ -42,15 +45,10 @@ jobs:
       with:
         fetch-depth: 0
 
-    - name: Get Docker Images
-      shell: bash
-      run: |
-        docker pull "${COHERENCE_BASE_IMAGE}"
-
     - name: Set up JDK for Build
       uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # actions/setup-java@v6.3.0
       with:
-        java-version: ${{ matrix.coherenceVersion == '27.01-SNAPSHOT' && '21' || '17' }}
+        java-version: ${{ matrix.release.jdk }}
         distribution: 'zulu'
 
     - name: Cache Go Modules
@@ -74,17 +72,14 @@ jobs:
         go-version: '${{ matrix.go-version }}'
 
     - name: Test DAPR
-      env:
-        COH_VERSION: ${{ matrix.coherenceVersion }}
       shell: bash
       run: |
-        go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
-        PROFILES=,jakarta,-javax COHERENCE_VERSION=$COH_VERSION make clean generate-proto generate-proto-v1 build-test-images test-cluster-startup
+        make build-test-images test-cluster-startup
         make test-dapr
         make test-cluster-shutdown
 
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
       if: failure()
       with:
-        name: test-output-${{ matrix.go-version }}-${{ matrix.coherenceVersion }}
+        name: test-output-${{ matrix.go-version }}-${{ matrix.release.version }}
         path: build/_output/test-logs
