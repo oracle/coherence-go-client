@@ -3,6 +3,7 @@
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
+import argparse
 import json
 import re
 import sys
@@ -51,9 +52,12 @@ def resolve(metadata):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Resolve supported Coherence CE releases from Maven metadata.")
+    parser.add_argument("--metadata-file", help="Maven metadata XML file. Defaults to standard input.")
+    args = parser.parse_args()
     try:
-        releases = resolve(ET.parse(sys.stdin))
-    except (ET.ParseError, ValueError) as error:
+        releases = resolve(ET.parse(args.metadata_file or sys.stdin))
+    except (OSError, ET.ParseError, ValueError) as error:
         sys.exit(str(error))
     matrices = {
         "startup_only": [entry for entry in releases if not entry["grpc"]],

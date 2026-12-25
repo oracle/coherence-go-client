@@ -36,6 +36,8 @@ jobs:
         id: releases
         shell: bash
         run: |
-          curl --fail --silent --show-error --retry 5 --max-time 30 \
-            https://repo.maven.apache.org/maven2/com/oracle/coherence/ce/coherence/maven-metadata.xml |
-            python3 scripts/coherence-releases.py >> "$GITHUB_OUTPUT"
+          metadata_file="$RUNNER_TEMP/coherence-metadata.xml"
+          curl --fail --silent --show-error --retry 5 --max-time 30 --proto '=https' \
+            --output "$metadata_file" \
+            https://repo.maven.apache.org/maven2/com/oracle/coherence/ce/coherence/maven-metadata.xml
+          python3 scripts/coherence-releases.py --metadata-file "$metadata_file" >> "$GITHUB_OUTPUT"

@@ -1,7 +1,7 @@
 #!/bin/bash
 
 #
-# Copyright (c) 2022, Oracle and/or its affiliates.
+# Copyright (c) 2022, 2026 Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 #
@@ -25,5 +25,6 @@ case "$(uname -s)-$(uname -m)" in
 esac
 
 archive="protoc-${version}-${platform}.zip"
-curl -fL -o "${tools_directory}/${archive}" "https://github.com/protocolbuffers/protobuf/releases/download/v${version}/${archive}"
+curl --proto '=https' --proto-redir '=https' -fL \
+   -o "${tools_directory}/${archive}" "https://github.com/protocolbuffers/protobuf/releases/download/v${version}/${archive}"
 unzip -od "${tools_directory}" "${tools_directory}/${archive}"
