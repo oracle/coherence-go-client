@@ -74,7 +74,7 @@ jobs:
         run: docker logs coherence-ce
 
   fixtures:
-    name: Fixture gRPC ${{ matrix.release.version }} / Go ${{ matrix.go-version }}
+    name: ${{ matrix.suite }} fixtures ${{ matrix.release.version }} / Go ${{ matrix.go-version }}
     needs: releases
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -83,6 +83,7 @@ jobs:
       matrix:
         release: ${{ fromJSON(needs.releases.outputs.grpc) }}
         go-version: [1.26.x, 1.27.x]
+        suite: [Plaintext, TLS]
     env:
       COHERENCE_VERSION: ${{ matrix.release.version }}
       COHERENCE_BASE_IMAGE: ${{ matrix.release.base_image }}
@@ -104,15 +105,19 @@ jobs:
           cache-dependency-path: java/**/pom.xml
 
       - name: Standalone and gRPC V1 tests
+        if: matrix.suite == 'Plaintext'
         run: make build-test-images test-e2e-standalone test-v1-base
 
       - name: Near-cache profiling
+        if: matrix.suite == 'Plaintext'
         run: make profile-near-cache
 
       - name: Scoped tests
+        if: matrix.suite == 'Plaintext'
         run: PROFILES="${PROFILES},scope" make build-test-images test-e2e-standalone-scope
 
       - name: TLS via environment
+        if: matrix.suite == 'TLS'
         env:
           SECURE: env
           COHERENCE_IGNORE_INVALID_CERTS: 'true'
@@ -122,6 +127,7 @@ jobs:
         run: PROFILES="${PROFILES},secure" make certs build-test-images test-e2e-standalone
 
       - name: Scoped TLS via session options and tls.Config
+        if: matrix.suite == 'TLS'
         env:
           COHERENCE_IGNORE_INVALID_CERTS_OPTION: 'true'
           COHERENCE_TLS_CERTS_PATH_OPTION: ${{ github.workspace }}/test/utils/certs/guardians-ca.crt
@@ -135,5 +141,5 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
         if: failure()
         with:
-          name: fixture-logs-${{ matrix.release.version }}-${{ matrix.go-version }}
+          name: fixture-logs-${{ matrix.suite }}-${{ matrix.release.version }}-${{ matrix.go-version }}
           path: build/_output/test-logs
