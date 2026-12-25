@@ -766,7 +766,7 @@ func executeInvokeAllFilterOrKeysV1[K comparable, V any, R any](ctx context.Cont
 
 	if err != nil {
 		ch <- &StreamedEntry[K, R]{Err: err}
-		close(ch)
+		return
 	}
 
 	getStreamedEntry[K, V, R](bc, ch, chInvoke)
@@ -779,7 +779,7 @@ func executeInvokeAllFilterOrKeysV1Value[K comparable, V any, R any](ctx context
 
 	if err != nil {
 		ch <- &StreamedValue[R]{Err: err}
-		close(ch)
+		return
 	}
 
 	getStreamedValuesWithEntry[K, V, R](bc, ch, chInvoke)
@@ -791,7 +791,7 @@ func executeInvokeEntrySetFilterV1[K comparable, V any](ctx context.Context, bc 
 
 	if err != nil {
 		ch <- &StreamedEntry[K, V]{Err: err}
-		close(ch)
+		return
 	}
 
 	getStreamedEntries[K, V](bc, ch, chInvoke)
@@ -803,7 +803,7 @@ func executeKeySetFilterV1[K comparable, V any](ctx context.Context, bc *baseCli
 
 	if err != nil {
 		ch <- &StreamedKey[K]{Err: err}
-		close(ch)
+		return
 	}
 
 	getStreamedKeys[K, V](bc, ch, chInvoke)
@@ -815,7 +815,7 @@ func executeValuesFilterV1[K comparable, V any](ctx context.Context, bc *baseCli
 
 	if err != nil {
 		ch <- &StreamedValue[V]{Err: err}
-		close(ch)
+		return
 	}
 
 	getStreamedValuesWithValue[K, V, V](bc, ch, chInvoke)
@@ -831,19 +831,16 @@ func getStreamedEntries[K comparable, V any](bc *baseClient[K, V], chResponse ch
 	for v := range ch {
 		if v.Err != nil {
 			chResponse <- &StreamedEntry[K, V]{Err: v.Err}
-			close(chResponse)
 			return
 		}
 
 		// deserialize key and value
 		if key, err = bc.keySerializer.Deserialize(v.Key); err != nil {
 			chResponse <- &StreamedEntry[K, V]{Err: err}
-			close(chResponse)
 			return
 		}
 		if value, err = bc.valueSerializer.Deserialize(v.Value); err != nil {
 			chResponse <- &StreamedEntry[K, V]{Err: err}
-			close(chResponse)
 			return
 		}
 
@@ -860,13 +857,11 @@ func getStreamedKeys[K comparable, V any](bc *baseClient[K, V], chResponse chan 
 	for v := range ch {
 		if v.Err != nil {
 			chResponse <- &StreamedKey[K]{Err: v.Err}
-			close(chResponse)
 			return
 		}
 		// deserialize key
 		if key, err = bc.keySerializer.Deserialize(v.Key); err != nil {
 			chResponse <- &StreamedKey[K]{Err: err}
-			close(chResponse)
 			return
 		}
 
@@ -897,7 +892,6 @@ func getStreamedEntry[K comparable, V any, R any](bc *baseClient[K, V], chRespon
 
 		if key, err = bc.keySerializer.Deserialize(v.Key); err != nil {
 			chResponse <- &StreamedEntry[K, R]{Err: err}
-			close(chResponse)
 			return
 		}
 
@@ -925,7 +919,6 @@ func getStreamedValuesWithEntry[K comparable, V any, R any](bc *baseClient[K, V]
 	for v := range ch {
 		if v.Err != nil {
 			chResponse <- &StreamedValue[R]{Err: v.Err}
-			close(chResponse)
 			return
 		}
 
@@ -933,7 +926,6 @@ func getStreamedValuesWithEntry[K comparable, V any, R any](bc *baseClient[K, V]
 		resultSerializer := NewSerializer[R](bc.format)
 		if value, err = resultSerializer.Deserialize(v.Value); err != nil {
 			chResponse <- &StreamedValue[R]{Err: err}
-			close(chResponse)
 			return
 		}
 
@@ -954,7 +946,6 @@ func getStreamedValuesWithValue[K comparable, V any, R any](bc *baseClient[K, V]
 	for v := range ch {
 		if v.Err != nil {
 			chResponse <- &StreamedValue[R]{Err: v.Err}
-			close(chResponse)
 			return
 		}
 
@@ -962,7 +953,6 @@ func getStreamedValuesWithValue[K comparable, V any, R any](bc *baseClient[K, V]
 		resultSerializer := NewSerializer[R](bc.format)
 		if value, err = resultSerializer.Deserialize(v.Value); err != nil {
 			chResponse <- &StreamedValue[R]{Err: err}
-			close(chResponse)
 			return
 		}
 

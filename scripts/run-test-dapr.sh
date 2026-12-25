@@ -39,16 +39,13 @@ docker ps
 
 if [ "$OS" == "Linux" ]; then
    wget -q https://raw.githubusercontent.com/dapr/cli/master/install/install.sh -O - | /bin/bash
-   curl -sL https://raw.githubusercontent.com/oracle/coherence-cli/main/scripts/install.sh | bash
-   cohctl version
-   # Wait for coherence
-   cohctl monitor health -e http://127.0.0.1:6676/,http://127.0.0.1:6677/ -T 120 -w -I
-   cohctl add cluster default -u http://127.0.0.1:30000/management/coherence/cluster
-   cohctl version
 else
    echo "Assuming installed"
    type dapr
 fi
+
+curl --fail --fail-early --silent --show-error --retry 24 --retry-all-errors --retry-delay 5 \
+   --max-time 5 http://127.0.0.1:6676/ready http://127.0.0.1:6677/ready > /dev/null
 
 dapr init
 dapr version
@@ -56,9 +53,10 @@ ls -l ~/.dapr
 
 echo
 echo "Cloning repositories..."
+DAPR_VERSION=$(cd "$DAPR_TEST_DIR/my-dapr-app" && go list -m -f '{{.Version}}' github.com/dapr/dapr)
 cd $DAPR_TEST_HOME
 rm -rf dapr || true
-git clone https://github.com/dapr/dapr.git
+git clone --branch "$DAPR_VERSION" --depth 1 https://github.com/dapr/dapr.git
 cd dapr
 
 # Test with the current go client
@@ -81,8 +79,6 @@ echo "Running Test"
 
 cd $DAPR_TEST_DIR/my-dapr-app
 
-go mod tidy
-
 COMPONENTS=./components/
 if [ "$TLS" == "true" ]; then
   COMPONENTS=./components-tls/
@@ -93,10 +89,13 @@ fi
 
 echo "Running DAPR with component $COMPONENTS"
 
-dapr run --app-id myapp --resources-path $COMPONENTS --log-level debug  -- go run main.go
+dapr run --app-id myapp --resources-path $COMPONENTS --log-level debug -- go run -mod=readonly main.go
 
 # Verify the caches
-cohctl get caches -o wide
+management_password=$(cat "$DAPR_TEST_DIR/../utils/.management-password")
+curl --fail --silent --show-error --config - \
+   http://127.0.0.1:30000/management/coherence/cluster/caches \
+   <<< "user = \"integration-test:$management_password\""
 
 
 

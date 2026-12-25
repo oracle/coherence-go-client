@@ -13,13 +13,15 @@ services:
     environment:
       - COHERENCE_WKA=server1
     ports:
-      - 30000:30000
+      - 127.0.0.1:30000:30000
       - 1408:1408
       - 9612:9612
       - 8080:8080
       - 6676:6676
     volumes:
       - ./certs:/certs
+    secrets:
+      - test-management-password
 
   coherence2:
     hostname: server2
@@ -33,6 +35,12 @@ services:
     ports:
       - 9613:9613
       - 6677:6677
+    secrets:
+      - test-management-password
 
 networks:
   coherence:
+
+secrets:
+  test-management-password:
+    file: .management-password

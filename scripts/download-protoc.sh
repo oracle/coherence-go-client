@@ -12,14 +12,18 @@ if [ $# -ne 1 ] ; then
    exit 1
 fi
 
-export TOOLS_DIRECTORY=$1
-set -e
+set -euo pipefail
 
-if [ "`uname -a | grep Darwin`" ] ; then
-   curl -Lo ${TOOLS_DIRECTORY}/file.zip https://github.com/protocolbuffers/protobuf/releases/download/v3.19.2/protoc-3.19.2-osx-x86_64.zip
-else
-	  curl -Lo ${TOOLS_DIRECTORY}/file.zip https://github.com/protocolbuffers/protobuf/releases/download/v3.19.2/protoc-3.19.2-linux-x86_64.zip
-fi
+tools_directory=$1
+version=37.1
 
-cd ${TOOLS_DIRECTORY}
-unzip -od ${TOOLS_DIRECTORY} ${TOOLS_DIRECTORY}/file.zip
+case "$(uname -s)-$(uname -m)" in
+   Darwin-*) platform=osx-universal_binary ;;
+   Linux-x86_64) platform=linux-x86_64 ;;
+   Linux-aarch64|Linux-arm64) platform=linux-aarch_64 ;;
+   *) echo "Unsupported platform for protoc: $(uname -s)-$(uname -m)" >&2; exit 1 ;;
+esac
+
+archive="protoc-${version}-${platform}.zip"
+curl -fL -o "${tools_directory}/${archive}" "https://github.com/protocolbuffers/protobuf/releases/download/v${version}/${archive}"
+unzip -od "${tools_directory}" "${tools_directory}/${archive}"

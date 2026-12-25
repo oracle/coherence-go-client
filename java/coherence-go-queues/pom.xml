@@ -36,7 +36,9 @@
     <profile>
       <id>jakarta</id>
       <activation>
-        <activeByDefault>false</activeByDefault>
+        <file>
+          <exists>.</exists>
+        </file>
       </activation>
       <dependencies>
         <dependency>

@@ -205,10 +205,12 @@ func RunTestInvocationTimeout(g *gomega.WithT, namedMap coherence.NamedMap[int, 
 	// run a processor to increment the age of people with key 1 and 2
 	ch := coherence.InvokeAllKeys[int, utils.Person, int](ctxNew, namedMap, []int{1}, &processor)
 
+	receivedTimeout := false
 	for se := range ch {
-		// we should get an error due to timeout
-		g.Expect(se.Err).Should(gomega.HaveOccurred())
+		g.Expect(se.Err).To(gomega.MatchError(gomega.ContainSubstring(context.DeadlineExceeded.Error())))
+		receivedTimeout = true
 	}
+	g.Expect(receivedTimeout).To(gomega.BeTrue())
 }
 
 // TestBasicOperationsAgainstMapAndCache runs all tests against NamedMap and NamedCache.

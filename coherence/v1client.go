@@ -167,7 +167,7 @@ func (m *streamManagerV1) ensureStream() (*eventStreamV1, error) {
 
 		// save the server information received
 		m.setServerInfo(response)
-		m.session.debugConnection(getInitDescription(response))
+		m.session.debugConnection("%s", getInitDescription(response))
 
 		// goroutine to handle MapEventResponse instances returned
 		// from event stream
@@ -1131,26 +1131,27 @@ func (m *streamManagerV1) getStreamingResponseKeyAndValue(ctx context.Context, r
 
 	newCtx, cancel := m.session.ensureContext(ctx)
 
-	// this channel will receive entries back from the stream
 	respChannel := waitForStreamingResponse(newCtx, requestType.ch)
 
 	go func() {
 		isFirst := true
 
+		defer close(ch)
 		defer m.cleanupRequest(reqID)
 		if cancel != nil {
 			defer cancel()
 		}
 
-		// nolint:gosimple
+		// nolint:staticcheck
 		for {
 			select {
 			case resp := <-respChannel:
+				if resp.err != nil {
+					ch <- BinaryKeyAndValue{Err: fmt.Errorf(errorFormat, *resp.err)}
+					return
+				}
 				// received a streamed response of type pb1.BinaryKeyAndValue
 				var response = BinaryKeyAndValue{}
-				if resp.err != nil {
-					response.Err = fmt.Errorf(errorFormat, resp.err)
-				}
 
 				if resp.message != nil {
 					// check if we are paged, and it is the first response as this will be the cookie
@@ -1178,7 +1179,6 @@ func (m *streamManagerV1) getStreamingResponseKeyAndValue(ctx context.Context, r
 				}
 
 				if resp.complete {
-					close(ch)
 					return
 				}
 			case <-newCtx.Done():
@@ -1212,20 +1212,22 @@ func (m *streamManagerV1) getStreamingResponseValue(ctx context.Context, request
 	go func() {
 		isFirst := true
 
+		defer close(ch)
 		defer m.cleanupRequest(reqID)
 		if cancel != nil {
 			defer cancel()
 		}
 
-		// nolint:gosimple
+		// nolint:staticcheck
 		for {
 			select {
 			case resp := <-respChannel:
+				if resp.err != nil {
+					ch <- BinaryValue{Err: fmt.Errorf(errorFormat, *resp.err)}
+					return
+				}
 				// received a streamed response of type pb1.BinaryValue
 				var response = BinaryValue{}
-				if resp.err != nil {
-					response.Err = fmt.Errorf(errorFormat, resp.err)
-				}
 
 				if resp.message != nil {
 					// check if we are paged, and it is the first response as this will be the cookie
@@ -1251,7 +1253,6 @@ func (m *streamManagerV1) getStreamingResponseValue(ctx context.Context, request
 				}
 
 				if resp.complete {
-					close(ch)
 					return
 				}
 			case <-newCtx.Done():
@@ -1285,20 +1286,22 @@ func (m *streamManagerV1) getStreamingResponseKey(ctx context.Context, requestTy
 	go func() {
 		isFirst := true
 
+		defer close(ch)
 		defer m.cleanupRequest(reqID)
 		if cancel != nil {
 			defer cancel()
 		}
 
-		// nolint:gosimple
+		// nolint:staticcheck
 		for {
 			select {
 			case resp := <-respChannel:
+				if resp.err != nil {
+					ch <- BinaryKey{Err: fmt.Errorf(errorFormat, *resp.err)}
+					return
+				}
 				// received a streamed response of type pb1.BytesValue
 				var response = BinaryKey{}
-				if resp.err != nil {
-					response.Err = fmt.Errorf(errorFormat, resp.err)
-				}
 
 				if resp.message != nil {
 					// check if we are paged, and it is the first response as this will be the cookie
@@ -1324,7 +1327,6 @@ func (m *streamManagerV1) getStreamingResponseKey(ctx context.Context, requestTy
 				}
 
 				if resp.complete {
-					close(ch)
 					return
 				}
 			case <-newCtx.Done():
@@ -1373,7 +1375,7 @@ func waitForResponse(newCtx context.Context, ch chan responseMessage, ensure ...
 	)
 
 	// wait until we get a complete request, or we time out
-	// nolint:gosimple
+	// nolint:staticcheck
 	for {
 		// wait on the channel
 		select {
@@ -1423,32 +1425,20 @@ func waitForStreamingResponse(newCtx context.Context, ch chan responseMessage) <
 		for {
 			// wait on the channel
 			select {
-			case resp := <-ch:
-				var response = responseMessage{}
-				if resp.err != nil {
-					response.err = resp.err
-				}
-
-				if resp.namedCacheResponse != nil {
-					// unpack the result message if we have valid named cache response
-					response.message = defaultFunction(resp)
-				}
-
-				// write the request to the response channel
-				chMessage <- resp
-				if resp.complete {
+			case resp, ok := <-ch:
+				if !ok {
 					return
 				}
-			case <-newCtx.Done(): // timeout or cancel
-				errDone := newCtx.Err()
-				if !errors.Is(errDone, context.Canceled) {
-					e := fmt.Sprintf("%v", newCtx.Err())
-					chMessage <- responseMessage{
-						err:      &e,
-						complete: true,
-					}
-				}
 
+				select {
+				case chMessage <- resp:
+				case <-newCtx.Done():
+					return
+				}
+				if resp.complete || resp.err != nil {
+					return
+				}
+			case <-newCtx.Done():
 				return
 			}
 		}

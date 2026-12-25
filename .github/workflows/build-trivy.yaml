@@ -27,13 +27,13 @@ jobs:
 #   Checkout the source, we need a depth of zero to fetch all of the history otherwise
 #   the copyright check cannot work out the date of the files from Git.
     steps:
-    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # actions/checkout@v6.0.2
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
       with:
         fetch-depth: 0
 
     - name: Setup oras
       run: |
-        VERSION="1.2.0"
+        VERSION="1.5.0"
         curl -LO "https://github.com/oras-project/oras/releases/download/v${VERSION}/oras_${VERSION}_linux_amd64.tar.gz"
         mkdir -p oras-install/
         tar -zxf oras_${VERSION}_*.tar.gz -C oras-install/

@@ -49,17 +49,17 @@ func TestSubscriberWithFilter(t *testing.T) {
 	log.Println("Subscriber created", sub1)
 
 	go func() {
-		results, err1 := receiveMessages(sub1, expectedCount, timeout, &finished, nil)
+		results, err1 := receiveMessages(ctx, sub1, expectedCount, timeout, &finished, nil)
 		log.Printf("Received %d messages: %v", len(results), results)
-		actualCount.Set(len(results))
 		g.Expect(err1).ShouldNot(gomega.HaveOccurred())
 		g.Expect(results).ShouldNot(gomega.BeEmpty())
 		g.Expect(len(results)).Should(gomega.Equal(10))
+		actualCount.Set(len(results))
 	}()
 
 	utils.Sleep(5)
 
-	go runTestPerson(g, topic1, messageCount)
+	runTestPerson(g, topic1, messageCount)
 
 	utils.Sleep(5)
 
@@ -92,12 +92,12 @@ func TestSubscriberWithTransformer(t *testing.T) {
 	log.Println("Subscriber created", sub1)
 
 	go func() {
-		results, err1 := receiveMessages(sub1, messageCount, timeout, &finished, nil)
-		actualCount.Set(len(results))
+		results, err1 := receiveMessages(ctx, sub1, messageCount, timeout, &finished, nil)
 		log.Printf("Received %d messages: %v", len(results), results)
 		g.Expect(err1).ShouldNot(gomega.HaveOccurred())
 		g.Expect(results).ShouldNot(gomega.BeEmpty())
 		g.Expect(len(results)).Should(gomega.Equal(messageCount))
+		actualCount.Set(len(results))
 	}()
 
 	utils.Sleep(5)
@@ -136,12 +136,12 @@ func TestSubscriberWithTransformerAndFilter(t *testing.T) {
 	log.Println("Subscriber created", sub1)
 
 	go func() {
-		results, err1 := receiveMessages(sub1, 10, time.Second*30, &finished, nil)
-		actualCount.Set(len(results))
+		results, err1 := receiveMessages(ctx, sub1, 10, time.Second*30, &finished, nil)
 		log.Printf("Received %d messages: %v", len(results), results)
 		g.Expect(err1).ShouldNot(gomega.HaveOccurred())
 		g.Expect(results).ShouldNot(gomega.BeEmpty())
 		g.Expect(len(results)).Should(gomega.Equal(10))
+		actualCount.Set(len(results))
 	}()
 
 	utils.Sleep(5)
@@ -244,9 +244,8 @@ func (c *counter) Increment() {
 func TestMultipleSubscribers(t *testing.T) {
 	var (
 		allChannels              = []int32{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
-		g                        = gomega.NewWithT(t)
-		emptySubOptions          []func(*subscriber.Options)
 		emptyPubOptions          []func(*publisher.Options)
+		anonymousOptions         = []func(*subscriber.Options){subscriber.WithMaxMessages(32)}
 		pub23Channels            = []func(*publisher.Options){publisher.WithChannelCount(23)}
 		subGroupOptions          = []func(*subscriber.Options){subscriber.InSubscriberGroup("group1")}
 		subGroupOptions2         = []func(*subscriber.Options){subscriber.InSubscriberGroup("group1"), subscriber.WithMaxMessages(10)}
@@ -255,27 +254,26 @@ func TestMultipleSubscribers(t *testing.T) {
 
 	testCases := []struct {
 		testName        string
-		g               *gomega.WithT
 		subscriberCount int
 		subOptions      []func(*subscriber.Options)
 		pubOptions      []func(*publisher.Options)
 		test            func(testName string, g *gomega.WithT, subscriberCount int, subOptions []func(o *subscriber.Options), pubOptions []func(o *publisher.Options))
 	}{
-		{"SubscribersSubGroup2SubscribersMultiple", g, 2, subGroupOptions2, emptyPubOptions, RunTestMultipleSubscribers},
-		{"SubscribersSubGroup2SubscribersMultipleChannels", g, 2, subGroupOptions2Channels, emptyPubOptions, RunTestMultipleSubscribers},
+		{"SubscribersSubGroup2SubscribersMultiple", 2, subGroupOptions2, emptyPubOptions, RunTestMultipleSubscribers},
+		{"SubscribersSubGroup2SubscribersMultipleChannels", 2, subGroupOptions2Channels, emptyPubOptions, RunTestMultipleSubscribers},
 
-		{"SubscribersSubGroup2Subscribers", g, 2, subGroupOptions, emptyPubOptions, RunTestMultipleSubscribers},
-		{"SubscribersSubGroup6Subscribers", g, 6, subGroupOptions, emptyPubOptions, RunTestMultipleSubscribers},
-		{"SubscribersSubGroup18Subscribers", g, 18, subGroupOptions, emptyPubOptions, RunTestMultipleSubscribers},
-		{"SubscribersSubGroup23Channels12Subscribers", g, 4, subGroupOptions, pub23Channels, RunTestMultipleSubscribers},
+		{"SubscribersSubGroup2Subscribers", 2, subGroupOptions, emptyPubOptions, RunTestMultipleSubscribers},
+		{"SubscribersSubGroup6Subscribers", 6, subGroupOptions, emptyPubOptions, RunTestMultipleSubscribers},
+		{"SubscribersSubGroup18Subscribers", 18, subGroupOptions, emptyPubOptions, RunTestMultipleSubscribers},
+		{"SubscribersSubGroup23Channels12Subscribers", 4, subGroupOptions, pub23Channels, RunTestMultipleSubscribers},
 
-		{"SubscribersNoSubGroup2Subscribers", g, 2, emptySubOptions, emptyPubOptions, RunTestMultipleSubscribers},
-		{"SubscribersNoSubGroup6Subscribers", g, 6, emptySubOptions, emptyPubOptions, RunTestMultipleSubscribers},
-		{"SubscribersNoSubGroup12Subscribers", g, 12, emptySubOptions, emptyPubOptions, RunTestMultipleSubscribers},
+		{"SubscribersNoSubGroup2Subscribers", 2, anonymousOptions, emptyPubOptions, RunTestMultipleSubscribers},
+		{"SubscribersNoSubGroup6Subscribers", 6, anonymousOptions, emptyPubOptions, RunTestMultipleSubscribers},
+		{"SubscribersNoSubGroup12Subscribers", 12, anonymousOptions, emptyPubOptions, RunTestMultipleSubscribers},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.testName, func(t *testing.T) {
-			tc.test(tc.testName, g, tc.subscriberCount, tc.subOptions, tc.pubOptions)
+			tc.test(tc.testName, gomega.NewWithT(t), tc.subscriberCount, tc.subOptions, tc.pubOptions)
 		})
 	}
 }
@@ -284,15 +282,14 @@ func RunTestMultipleSubscribers(testName string, g *gomega.WithT, subscriberCoun
 	subOptions []func(o *subscriber.Options), pubOptions []func(o *publisher.Options)) {
 	var (
 		ctx                = context.Background()
-		receiveCounts      = make([]int, subscriberCount)
+		receiveCounts      = make([]counter, subscriberCount)
 		timeout            = time.Second * 600
 		maxMessages        = 10_000
 		subscriberOptions  = getSubscriberOptions(subOptions...)
 		finished           = false
-		mutex              sync.Mutex
-		wg                 sync.WaitGroup
+		readers            sync.WaitGroup
 		topicName          = fmt.Sprintf("my-topic-%s", testName)
-		hasSubscriberGroup bool
+		hasSubscriberGroup = subscriberOptions.SubscriberGroup != nil
 	)
 
 	session1, topic1 := getSessionAndTopic[utils.Person](g, topicName)
@@ -301,42 +298,43 @@ func RunTestMultipleSubscribers(testName string, g *gomega.WithT, subscriberCoun
 		session1.Close()
 	}()
 
-	wg.Add(subscriberCount)
+	receiveCtx, cancel := context.WithCancel(ctx)
+	defer func() {
+		setFinished(&finished)
+		cancel()
+		readers.Wait()
+	}()
 
-	for i := 0; i < subscriberCount; i++ {
-		go func(subscriberID int) {
-			sub1, err1 := topic1.CreateSubscriber(ctx, subOptions...)
+	for subscriberID := 0; subscriberID < subscriberCount; subscriberID++ {
+		sub1, err := topic1.CreateSubscriber(ctx, subOptions...)
+		g.Expect(err).ShouldNot(gomega.HaveOccurred())
+		log.Println("Subscriber created", sub1)
+
+		readers.Go(func() {
 			defer func() {
 				_ = sub1.Close(ctx)
 			}()
-			g.Expect(err1).ShouldNot(gomega.HaveOccurred())
-			log.Println("Subscriber created", sub1)
 
 			expectedCount := maxMessages
-			if subscriberOptions.SubscriberGroup != nil {
+			if hasSubscriberGroup {
 				// reset expectedCount to 0 which means it will wait for the timeout rather than the count as
 				// with subscriber groups, the messages are only received by one subscriber, not all
 				expectedCount = 0
-				hasSubscriberGroup = true
 			}
 
-			// signal that the subscriber has been created and is ready
-			wg.Done()
-			results, err1 := receiveMessages(sub1, expectedCount, timeout, &finished, &receiveCounts[subscriberID])
-			g.Expect(err1).ShouldNot(gomega.HaveOccurred())
-			mutex.Lock()
-			receiveCounts[subscriberID] = len(results)
-			mutex.Unlock()
-			log.Printf("Subscriber %v received %d messages", subscriberID, receiveCounts[subscriberID])
-		}(i)
+			results, err := receiveMessages(receiveCtx, sub1, expectedCount, timeout, &finished, &receiveCounts[subscriberID])
+			if !isFinished(&finished) {
+				g.Expect(err).ShouldNot(gomega.HaveOccurred())
+			}
+			log.Printf("Subscriber %v received %d messages", subscriberID, len(results))
+		})
 	}
 
-	wg.Wait()
 	log.Println("all subscribers ready, sleeping")
 
 	utils.Sleep(5)
 
-	go runTestPerson(g, topic1, maxMessages, pubOptions...)
+	runTestPerson(g, topic1, maxMessages, pubOptions...)
 
 	valueToMatch := maxMessages
 	if !hasSubscriberGroup {
@@ -344,25 +342,10 @@ func RunTestMultipleSubscribers(testName string, g *gomega.WithT, subscriberCoun
 	}
 
 	g.Eventually(func() int {
-		mutex.Lock()
-		defer mutex.Unlock()
-
 		count := 0
-		for _, c := range receiveCounts {
-			count += c
+		for i := range receiveCounts {
+			count += receiveCounts[i].Get()
 		}
-
-		if hasSubscriberGroup {
-			// this means the total count should == maxMessages as messages are only consumed
-			// by one subscriber in the subscriber group
-			if count == maxMessages {
-				setFinished(&finished)
-			}
-		} else if count == maxMessages*subscriberCount {
-			// should be subscriber count * maxMessages as each subscriber receives each message
-			setFinished(&finished)
-		}
-
 		return count
 	}, timeout+(time.Second*10)).Should(gomega.Equal(valueToMatch))
 }
@@ -390,7 +373,7 @@ func setFinished(finished *bool) {
 	*finished = true
 }
 
-func receiveMessages[T any](sub coherence.Subscriber[T], expectedCount int, timeout time.Duration, finished *bool, count *int) ([]T, error) {
+func receiveMessages[T any](ctx context.Context, sub coherence.Subscriber[T], expectedCount int, timeout time.Duration, finished *bool, count *counter) ([]T, error) {
 	var (
 		start          = time.Now()
 		results        = make([]T, 0)
@@ -398,7 +381,10 @@ func receiveMessages[T any](sub coherence.Subscriber[T], expectedCount int, time
 	)
 
 	for {
-		if time.Since(start) > timeout || *finished {
+		if isFinished(finished) {
+			return results, nil
+		}
+		if time.Since(start) > timeout {
 			if expectedCount > 0 {
 				return results, errors.New("timeout")
 			}
@@ -406,7 +392,7 @@ func receiveMessages[T any](sub coherence.Subscriber[T], expectedCount int, time
 		}
 
 		// attempt to receive
-		r, err := sub.Receive(context.Background())
+		r, err := sub.Receive(ctx)
 		if err != nil {
 			return results, err
 		}
@@ -420,17 +406,17 @@ func receiveMessages[T any](sub coherence.Subscriber[T], expectedCount int, time
 		for _, msg := range r {
 			results = append(results, *msg.Value)
 			messageCounter++
-			if count != nil {
-				*count = messageCounter
-			}
 		}
 
 		lastChannel := r[len(r)-1].Channel
 		lastPosition := r[len(r)-1].Position
 
-		_, err = sub.Commit(context.Background(), lastChannel, lastPosition)
+		_, err = sub.Commit(ctx, lastChannel, lastPosition)
 		if err != nil {
 			return nil, err
+		}
+		if count != nil {
+			count.Set(messageCounter)
 		}
 
 		if (expectedCount != 0 && messageCounter == expectedCount) || isFinished(finished) {

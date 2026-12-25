@@ -31,7 +31,9 @@ to a Coherence Cluster using gRPC for the network transport.
 #### Requirements
 
 * Coherence CE 22.06.4+, 25.03+ or Coherence 14.1.1.2206.4+ Commercial edition with a configured [gRPCProxy](https://docs.oracle.com/en/middleware/standalone/coherence/14.1.1.2206/develop-remote-clients/using-coherence-grpc-server.html).
-* Go 1.23.+
+* Go 1.26 or later
+
+Building the Java test fixtures for the default Coherence CE `27.01-SNAPSHOT` requires JDK 21.
 
 > Note: If you wish to use the queues API in the latest release, you must use CE 24.09 or commercial version 14.1.2.0.x.
 

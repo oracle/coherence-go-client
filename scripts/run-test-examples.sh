@@ -16,13 +16,13 @@ function wait_for_ready() {
   counter=10
   PORT=$1
   if [ -z "$PORT" ] ; then
-    PORT=30000
+    PORT=6676
   fi
   pause
   echo "waiting for management to be ready on ${PORT}..."
   while [ $counter -gt 0 ]
   do
-    curl http://127.0.0.1:${PORT}/management/coherence/cluster > /dev/null 2>&1
+    curl -fsS "http://127.0.0.1:${PORT}/ready" > /dev/null 2>&1
     ret=$?
     if [ $ret -eq 0 ] ; then
         echo "Management ready"
@@ -51,11 +51,10 @@ do
   echo $file
   echo "==========================================="
 
-  if [ ! -z `echo $file | grep queues` ]; then
-     # Check for queues which cannot be run unless we have versions 25.03, 14.1.2, or 15.1.1
-     if echo "$COHERENCE_VERSION" | grep -q -e 25.03 -e 14.1.2 -e 15.1.1; then
-        go run -race "$file"
-     fi
+  if [[ "$file" == ./queues/* ]]; then
+     case "$COHERENCE_VERSION" in
+        14.1.2*|15.1.1*|25.03*|2[6-9].*|[3-9][0-9].*) go run -race "$file" ;;
+     esac
   else
       go run -race $file
   fi

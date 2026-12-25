@@ -31,20 +31,29 @@ override DAPR_TEST_DIR       := $(CURRDIR)/test/dapr
 override COPYRIGHT_JAR       := glassfish-copyright-maven-plugin-2.4.jar
 override BUILD_CERTS         := $(CURRDIR)/test/utils/certs
 override ENV_FILE            := test/utils/.env
+override MANAGEMENT_PASSWORD := test/utils/.management-password
 
 # Maven version is always 1.0.0 as it is only for testing
 MVN_VERSION ?= 1.0.0
 SHELL := /bin/bash
 
 # Coherence CE version to run base tests against
-COHERENCE_VERSION ?= 22.06.13
+COHERENCE_VERSION ?= 27.01-SNAPSHOT
 COHERENCE_GROUP_ID ?= com.oracle.coherence.ce
 COHERENCE_WKA1 ?= server1
 COHERENCE_WKA2 ?= server1
 CLUSTER_PORT ?= 7574
 # Profiles to include for building
+ifneq ($(filter 14.1.1% 22.06%,$(COHERENCE_VERSION)),)
+PROFILES ?= ,-jakarta,javax
+COHERENCE_BASE_IMAGE ?= gcr.io/distroless/java11-debian12
+else ifeq ($(COHERENCE_VERSION),27.01-SNAPSHOT)
 PROFILES ?=
-COHERENCE_BASE_IMAGE ?= gcr.io/distroless/java11-debian11
+COHERENCE_BASE_IMAGE ?= gcr.io/distroless/java21-debian13
+else
+PROFILES ?=
+COHERENCE_BASE_IMAGE ?= gcr.io/distroless/java17-debian12
+endif
 
 CURL_OPTS = -L --retry 10 --retry-delay 5
 
@@ -156,11 +165,22 @@ $(BUILD_PROPS):
 # Build the Coherence Go Client Test Image
 # ----------------------------------------------------------------------------------------------------------------------
 .PHONY: build-test-images
-build-test-images: ## Build the Test images
+build-test-images: $(MANAGEMENT_PASSWORD) ## Build the Test images
 	@echo "${MAVEN_BUILD_OPTS}"
-	mvn -B -f java/pom.xml clean package jib:dockerBuild -DskipTests -P member1$(PROFILES) -Djib.to.image=$(TEST_APPLICATION_IMAGE_1) -Dcoherence.test.base.image=$(COHERENCE_BASE_IMAGE) $(MAVEN_BUILD_OPTS)
-	mvn -B -f java/pom.xml clean package jib:dockerBuild -DskipTests -P member2$(PROFILES) -Djib.to.image=$(TEST_APPLICATION_IMAGE_2) -Dcoherence.test.base.image=$(COHERENCE_BASE_IMAGE) $(MAVEN_BUILD_OPTS)
+	set -e; platform=$$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}'); \
+	if [ "$$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$(COHERENCE_BASE_IMAGE)" 2>/dev/null || true)" != "$$platform" ]; then \
+		docker pull --platform "$$platform" "$(COHERENCE_BASE_IMAGE)"; \
+	fi; \
+	mvn -B -f java/pom.xml clean package jib:dockerBuild -DskipTests -P member1$(PROFILES) \
+		-Djib.to.image=$(TEST_APPLICATION_IMAGE_1) -Djib.from.platforms="$$platform" \
+		-Dcoherence.test.base.image=$(COHERENCE_BASE_IMAGE) $(MAVEN_BUILD_OPTS); \
+	mvn -B -f java/pom.xml clean package jib:dockerBuild -DskipTests -P member2$(PROFILES) \
+		-Djib.to.image=$(TEST_APPLICATION_IMAGE_2) -Djib.from.platforms="$$platform" \
+		-Dcoherence.test.base.image=$(COHERENCE_BASE_IMAGE) $(MAVEN_BUILD_OPTS)
 	echo "CURRENT_UID=$(USER_ID)" >> $(ENV_FILE)
+
+$(MANAGEMENT_PASSWORD):
+	@umask 077; password=$$(openssl rand -hex 24) && printf '%s\n' "$$password" > "$@"
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -467,7 +487,7 @@ test-v1-base: test-clean test gotestsum $(BUILD_PROPS) ## Run e2e tests with Coh
 # ----------------------------------------------------------------------------------------------------------------------
 .PHONY: test-examples
 test-examples: test-clean gotestsum $(BUILD_PROPS) ## Run examples tests with Coherence
-	./scripts/run-test-examples.sh
+	COHERENCE_VERSION=$(COHERENCE_VERSION) ./scripts/run-test-examples.sh
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Executes the tests for DAPR
@@ -487,7 +507,7 @@ test-dapr-tls: gotestsum $(BUILD_PROPS) ## Run dapr tests with Coherence with TL
 # Startup cluster members via docker compose
 # ----------------------------------------------------------------------------------------------------------------------
 .PHONY: test-cluster-startup
-test-cluster-startup: $(BUILD_PROPS) ## Startup any test cluster members using docker-compose
+test-cluster-startup: $(BUILD_PROPS) $(MANAGEMENT_PASSWORD) ## Startup any test cluster members using docker-compose
 	cd test/utils && $(DOCKER_COMPOSE) -f docker-compose-2-members.yaml up -d
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -530,7 +550,7 @@ test-coherence-shutdown: ## shutdown standalone cluster
 .PHONY: gotestsum
 GOTESTSUM = $(TOOLS_BIN)/gotestsum
 gotestsum: ## Download gotestsum locally if necessary.
-	GOBIN=`pwd`/build/tools/bin go install gotest.tools/gotestsum@v1.12.0
+	GOBIN=`pwd`/build/tools/bin go install gotest.tools/gotestsum@v1.13.0
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Cleans the test cache
@@ -590,7 +610,7 @@ test-resolver-cluster: test-clean gotestsum $(BUILD_PROPS) ## Run Resolver tests
 # ----------------------------------------------------------------------------------------------------------------------
 $(TOOLS_BIN)/golangci-lint:
 	@mkdir -p $(TOOLS_BIN)
-	curl $(CURL_AUTH) -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh | sh -s -- -b $(TOOLS_BIN) v1.64.8
+	curl $(CURL_AUTH) -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/v2.16.0/install.sh | sh -s -- -b $(TOOLS_BIN) v2.16.0
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -608,8 +628,8 @@ getcopyright: ## Download copyright jar locally if necessary.
 $(TOOLS_BIN)/protoc:
 	@mkdir -p $(TOOLS_BIN)
 	./scripts/download-protoc.sh $(TOOLS_DIRECTORY)
-	go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.6
-	go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
+	go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+	go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
 
 
 # go-get-tool will 'go get' any package $2 and install it to $1.
@@ -632,4 +652,4 @@ endef
 .PHONY: gettrivy
 gettrivy:
 	@mkdir -p $(TOOLS_BIN)
-	curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b $(TOOLS_BIN) v0.51.2
+	curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/v0.77.0/contrib/install.sh | sh -s -- -b $(TOOLS_BIN) v0.77.0

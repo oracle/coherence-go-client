@@ -23,14 +23,19 @@ jobs:
     strategy:
       matrix:
         go-version:
-          - 1.23.x
+          - 1.26.x
 
 #   Checkout the source, we need a depth of zero to fetch all of the history otherwise
 #   the copyright check cannot work out the date of the files from Git.
     steps:
-    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # actions/checkout@v6.0.2
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
       with:
         fetch-depth: 0
+
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
+      with:
+        go-version: '${{ matrix.go-version }}'
 
     - name: Copyright Check
       shell: bash
