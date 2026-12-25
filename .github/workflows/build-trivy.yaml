@@ -33,12 +33,16 @@ jobs:
 
     - name: Setup oras
       run: |
-        VERSION="1.5.0"
-        curl -LO "https://github.com/oras-project/oras/releases/download/v${VERSION}/oras_${VERSION}_linux_amd64.tar.gz"
+        version="1.5.0"
+        archive="oras_${version}_linux_amd64.tar.gz"
+        sha256="a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6"
+        curl --proto '=https' --proto-redir '=https' -fsSLo "$archive" \
+          "https://github.com/oras-project/oras/releases/download/v${version}/${archive}"
+        printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check -
         mkdir -p oras-install/
-        tar -zxf oras_${VERSION}_*.tar.gz -C oras-install/
+        tar -zxf "$archive" -C oras-install/ oras
         sudo mv oras-install/oras /usr/local/bin/
-        rm -rf oras_${VERSION}_*.tar.gz oras-install/
+        rm -rf "$archive" oras-install/
 
     - name: Get current date
       id: date
