@@ -5,7 +5,7 @@
  */
 
 // Package pof implements the native Coherence Portable Object Format wire
-// primitives. No session serializer is installed by this package.
+// primitives and typed serializers. A session explicitly selects POF.
 package pof
 
 import (
@@ -44,11 +44,12 @@ const (
 )
 
 var (
-	errFraming     = errors.New("invalid external POF framing")
-	errTruncated   = errors.New("truncated POF value")
-	errInvalid     = errors.New("malformed POF value")
-	errLimit       = errors.New("POF limit exceeded")
-	errUnsupported = errors.New("unsupported POF form")
+	errFraming   = errors.New("invalid external POF framing")
+	errTruncated = errors.New("truncated POF value")
+	errInvalid   = errors.New("malformed POF value")
+	errLimit     = errors.New("POF limit exceeded")
+	// ErrUnsupported indicates a wire form or Go type without a supported mapping.
+	ErrUnsupported = errors.New("unsupported POF form")
 )
 
 // The wire model preserves arbitrary map keys, entry order and the distinction
@@ -68,6 +69,10 @@ type object struct {
 // Only properties written as primitive booleans request the compact form.
 // Boolean objects at the root retain their explicit type tag.
 type compactBool bool
+
+// Java's tiny integer tags carry no width. Keep them distinct from
+// explicitly typed Integer until the application supplies a property type.
+type compactInt int32
 
 func marshalFramed(value any) ([]byte, error) {
 	root, err := marshalRaw(value)
@@ -109,7 +114,8 @@ func (b *budget) consume(n int) error {
 	return nil
 }
 
-type unsupportedType struct{ id int32 }
+// UnsupportedTypeError identifies the POF type ID that could not be decoded.
+type UnsupportedTypeError struct{ ID int32 }
 
-func (e *unsupportedType) Error() string { return fmt.Sprintf("unsupported POF type %d", e.id) }
-func (e *unsupportedType) Unwrap() error { return errUnsupported }
+func (e *UnsupportedTypeError) Error() string { return fmt.Sprintf("unsupported POF type %d", e.ID) }
+func (e *UnsupportedTypeError) Unwrap() error { return ErrUnsupported }

@@ -172,10 +172,10 @@ func (r *reader) value(depth int) (any, error) {
 		return values, nil
 	}
 	if id <= vNegOne && id >= vTwentyTwo {
-		return int32(vZero) - id, nil
+		return compactInt(vZero - id), nil
 	}
 	if id < 0 {
-		return nil, &unsupportedType{id}
+		return nil, &UnsupportedTypeError{id}
 	}
 	return r.object(id, depth)
 }
@@ -206,7 +206,7 @@ func (r *reader) array() (any, error) {
 		}
 		return values, nil
 	default:
-		return nil, &unsupportedType{id}
+		return nil, &UnsupportedTypeError{id}
 	}
 }
 

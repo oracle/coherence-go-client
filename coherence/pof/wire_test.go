@@ -50,7 +50,7 @@ func TestCompactValues(t *testing.T) {
 		want any
 	}{
 		{0x60, false}, {0x61, true}, {0x62, ""}, {0x63, []any{}}, {0x64, nil},
-		{0x68, int32(-1)}, {0x69, int32(0)}, {0x7f, int32(22)},
+		{0x68, compactInt(-1)}, {0x69, compactInt(0)}, {0x7f, compactInt(22)},
 	} {
 		got, err := unmarshalRaw([]byte{tc.b})
 		if err != nil || !reflect.DeepEqual(got, tc.want) {
@@ -70,14 +70,14 @@ func TestRejectedRoots(t *testing.T) {
 		{"4ebfffffff0f", errLimit}, {"5501", errTruncated}, {"5540", errInvalid},
 		{"55bfffffff0f", errLimit}, {"5b0164", errTruncated}, {"58410200", errTruncated},
 		{"1540", errInvalid}, {"15000064006440", errInvalid}, {"15000064", errTruncated},
-		{"5e", errUnsupported}, {"5f00", errUnsupported}, {"585f00", errUnsupported}, {"c001", errUnsupported},
+		{"5e", ErrUnsupported}, {"5f00", ErrUnsupported}, {"585f00", ErrUnsupported}, {"c001", ErrUnsupported},
 	} {
 		if _, err := unmarshalRaw(fromHex(t, tc.hex)); !errors.Is(err, tc.want) {
 			t.Errorf("input %q got %v, want %v", tc.hex, err, tc.want)
 		}
 	}
-	var unsupported *unsupportedType
-	if _, err := unmarshalRaw([]byte{0x5f}); !errors.As(err, &unsupported) || unsupported.id != -32 {
+	var unsupported *UnsupportedTypeError
+	if _, err := unmarshalRaw([]byte{0x5f}); !errors.As(err, &unsupported) || unsupported.ID != -32 {
 		t.Fatalf("missing reference type: %v", err)
 	}
 	for _, v := range []any{object{typeID: -1}, object{version: -1}, object{fields: []property{{1, nil}, {0, nil}}}, string([]byte{0xff})} {
@@ -85,7 +85,7 @@ func TestRejectedRoots(t *testing.T) {
 			t.Errorf("encoded invalid value %v: %v", v, err)
 		}
 	}
-	if _, err := marshalRaw(uint64(1)); !errors.Is(err, errUnsupported) {
+	if _, err := marshalRaw(uint64(1)); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("unsigned input: %v", err)
 	}
 }

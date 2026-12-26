@@ -55,6 +55,8 @@ func (w *writer) value(v any, depth int) error {
 		} else {
 			w.packed(0)
 		}
+	case compactInt:
+		w.packed(vZero - int64(x))
 	case compactBool:
 		if x {
 			w.packed(vTrue)
@@ -158,7 +160,7 @@ func (w *writer) value(v any, depth int) error {
 		}
 		w.packed(-1)
 	default:
-		return fmt.Errorf("%w: %T", errUnsupported, v)
+		return fmt.Errorf("%w: %T", ErrUnsupported, v)
 	}
 	if len(w.data) > maxBytes {
 		return errLimit
