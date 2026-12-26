@@ -138,6 +138,7 @@ func DoTestMapEventsKeyListener(t *testing.T, g *gomega.WithT, cache string, lit
 
 	validateKeyMapListenerSize[int, string](g, namedMap, 10, 0)
 	validateKeyMapListenerSize[int, string](g, namedMap, 11, 0)
+	validateKeyListenerMapSize[int, string](g, namedMap, 0)
 }
 
 func DoTestMapEventsListenerValue(t *testing.T, g *gomega.WithT, cache string, keyFilter bool, f filters.Filter, lite bool) {
@@ -269,7 +270,7 @@ func DoTestMapEventsFilterListener(t *testing.T, g *gomega.WithT, cache string, 
 	g.Expect(err).Should(gomega.BeNil())
 
 	// should have 1 entry for filter f
-	validateFilterListenerMapSize[int, string](g, namedCache, 2)
+	validateFilterListenerMapSize[int, string](g, namedCache, 1)
 
 	// should have 1 map listener
 	validateFilterMapListenerSize[int, string](g, namedCache, f, 1)
@@ -291,7 +292,7 @@ func DoTestMapEventsFilterListener(t *testing.T, g *gomega.WithT, cache string, 
 	g.Expect(err).Should(gomega.BeNil())
 
 	// should have 1 entry for filter f
-	validateFilterListenerMapSize[int, string](g, namedCache, 2)
+	validateFilterListenerMapSize[int, string](g, namedCache, 1)
 	// should have 2 map listeners on same filter
 	validateFilterMapListenerSize[int, string](g, namedCache, f, 2)
 
@@ -301,7 +302,7 @@ func DoTestMapEventsFilterListener(t *testing.T, g *gomega.WithT, cache string, 
 	g.Expect(err).Should(gomega.BeNil())
 
 	// should have 2 entries
-	validateFilterListenerMapSize[int, string](g, namedCache, 4)
+	validateFilterListenerMapSize[int, string](g, namedCache, 2)
 	// should have 2 map listeners on that key
 	validateFilterMapListenerSize[int, string](g, namedCache, f, 2)
 
@@ -316,6 +317,7 @@ func DoTestMapEventsFilterListener(t *testing.T, g *gomega.WithT, cache string, 
 
 	validateFilterMapListenerSize[int, string](g, namedCache, f, 0)
 	validateFilterMapListenerSize[int, string](g, namedCache, f2, 0)
+	validateFilterListenerMapSize[int, string](g, namedCache, 0)
 }
 
 // TestMapEventsKeyListenerValue tests basic key listeners.

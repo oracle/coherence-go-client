@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 	"io"
 	"os"
+	"slices"
 	"sync"
 	"time"
 )
@@ -96,10 +97,7 @@ type baseClient[K comparable, V any] struct {
 	nearCacheListener          *namedCacheNearCacheListener[K, V]
 	nearCacheLifecycleListener *namedCacheNearLifestyleListener[K, V]
 
-	// gRPC v1 listeners registered
-	keyListenersV1       map[K]*listenerGroupV1[K, V]
-	filterListenersV1    map[filters.Filter]*listenerGroupV1[K, V]
-	filterIDToGroupV1    map[int64]*listenerGroupV1[K, V]
+	listeners            *listenerRegistry[K, V]
 	lifecycleListenersV1 []*MapLifecycleListener[K, V]
 }
 
@@ -2130,7 +2128,9 @@ func (bc *baseClient[K, V]) getProtocolVersion() int32 {
 // generateMapLifecycleEvent emits the [MapLifeCycleEvent] for v1 clients.
 func (bc *baseClient[K, V]) generateMapLifecycleEvent(client interface{}, eventType MapLifecycleEventType) {
 	if namedMap, ok := client.(NamedMap[K, V]); ok || client == nil {
-		listeners := bc.lifecycleListenersV1
+		bc.mutex.RLock()
+		listeners := slices.Clone(bc.lifecycleListenersV1)
+		bc.mutex.RUnlock()
 		event := newMapLifecycleEvent(namedMap, eventType)
 		for _, l := range listeners {
 			e := *l
@@ -2146,24 +2146,7 @@ func (bc *baseClient[K, V]) generateMapLifecycleEvent(client interface{}, eventT
 // generateMapEvent emits the [MapEvent] for v1 clients.
 func (bc *baseClient[K, V]) generateMapEvent(client interface{}, eventResponse *pb1.MapEventMessage) {
 	if namedMap, ok := client.(NamedMap[K, V]); ok {
-		receivedMapEvent := newMapEventV1(namedMap, eventResponse)
-		if eventResponse.Key != nil {
-			key, err := bc.keySerializer.Deserialize(eventResponse.Key)
-			if err != nil {
-				logMessage(WARNING, "unable to deserialize key from eventResponse %v, ignoring eventResponse", eventResponse)
-			} else {
-				keyGroup, groupPresent := bc.keyListenersV1[*key]
-				if groupPresent {
-					keyGroup.notify(receivedMapEvent)
-				}
-			}
-		}
-		for _, id := range eventResponse.FilterIds {
-			filterGroup, groupPresent := bc.filterIDToGroupV1[id]
-			if groupPresent {
-				filterGroup.notify(receivedMapEvent)
-			}
-		}
+		bc.dispatchMapEvent(newMapEventV1(namedMap, eventResponse), eventResponse.FilterIds)
 	}
 }
 
