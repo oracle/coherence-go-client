@@ -1,130 +1,145 @@
-# Copyright 2022, 2025 Oracle Corporation and/or its affiliates.
+# Copyright 2022, 2026 Oracle Corporation and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
-# ---------------------------------------------------------------------------
-# Coherence Go Client GitHub Actions CI build.
-# ---------------------------------------------------------------------------
-name: CI
+name: Coherence CE compatibility
 
 on:
   workflow_dispatch:
   push:
-    branches:
-      - '*'
+    branches-ignore:
+      - gh-pages
+  schedule:
+    - cron: '0 0 * * *'
 
 permissions:
   contents: read
 
 jobs:
-  build:
+  releases:
+    uses: ./.github/workflows/coherence-releases.yaml
+
+  startup:
+    name: Server startup ${{ matrix.release.version }}
+    needs: releases
     runs-on: ubuntu-24.04
-    env:
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-    timeout-minutes: 60
+    timeout-minutes: 10
     strategy:
       matrix:
-        go-version:
-          - 1.23.x
-          - 1.24.x
-
-#   Checkout the source, we need a depth of zero to fetch all of the history otherwise
-#   the copyright check cannot work out the date of the files from Git.
+        release: ${{ fromJSON(needs.releases.outputs.startup_only) }}
     steps:
-    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # actions/checkout@v6.0.2
-      with:
-        fetch-depth: 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+      - name: Start official Coherence CE image
+        env:
+          COHERENCE_IMAGE: ${{ matrix.release.image }}
+          COHERENCE_GRPC: ${{ matrix.release.grpc }}
+        run: bash scripts/start-coherence-container.sh "$COHERENCE_IMAGE" "$COHERENCE_GRPC"
 
-    - name: Set up JDK
-      uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # actions/setup-java@v5.2.0
-      with:
-        java-version: '17'
-        distribution: 'zulu'
+  stock-grpc:
+    name: Stock gRPC ${{ matrix.release.version }} / Go ${{ matrix.go-version }}
+    needs: releases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ${{ fromJSON(needs.releases.outputs.grpc) }}
+        go-version: [1.26.x, 1.27.x]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
+        with:
+          go-version: ${{ matrix.go-version }}
+          cache-dependency-path: |
+            go.sum
+            test/go.sum
+      - name: Start official Coherence CE image
+        env:
+          COHERENCE_IMAGE: ${{ matrix.release.image }}
+          COHERENCE_GRPC: ${{ matrix.release.grpc }}
+        run: bash scripts/start-coherence-container.sh "$COHERENCE_IMAGE" "$COHERENCE_GRPC"
+      - name: Test NameService resolution and gRPC operations
+        env:
+          COHERENCE_EXPECTED_GRPC_PROXIES: '1'
+        run: make test-resolver
+      - name: Run basic examples against the stock proxy
+        env:
+          COHERENCE_SERVER_ADDRESS: coherence:///127.0.0.1:7574
+        run: |
+          for example in crud contains struct struct_keys; do
+            go run -race "./examples/basic/$example"
+          done
+      - name: Show server logs
+        if: failure()
+        run: docker logs coherence-ce
 
-    - name: Cache Go Modules
-      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # actions/cache@v5.0.5
-      with:
-        path: ~/go/pkg/mod
-        key: ${{ runner.os }}-go-mods-${{ hashFiles('**/go.sum') }}
-        restore-keys: |
-          ${{ runner.os }}-go-mods-
+  fixtures:
+    name: ${{ matrix.suite }} fixtures ${{ matrix.release.version }} / Go ${{ matrix.go-version }}
+    needs: releases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ${{ fromJSON(needs.releases.outputs.grpc) }}
+        go-version: [1.26.x, 1.27.x]
+        suite: [Plaintext, TLS]
+    env:
+      COHERENCE_VERSION: ${{ matrix.release.version }}
+      COHERENCE_BASE_IMAGE: ${{ matrix.release.base_image }}
+      PROFILES: ${{ matrix.release.profiles }}
+      INCLUDE_LONG_RUNNING: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
+        with:
+          go-version: ${{ matrix.go-version }}
+          cache-dependency-path: |
+            go.sum
+            test/go.sum
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # actions/setup-java@v6.3.0
+        with:
+          java-version: ${{ matrix.release.jdk }}
+          distribution: zulu
+          cache: maven
+          cache-dependency-path: java/**/pom.xml
 
-    - name: Cache Maven packages
-      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # actions/cache@v5.0.5
-      with:
-        path: ~/.m2
-        key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
-        restore-keys: ${{ runner.os }}-m2
+      - name: Standalone and gRPC V1 tests
+        if: matrix.suite == 'Plaintext'
+        run: make build-test-images test-e2e-standalone test-v1-base
 
-    - name: Set up Go
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # actions/setup-go@v6.4.0
-      with:
-        go-version: '${{ matrix.go-version }}'
+      - name: Near-cache profiling
+        if: matrix.suite == 'Plaintext'
+        run: make profile-near-cache
 
-    - name: Get Docker Images
-      shell: bash
-      run: |
-        docker pull gcr.io/distroless/java17-debian12
-        docker pull gcr.io/distroless/java11-debian11
+      - name: Scoped tests
+        if: matrix.suite == 'Plaintext'
+        run: PROFILES="${PROFILES},scope" make build-test-images test-e2e-standalone-scope
 
-    - name: E2E Local Tests
-      shell: bash
-      run: |
-        go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
-        INCLUDE_LONG_RUNNING=true PROFILES=,-jakarta,javax COHERENCE_VERSION=22.06.13 make clean generate-proto build-test-images test-e2e-standalone
+      - name: TLS via environment
+        if: matrix.suite == 'TLS'
+        env:
+          SECURE: env
+          COHERENCE_IGNORE_INVALID_CERTS: 'true'
+          COHERENCE_TLS_CERTS_PATH: ${{ github.workspace }}/test/utils/certs/guardians-ca.crt
+          COHERENCE_TLS_CLIENT_CERT: ${{ github.workspace }}/test/utils/certs/star-lord.crt
+          COHERENCE_TLS_CLIENT_KEY: ${{ github.workspace }}/test/utils/certs/star-lord.key
+        run: PROFILES="${PROFILES},secure" make certs build-test-images test-e2e-standalone
 
-    - name: Profile Near Cache
-      shell: bash
-      run: |
-        make profile-near-cache
+      - name: Scoped TLS via session options and tls.Config
+        if: matrix.suite == 'TLS'
+        env:
+          COHERENCE_IGNORE_INVALID_CERTS_OPTION: 'true'
+          COHERENCE_TLS_CERTS_PATH_OPTION: ${{ github.workspace }}/test/utils/certs/guardians-ca.crt
+          COHERENCE_TLS_CLIENT_CERT_OPTION: ${{ github.workspace }}/test/utils/certs/star-lord.crt
+          COHERENCE_TLS_CLIENT_KEY_OPTION: ${{ github.workspace }}/test/utils/certs/star-lord.key
+        run: |
+          PROFILES="${PROFILES},secure,scope" make build-test-images
+          SECURE=options make test-e2e-standalone-scope
+          SECURE=tlsConfig make test-e2e-standalone-scope
 
-    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # actions/upload-artifact@v7.0.1
-      if: failure()
-      with:
-        name: test-output-${{ matrix.go-version }}
-        path: build/_output/test-logs
-
-    - name: E2E Local Tests With Scope
-      shell: bash
-      run: |
-        go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
-        SKIP_PROTO_GENERATION=true COHERENCE_VERSION=22.06.13 PROFILES=,-jakarta,javax,scope make clean generate-proto build-test-images test-e2e-standalone-scope
-
-    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # actions/upload-artifact@v7.0.1
-      if: failure()
-      with:
-        name: test-output-${{ matrix.go-version }}
-        path: build/_output/test-logs
-
-    - name: E2E Local Tests SSL (env)
-      shell: bash
-      run: |
-        SKIP_PROTO_GENERATION=true SECURE=env COHERENCE_IGNORE_INVALID_CERTS=true \
-          COHERENCE_TLS_CERTS_PATH=`pwd`/test/utils/certs/guardians-ca.crt \
-          COHERENCE_TLS_CLIENT_CERT=`pwd`/test/utils/certs/star-lord.crt \
-          COHERENCE_TLS_CLIENT_KEY=`pwd`/test/utils/certs/star-lord.key \
-          COHERENCE_VERSION=22.06.13 PROFILES=,secure,-jakarta,javax make clean certs generate-proto build-test-images test-e2e-standalone
-
-    - name: E2E Local Tests SSL (options)
-      shell: bash
-      run: |
-        SKIP_PROTO_GENERATION=true SECURE=options COHERENCE_IGNORE_INVALID_CERTS_OPTION=true \
-          COHERENCE_TLS_CERTS_PATH_OPTION=`pwd`/test/utils/certs/guardians-ca.crt \
-          COHERENCE_TLS_CLIENT_CERT_OPTION=`pwd`/test/utils/certs/star-lord.crt \
-          COHERENCE_TLS_CLIENT_KEY_OPTION=`pwd`/test/utils/certs/star-lord.key \
-          COHERENCE_VERSION=22.06.13 PROFILES=,secure,-jakarta,javax,scope make clean certs generate-proto build-test-images test-e2e-standalone-scope
-
-    - name: E2E Local Tests SSL (tlsConfig)
-      shell: bash
-      run: |
-        SKIP_PROTO_GENERATION=true SECURE=tlsConfig COHERENCE_IGNORE_INVALID_CERTS_OPTION=true \
-          COHERENCE_TLS_CERTS_PATH_OPTION=`pwd`/test/utils/certs/guardians-ca.crt \
-          COHERENCE_TLS_CLIENT_CERT_OPTION=`pwd`/test/utils/certs/star-lord.crt \
-          COHERENCE_TLS_CLIENT_KEY_OPTION=`pwd`/test/utils/certs/star-lord.key \
-          COHERENCE_VERSION=22.06.13 PROFILES=,secure,-jakarta,javax,scope make clean certs generate-proto build-test-images test-e2e-standalone-scope
-
-    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # actions/upload-artifact@v7.0.1
-      if: failure()
-      with:
-        name: test-output-${{ matrix.go-version }}
-        path: build/_output/test-logs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
+        if: failure()
+        with:
+          name: fixture-logs-${{ matrix.suite }}-${{ matrix.release.version }}-${{ matrix.go-version }}
+          path: build/_output/test-logs

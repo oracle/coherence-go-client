@@ -28,7 +28,9 @@
     <profile>
       <id>jakarta</id>
       <activation>
-        <activeByDefault>false</activeByDefault>
+        <file>
+          <exists>.</exists>
+        </file>
       </activation>
       <dependencies>
         <dependency>
@@ -42,10 +44,7 @@
     <profile>
       <id>javax</id>
       <activation>
-        <!-- This is a work-around for the fact that activeByDefault does not do what you'd think it should -->
-        <file>
-          <exists>.</exists>
-        </file>
+        <activeByDefault>false</activeByDefault>
       </activation>
       <dependencies>
         <dependency>

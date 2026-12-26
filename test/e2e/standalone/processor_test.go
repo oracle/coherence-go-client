@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2023, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -13,6 +13,7 @@ import (
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/processors"
 	"github.com/oracle/coherence-go-client/v2/test/utils"
+	"strings"
 	"testing"
 )
 
@@ -23,6 +24,21 @@ func TestProcessorAgainstMapAndCache(t *testing.T) {
 	session, err := utils.GetSession()
 	g.Expect(err).ShouldNot(gomega.HaveOccurred())
 	defer session.Close()
+
+	body, err := utils.IssueGetRequest(utils.GetTestContext().RestURL + "/version")
+	g.Expect(err).ShouldNot(gomega.HaveOccurred())
+	version := strings.TrimSpace(string(body))
+	g.Expect(version).ShouldNot(gomega.BeEmpty())
+	// Hardened Coherence lines reject the generic method-invocation processor.
+	denied := version == "26.10" || strings.HasPrefix(version, "26.10.") ||
+		strings.HasPrefix(version, "26.1.0.") || strings.HasPrefix(version, "26.1.0-") ||
+		strings.HasPrefix(version, "27.")
+	accessor := func(t *testing.T, namedMap coherence.NamedMap[int, utils.Person]) {
+		RunTestMethodInvocationProcessor(t, namedMap, denied)
+	}
+	mutator := func(t *testing.T, namedMap coherence.NamedMap[int, utils.Person]) {
+		RunTestMethodInvocationProcessorMutator(t, namedMap, denied)
+	}
 
 	testCases := []struct {
 		testName string
@@ -41,10 +57,10 @@ func TestProcessorAgainstMapAndCache(t *testing.T) {
 		{"NamedCacheRunTestExtractProcessor", GetNamedCache[int, utils.Person](g, session, "extractor-cache"), RunTestExtractProcessor},
 		{"NamedMapRunTestInvokeUpdater", GetNamedMap[int, utils.Person](g, session, "updater-map"), RunTestInvokeUpdater},
 		{"NamedCacheRunTestInvokeUpdater", GetNamedCache[int, utils.Person](g, session, "updater-cache"), RunTestInvokeUpdater},
-		{"NamedMapRunTestMethodInvocationProcessor", GetNamedMap[int, utils.Person](g, session, "mip-map"), RunTestMethodInvocationProcessor},
-		{"NamedCacheRunTestMethodInvocationProcessor", GetNamedCache[int, utils.Person](g, session, "mip-cache"), RunTestMethodInvocationProcessor},
-		{"NamedMapRunTestMethodInvocationProcessorMutator", GetNamedMap[int, utils.Person](g, session, "mip-mutate-map"), RunTestMethodInvocationProcessorMutator},
-		{"NamedCacheRunTestMethodInvocationProcessorMutator", GetNamedCache[int, utils.Person](g, session, "mip-mutate-cache"), RunTestMethodInvocationProcessorMutator},
+		{"NamedMapRunTestMethodInvocationProcessor", GetNamedMap[int, utils.Person](g, session, "mip-map"), accessor},
+		{"NamedCacheRunTestMethodInvocationProcessor", GetNamedCache[int, utils.Person](g, session, "mip-cache"), accessor},
+		{"NamedMapRunTestMethodInvocationProcessorMutator", GetNamedMap[int, utils.Person](g, session, "mip-mutate-map"), mutator},
+		{"NamedCacheRunTestMethodInvocationProcessorMutator", GetNamedCache[int, utils.Person](g, session, "mip-mutate-cache"), mutator},
 		{"NamedMapRunTestInvokeConditionalPutAll", GetNamedMap[int, utils.Person](g, session, "map-conditional-put-all"), RunTestInvokeConditionalPutAll},
 		{"NamedCacheRunTestInvokeConditionalPutAll", GetNamedCache[int, utils.Person](g, session, "cache-conditional-put-all"), RunTestInvokeConditionalPutAll},
 		{"NamedMapRunTestInvokeAll", GetNamedMap[int, utils.Person](g, session, "map-invoke-all"), RunTestInvokeAll},
@@ -129,7 +145,7 @@ func RunTestPreloadProcessor(t *testing.T, namedMap coherence.NamedMap[int, stri
 	g.Expect(*value).To(gomega.Equal("Number 1"))
 }
 
-func RunTestMethodInvocationProcessor(t *testing.T, namedMap coherence.NamedMap[int, utils.Person]) {
+func RunTestMethodInvocationProcessor(t *testing.T, namedMap coherence.NamedMap[int, utils.Person], denied bool) {
 	var (
 		g     = gomega.NewWithT(t)
 		err   error
@@ -138,13 +154,17 @@ func RunTestMethodInvocationProcessor(t *testing.T, namedMap coherence.NamedMap[
 
 	addPerson(g, namedMap)
 
-	// Preload will cause the cache store to load the value of "Number 1"
 	value, err = coherence.Invoke[int, utils.Person, string](ctx, namedMap, 1, processors.InvokeAccessor("toString"))
+	if denied {
+		g.Expect(err).To(gomega.MatchError("error: internal gRPC request failed"))
+		g.Expect(value).To(gomega.BeNil())
+		return
+	}
 	g.Expect(err).ShouldNot(gomega.HaveOccurred())
 	g.Expect(value).To(gomega.Not(gomega.BeNil()))
 }
 
-func RunTestMethodInvocationProcessorMutator(t *testing.T, namedMap coherence.NamedMap[int, utils.Person]) {
+func RunTestMethodInvocationProcessorMutator(t *testing.T, namedMap coherence.NamedMap[int, utils.Person], denied bool) {
 	var (
 		g     = gomega.NewWithT(t)
 		err   error
@@ -153,9 +173,14 @@ func RunTestMethodInvocationProcessorMutator(t *testing.T, namedMap coherence.Na
 
 	addPerson(g, namedMap)
 
-	// Preload will cause the cache store to load the value of "Number 1"
 	value, err = coherence.Invoke[int, utils.Person, int](ctx, namedMap, 1, processors.InvokeMutator("remove", "age"))
+	if denied {
+		g.Expect(err).To(gomega.MatchError("error: internal gRPC request failed"))
+		g.Expect(value).To(gomega.BeNil())
+		return
+	}
 	g.Expect(err).ShouldNot(gomega.HaveOccurred())
+	g.Expect(value).ShouldNot(gomega.BeNil())
 	g.Expect(*value).To(gomega.Equal(10))
 }
 

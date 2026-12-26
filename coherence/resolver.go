@@ -86,7 +86,7 @@ func (r *nsLookupResolver) resolve() {
 
 		if len(grpcEndpoints) == 0 {
 			msg := "resolver produced zero addresses"
-			resolverDebug(msg)
+			resolverDebug("%s", msg)
 			r.cc.ReportError(errors.New(msg))
 			return
 		}
@@ -151,7 +151,7 @@ func NsLookupGrpcAddresses(address string) ([]string, error) {
 		if err != nil {
 			return emptyAddresses, err
 		}
-		defer nsF.Close()
+		defer func() { _ = nsF.Close() }()
 
 		query := discovery.NSPrefix + discovery.ClusterForeignLookup + "/" + foreignCluster + discovery.NSLocalPort
 		resolverDebug("lookup for foreign cluster NS port using %s", query)
@@ -173,7 +173,7 @@ func NsLookupGrpcAddresses(address string) ([]string, error) {
 		return emptyAddresses, err
 	}
 
-	defer ns.Close()
+	defer func() { _ = ns.Close() }()
 
 	addrString, err = ns.Lookup(discovery.NSPrefix + discovery.GrpcProxyLookup)
 	if err != nil {

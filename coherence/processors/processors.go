@@ -425,23 +425,11 @@ func newCompositeIncrementor[I Number](propertyName string) *compositeIncremento
 	}
 }
 
-type versionedPutAllEntriesWrapper[K comparable, V any] struct {
-	Type    string               `json:"@class,omitempty"`
-	Entries []*putAllEntry[K, V] `json:"entries,omitempty"`
-}
-
-func newVersionedPutAllEntriesWrapper[K comparable, V any](typeStr string, entries []*putAllEntry[K, V]) *versionedPutAllEntriesWrapper[K, V] {
-	return &versionedPutAllEntriesWrapper[K, V]{
-		Type:    typeStr,
-		Entries: entries,
-	}
-}
-
 type versionedPutAllProcessor[K comparable, V any] struct {
 	*abstractProcessor
-	Entries    *versionedPutAllEntriesWrapper[K, V] `json:"entries,omitempty"`
-	CanInsert  bool                                 `json:"insert"`
-	RetCurrent bool                                 `json:"return"`
+	Entries    putAllEntries[K, V] `json:"entries,omitempty"`
+	CanInsert  bool                `json:"insert"`
+	RetCurrent bool                `json:"return"`
 }
 
 func newVersionedPutAllProcessor[K comparable, V any](entries map[K]V, canInsert, returnCurrent bool) *versionedPutAllProcessor[K, V] {
@@ -452,7 +440,7 @@ func newVersionedPutAllProcessor[K comparable, V any](entries map[K]V, canInsert
 		counter++
 	}
 	cp := &versionedPutAllProcessor[K, V]{
-		Entries:    newVersionedPutAllEntriesWrapper[K, V]("java.util.HashMap", e),
+		Entries:    putAllEntries[K, V]{Entries: e},
 		CanInsert:  canInsert,
 		RetCurrent: returnCurrent,
 	}

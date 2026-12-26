@@ -76,7 +76,7 @@ func RunTestBasicTopicAnonPubSub(g *gomega.WithT, suffix string, options ...func
 		g.Expect(err1).ShouldNot(gomega.HaveOccurred())
 		log.Println("Subscriber created", sub1)
 
-		for {
+		for processedMessageCount.Get() < maxEntries {
 			values, err1 = sub1.Receive(context.Background())
 			g.Expect(err1).ShouldNot(gomega.HaveOccurred())
 			if len(values) == 0 {

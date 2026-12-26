@@ -87,7 +87,7 @@ func RunTest(m *testing.M, grpcPort, httpPort, restPort int, startup bool) {
 
 	fileName := GetFilePath("docker-compose-2-members.yaml")
 	if startup {
-		err = StartCoherenceCluster(fileName, myContext.URL)
+		err = StartCoherenceCluster(fileName, "http://127.0.0.1:6676/ready")
 	}
 	if err != nil {
 		fmt.Println(err)
@@ -255,13 +255,18 @@ func IssueGetRequest(url string) ([]byte, error) {
 	return body, nil
 }
 
-// IssuePostRequest issues a HTTP POST request using the URL
-func IssuePostRequest(url string) ([]byte, error) {
-	resp, err := issueRequest("POST", url, emptyByte)
+// IssueManagementPostRequest posts an authenticated request to the test member's management API.
+func IssueManagementPostRequest(path string) ([]byte, error) {
+	password, err := os.ReadFile(GetFilePath(".management-password"))
+	if err != nil {
+		return nil, err
+	}
 
+	resp, err := issueManagementPostRequest(GetTestContext().URL+path, strings.TrimSpace(string(password)))
 	if err != nil {
 		return emptyByte, err
 	}
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != 200 {
 		return emptyByte, errors.New("Did not receive a 200 response code: " + resp.Status)
@@ -275,11 +280,7 @@ func IssuePostRequest(url string) ([]byte, error) {
 	return body, nil
 }
 
-func issueRequest(requestType, url string, data []byte) (*http.Response, error) {
-	var (
-		err error
-		req *http.Request
-	)
+func issueManagementPostRequest(url, password string) (*http.Response, error) {
 	tr := &http.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: false, MinVersion: tls.VersionTLS12},
 	}
@@ -290,10 +291,11 @@ func issueRequest(requestType, url string, data []byte) (*http.Response, error) 
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		}}
-	req, err = http.NewRequest(requestType, url, bytes.NewBuffer(data))
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(emptyByte))
 	if err != nil {
 		return nil, err
 	}
+	req.SetBasicAuth("integration-test", password)
 	return client.Do(req)
 }
 

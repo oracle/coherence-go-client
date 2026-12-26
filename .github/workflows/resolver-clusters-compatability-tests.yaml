@@ -1,4 +1,4 @@
-# Copyright 2022, 2025 Oracle Corporation and/or its affiliates.
+# Copyright 2022, 2026 Oracle Corporation and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -10,43 +10,46 @@ name: Resolver Compatability Multiple
 on:
   workflow_dispatch:
   push:
-    branches:
-      - '*'
+    branches-ignore:
+      - gh-pages
 
 permissions:
   contents: read
 
 jobs:
+  releases:
+    uses: ./.github/workflows/coherence-releases.yaml
+
   build:
+    name: ${{ matrix.release.version }} / Go ${{ matrix.go-version }}
+    needs: releases
     runs-on: ubuntu-22.04
     env:
+      COHERENCE_VERSION: ${{ matrix.release.version }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     strategy:
       fail-fast: false
       matrix:
-        coherenceVersion:
-          - 22.06.13
-          - 25.03.2
-          - 14.1.2-0-3
+        release: ${{ fromJSON(needs.releases.outputs.grpc) }}
         go-version:
-          - 1.23.x
-          - 1.24.x
+          - 1.26.x
+          - 1.27.x
 
 #   Checkout the source, we need a depth of zero to fetch all of the history otherwise
 #   the copyright check cannot work out the date of the files from Git.
     steps:
-    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # actions/checkout@v6.0.2
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
       with:
         fetch-depth: 0
 
     - name: Set up JDK
-      uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # actions/setup-java@v5.2.0
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # actions/setup-java@v6.3.0
       with:
-        java-version: '17'
+        java-version: ${{ matrix.release.jdk }}
         distribution: 'zulu'
 
     - name: Cache Go Modules
-      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # actions/cache@v5.0.5
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # actions/cache@v6.1.0
       with:
         path: ~/go/pkg/mod
         key: ${{ runner.os }}-go-mods-${{ hashFiles('**/go.sum') }}
@@ -54,25 +57,24 @@ jobs:
           ${{ runner.os }}-go-mods-
 
     - name: Cache Maven packages
-      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # actions/cache@v5.0.5
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # actions/cache@v6.1.0
       with:
         path: ~/.m2
         key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
         restore-keys: ${{ runner.os }}-m2
 
     - name: Set up Go
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # actions/setup-go@v6.4.0
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
       with:
         go-version: '${{ matrix.go-version }}'
 
     - name: Discovery Compatability Tests
       shell: bash
       run: |
-        export COHERENCE_VERSION=${{ matrix.coherenceVersion }}
-        make clean test-clean test-resolver-cluster
+        make test-resolver-cluster
 
-    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # actions/upload-artifact@v7.0.1
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
       if: failure()
       with:
-        name: test-output-${{ matrix.go-version }}-${{ matrix.coherenceVersion }}
+        name: test-output-${{ matrix.go-version }}-${{ matrix.release.version }}
         path: build/_output/test-logs

@@ -30,6 +30,7 @@ dependency-reduced-pom.xml
 !.ignore
 !.github
 !.gitignore
+!.golangci.yml
 !.mvn
 
 # Go
@@ -42,3 +43,6 @@ release/
 etc/
 coherence/coherence.test
 runner
+
+# Local Graphify index
+/graphify-out/

@@ -25,12 +25,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       - name: Run Macaron check-github-actions policy
-        uses: oracle/macaron@4ddb55e3c9ef2c77b548be55c557078c4476fd9c # oracle/macaron@v0.24.0
+        uses: oracle/macaron@5d8f162a5d33f91a7048e861f1ff946a9791fe64 # oracle/macaron@v0.26.0
         with:
           repo_path: https://github.com/${{ github.repository }}
           policy_file: check-github-actions

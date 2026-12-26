@@ -717,7 +717,10 @@ func TestStandardQueueFromJava(t *testing.T) {
 		i       int32
 	)
 
-	const queueEntries int32 = 1000
+	const (
+		queueEntries  int32 = 1000
+		customerClass       = "test.customer"
+	)
 
 	session, err = utils.GetSession()
 	g.Expect(err).ShouldNot(gomega.HaveOccurred())
@@ -734,12 +737,14 @@ func TestStandardQueueFromJava(t *testing.T) {
 	for i = 1; i <= queueEntries; i++ {
 		result, err = namedQueue.PollHead(ctx)
 		g.Expect(err).Should(gomega.Not(gomega.HaveOccurred()))
+		g.Expect(result.Class).To(gomega.Equal(customerClass))
 		g.Expect(result.ID).To(gomega.Equal(int(i)))
 		g.Expect(result.CustomerName).To(gomega.Equal(fmt.Sprintf("Name-%d", i)))
 		g.Expect(result.CustomerType).To(gomega.Equal("GOLD"))
 	}
 
 	newCustomer := JavaCustomer{
+		Class:        customerClass,
 		ID:           100000,
 		CustomerName: "Tim",
 		CustomerType: "GOLD",

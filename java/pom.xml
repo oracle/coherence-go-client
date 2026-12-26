@@ -34,25 +34,27 @@
     <maven.compiler.target>11</maven.compiler.target>
 
     <coherence.group.id>com.oracle.coherence.ce</coherence.group.id>
-    <coherence.version>25.03.1</coherence.version>
+    <coherence.version>27.01-SNAPSHOT</coherence.version>
 
     <!-- The version of Coherence to use in the test images -->
     <coherence.test.groupId>com.oracle.coherence.ce</coherence.test.groupId>
     <coherence.test.version>${coherence.version}</coherence.test.version>
 
-    <coherence.test.base.image>gcr.io/distroless/java11-debian12</coherence.test.base.image>
+    <coherence.test.base.image>gcr.io/distroless/java21-debian13</coherence.test.base.image>
+    <coherence.test.heap.initial>256m</coherence.test.heap.initial>
+    <coherence.test.heap.max>1g</coherence.test.heap.max>
+    <coherence.test.json.debug>false</coherence.test.json.debug>
 
     <!-- library dependency versions -->
-    <version.lib.asciidoctor.diagram>2.2.1</version.lib.asciidoctor.diagram>
     <version.lib.commonjava.directory>1.0</version.lib.commonjava.directory>
-    <version.plugin.helidon-build-tools>2.0.0-M3</version.plugin.helidon-build-tools>
-    <version.plugin.jib>3.4.3</version.plugin.jib>
-    <version.plugin.maven.assembly>3.3.0</version.plugin.maven.assembly>
-    <version.plugin.maven.compiler>3.7.0</version.plugin.maven.compiler>
-    <version.plugin.maven.dependency>3.2.0</version.plugin.maven.dependency>
-    <version.plugin.maven.jar>3.2.0</version.plugin.maven.jar>
-    <version.plugin.maven.shade>3.2.4</version.plugin.maven.shade>
-    <version.plugin.maven.resource>3.1.0</version.plugin.maven.resource>
+    <version.plugin.jib>3.5.4</version.plugin.jib>
+    <version.plugin.maven.assembly>3.8.0</version.plugin.maven.assembly>
+    <version.plugin.maven.clean>3.5.0</version.plugin.maven.clean>
+    <version.plugin.maven.compiler>3.16.0</version.plugin.maven.compiler>
+    <version.plugin.maven.dependency>3.11.0</version.plugin.maven.dependency>
+    <version.plugin.maven.jar>3.5.1</version.plugin.maven.jar>
+    <version.plugin.maven.resource>3.5.0</version.plugin.maven.resource>
+    <version.plugin.maven.surefire>3.6.1</version.plugin.maven.surefire>
 
     <!-- coherence cache config to build with -->
     <coherence.cache.config>test-cache-config.xml</coherence.cache.config>
@@ -60,9 +62,6 @@
     <coherence.cluster2>cluster1</coherence.cluster2>
     <coherence.wka1>server1</coherence.wka1>
     <coherence.wka2>server1</coherence.wka2>
-
-    <com.sun.xml.bind.version>2.3.0</com.sun.xml.bind.version>
-    <javax.activation.version>1.1.1</javax.activation.version>
 
     <!-- grpc security settings -->
     <coherence.grpc.server.socketprovider></coherence.grpc.server.socketprovider>
@@ -84,12 +83,24 @@
         <artifactId>coherence-json</artifactId>
         <version>${coherence.version}</version>
       </dependency>
+      <!-- Keep the gRPC Java dependency on a Guava release patched for CVE-2026-102554. -->
+      <dependency>
+        <groupId>com.google.guava</groupId>
+        <artifactId>guava</artifactId>
+        <version>33.8.0-android</version>
+      </dependency>
     </dependencies>
   </dependencyManagement>
 
   <build>
     <pluginManagement>
       <plugins>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-clean-plugin</artifactId>
+          <version>${version.plugin.maven.clean}</version>
+        </plugin>
+
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-compiler-plugin</artifactId>
@@ -112,6 +123,18 @@
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-dependency-plugin</artifactId>
           <version>${version.plugin.maven.dependency}</version>
+        </plugin>
+
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-resources-plugin</artifactId>
+          <version>${version.plugin.maven.resource}</version>
+        </plugin>
+
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-surefire-plugin</artifactId>
+          <version>${version.plugin.maven.surefire}</version>
         </plugin>
 
         <plugin>
@@ -146,7 +169,9 @@
     <profile>
       <id>jakarta</id>
       <activation>
-        <activeByDefault>false</activeByDefault>
+        <file>
+          <exists>.</exists>
+        </file>
       </activation>
       <modules>
         <module>coherence-go-client-data-jakarta</module>
@@ -167,10 +192,7 @@
     <profile>
       <id>javax</id>
       <activation>
-        <!-- This is a work-around for the fact that activeByDefault does not do what you'd think it should -->
-        <file>
-          <exists>.</exists>
-        </file>
+        <activeByDefault>false</activeByDefault>
       </activation>
       <modules>
         <module>coherence-go-client-data-javax</module>
@@ -211,8 +233,8 @@
               </from>
               <container>
                 <jvmFlags>
-                  <jvmFlag>-Xmx2g</jvmFlag>
-                  <jvmFlag>-Xms2g</jvmFlag>
+                  <jvmFlag>-Xmx${coherence.test.heap.max}</jvmFlag>
+                  <jvmFlag>-Xms${coherence.test.heap.initial}</jvmFlag>
                   <jvmFlag>-Dcoherence.scope=${coherence.scope}</jvmFlag>
                   <jvmFlag>-Dcoherence.wka=server1</jvmFlag>
                   <jvmFlag>-Dcoherence.cluster=cluster1</jvmFlag>
@@ -222,6 +244,8 @@
                   <jvmFlag>-Dcoherence.management=all</jvmFlag>
                   <jvmFlag>-Dcoherence.management.http=all</jvmFlag>
                   <jvmFlag>-Dcoherence.management.http.port=30000</jvmFlag>
+                  <jvmFlag>-Dcoherence.management.http.auth=basic</jvmFlag>
+                  <jvmFlag>-Djava.security.auth.login.config=/app/resources/test-management-login.config</jvmFlag>
                   <jvmFlag>-Dcoherence.health.http.port=6676</jvmFlag>
                   <jvmFlag>-Dcoherence.metrics.http.enabled=true</jvmFlag>
                   <jvmFlag>-Dcoherence.metrics.http.port=9612</jvmFlag>
@@ -230,7 +254,7 @@
                   <jvmFlag>-Dcoherence.security.key=${coherence.security.key}</jvmFlag>
                   <jvmFlag>-Dcoherence.security.cert=${coherence.security.cert}</jvmFlag>
                   <jvmFlag>-Dcoherence.security.ca.cert=${coherence.security.ca.cert}</jvmFlag>
-                  <jvmFlag>-Dcoherence.io.json.debug=true</jvmFlag>
+                  <jvmFlag>-Dcoherence.io.json.debug=${coherence.test.json.debug}</jvmFlag>
                   <jvmFlag>-Dcoherence.log.level=9</jvmFlag>
                   <jvmFlag>-Dcoherence.distributed.localstorage=true</jvmFlag>
                   <jvmFlag>-Dcoherence.management.refresh.expiry=1s</jvmFlag>
@@ -260,8 +284,8 @@
               </from>
               <container>
                 <jvmFlags>
-                  <jvmFlag>-Xmx2g</jvmFlag>
-                  <jvmFlag>-Xms2g</jvmFlag>
+                  <jvmFlag>-Xmx${coherence.test.heap.max}</jvmFlag>
+                  <jvmFlag>-Xms${coherence.test.heap.initial}</jvmFlag>
                   <jvmFlag>-Dcoherence.scope=${coherence.scope}</jvmFlag>
                   <jvmFlag>-Dcoherence.wka=server1</jvmFlag>
                   <jvmFlag>-Dcoherence.cluster=cluster1</jvmFlag>
@@ -271,6 +295,8 @@
                   <jvmFlag>-Dcoherence.log.level=9</jvmFlag>
                   <jvmFlag>-Dcoherence.management.http=all</jvmFlag>
                   <jvmFlag>-Dcoherence.management.http.port=30000</jvmFlag>
+                  <jvmFlag>-Dcoherence.management.http.auth=basic</jvmFlag>
+                  <jvmFlag>-Djava.security.auth.login.config=/app/resources/test-management-login.config</jvmFlag>
                   <jvmFlag>-Dcoherence.health.http.port=6677</jvmFlag>
                   <jvmFlag>-Dcoherence.management.refresh.expiry=1s</jvmFlag>
                   <jvmFlag>-Dcoherence.distributed.localstorage=true</jvmFlag>
@@ -290,31 +316,8 @@
 
   <repositories>
     <repository>
-      <id>ossrh-staging</id>
-      <name>OSS Sonatype Staging</name>
-      <url>https://central.sonatype.com</url>
-      <snapshots>
-        <enabled>false</enabled>
-      </snapshots>
-      <releases>
-        <enabled>true</enabled>
-      </releases>
-    </repository>
-
-    <repository>
       <id>snapshots-repo</id>
       <url>https://central.sonatype.com/repository/maven-snapshots</url>
-      <releases>
-        <enabled>false</enabled>
-      </releases>
-      <snapshots>
-        <enabled>true</enabled>
-      </snapshots>
-    </repository>
-
-    <repository>
-      <id>snapshots-repo-old</id>
-      <url>https://oss.sonatype.org/content/repositories/snapshots</url>
       <releases>
         <enabled>false</enabled>
       </releases>
