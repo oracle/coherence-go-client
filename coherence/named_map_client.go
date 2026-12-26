@@ -937,8 +937,8 @@ func getNamedMap[K comparable, V any](session *Session, name string, sOpts *Sess
 		f(cacheOptions)
 	}
 
-	if cacheOptions.NearCacheOptions != nil && format == "pof" {
-		return nil, errPOFNearCache
+	if err := checkCacheFormat[V](format, cacheOptions); err != nil {
+		return nil, err
 	}
 	err := ensureNearCacheOptions(cacheOptions.NearCacheOptions)
 	if err != nil {
@@ -1051,7 +1051,7 @@ func newBaseClient[K comparable, V any](session *Session, name string, format st
 		name:                 name,
 		sessionOpts:          sOpts,
 		format:               format,
-		keySerializer:        sessionSerializer[K](session),
+		keySerializer:        sessionKeySerializer[K](session),
 		valueSerializer:      sessionSerializer[V](session),
 		mutex:                &sync.RWMutex{},
 		cacheOpts:            cOpts,

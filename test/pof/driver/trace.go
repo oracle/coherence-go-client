@@ -9,6 +9,7 @@ package main
 import (
 	"fmt"
 
+	v0 "github.com/oracle/coherence-go-client/v2/proto"
 	pb "github.com/oracle/coherence-go-client/v2/proto/v1"
 	"google.golang.org/grpc/encoding"
 	"google.golang.org/grpc/mem"
@@ -21,9 +22,22 @@ import (
 type wireTrace struct{ encoding.CodecV2 }
 
 func (t wireTrace) Marshal(v any) (mem.BufferSlice, error) {
-	if req, ok := v.(*pb.ProxyRequest); ok {
+	switch req := v.(type) {
+	case *v0.PutRequest:
+		fmt.Printf("request key=%x value=%x\n", req.Key, req.Value)
+	case *v0.GetRequest:
+		fmt.Printf("request key=%x\n", req.Key)
+	case *v0.PutAllRequest:
+		for _, e := range req.Entry {
+			fmt.Printf("request key=%x value=%x\n", e.Key, e.Value)
+		}
+	case *v0.GetAllRequest:
+		for _, k := range req.Key {
+			fmt.Printf("request key=%x\n", k)
+		}
+	case *pb.ProxyRequest:
 		if init := req.GetInit(); init != nil {
-			fmt.Printf("protocol=%s v%d format=%s scope=%q\n", init.Protocol, init.ProtocolVersion, init.Format, init.Scope)
+			fmt.Printf("requested=%s v%d format=%s scope=%q\n", init.Protocol, init.ProtocolVersion, init.Format, init.Scope)
 		}
 		trace("request", req.GetMessage())
 	}
@@ -34,7 +48,14 @@ func (t wireTrace) Unmarshal(data mem.BufferSlice, v any) error {
 	if err := t.CodecV2.Unmarshal(data, v); err != nil {
 		return err
 	}
-	if res, ok := v.(*pb.ProxyResponse); ok {
+	switch res := v.(type) {
+	case *v0.Entry:
+		fmt.Printf("response key=%x value=%x\n", res.Key, res.Value)
+	case *v0.OptionalValue:
+		fmt.Printf("response present=%t value=%x\n", res.Present, res.Value)
+	case *wrapperspb.BytesValue:
+		fmt.Printf("response bytes=%x\n", res.Value)
+	case *pb.ProxyResponse:
 		trace("response", res.GetMessage())
 	}
 	return nil

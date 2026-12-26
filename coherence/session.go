@@ -775,6 +775,18 @@ func (s *Session) RemoveSessionLifecycleListener(listener SessionLifecycleListen
 	}
 }
 
+// Reject incompatible handles before either transport ensures a cache.
+func checkCacheFormat[V any](format string, opts *CacheOptions) error {
+	if format == "pof" {
+		if opts.NearCacheOptions != nil {
+			return errPOFNearCache
+		}
+	} else if reflect.TypeFor[V]() == reflect.TypeFor[pof.RawValue]() {
+		return fmt.Errorf("%w: RawValue requires POF", pof.ErrUnsupported)
+	}
+	return nil
+}
+
 // GetNamedMap returns a [NamedMap] from a session. If there is an existing [NamedMap] defined with the same
 // type parameters and name it will be returned, otherwise a new instance will be returned.
 // An error will be returned if there already exists a [NamedMap] with the same name and different type parameters.
