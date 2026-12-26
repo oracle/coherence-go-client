@@ -108,6 +108,9 @@ func newListenerRegistry[K comparable, V any](session *Session) *listenerRegistr
 // filter, which stays indexed by the caller's original filter instance.
 func (bc *baseClient[K, V]) changeListener(ctx context.Context, listener MapListener[K, V], key *K, filter filters.Filter, action listenerAction) error {
 	r := bc.listeners
+	if filters.IsQueryOnly(filter) {
+		return errors.New("InKeySetFilter cannot be used as a listener predicate")
+	}
 	if filter == nil {
 		filter = defaultFilter
 	}

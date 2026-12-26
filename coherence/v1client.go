@@ -81,8 +81,9 @@ func (rm responseMessage) String() string {
 
 // proxyRequestChannel holds response messages channel.
 type proxyRequestChannel struct {
-	ack chan error
-	ch  chan responseMessage
+	ack   chan error
+	ch    chan responseMessage
+	query *entryQuery
 }
 
 // streamManagerV1 holds the data for a gRPC V1 connection.
@@ -209,32 +210,44 @@ func (m *streamManagerV1) processResponseMessage(id int64, resp *responseMessage
 		case namedCacheResponseTypeURL:
 			var namedCacheResponse pb1.NamedCacheResponse
 			if err := resp.message.UnmarshalTo(&namedCacheResponse); err != nil {
-				logMessage(WARNING, "%v", getUnmarshallError("namedCacheResponse", err))
+				m.rejectMalformedResponse(id, getUnmarshallError("namedCacheResponse", err))
 				return
 			}
 			resp.namedCacheResponse = &namedCacheResponse
 		case namedQueueResponseTypeURL:
 			var namedQueueResponse pb1.NamedQueueResponse
 			if err := resp.message.UnmarshalTo(&namedQueueResponse); err != nil {
-				logMessage(WARNING, "%v", getUnmarshallError("namedQueueResponse", err))
+				m.rejectMalformedResponse(id, getUnmarshallError("namedQueueResponse", err))
 				return
 			}
 			resp.namedQueueResponse = &namedQueueResponse
 		case namedTopicResponseTypeURL:
 			var namedTopicResponse pb1topics.TopicServiceResponse
 			if err := resp.message.UnmarshalTo(&namedTopicResponse); err != nil {
-				logMessage(WARNING, "%v", getUnmarshallError("namedTopicResponse", err))
+				m.rejectMalformedResponse(id, getUnmarshallError("namedTopicResponse", err))
 				return
 			}
 			resp.namedTopicResponse = &namedTopicResponse
 
 		default:
-			logMessage(WARNING, "Unknown message type: %v", resp.message.TypeUrl)
+			m.rejectMalformedResponse(id, fmt.Errorf("unknown message type: %v", resp.message.TypeUrl))
 			return
 		}
 	}
 
 	m.processResponse(id, resp)
+}
+
+// A malformed row followed by Complete must never publish a partial query.
+func (m *streamManagerV1) rejectMalformedResponse(id int64, err error) {
+	logMessage(WARNING, "%v", err)
+	m.mutex.RLock()
+	query := m.requests[id].query
+	m.mutex.RUnlock()
+	if query != nil {
+		message := err.Error()
+		m.processResponse(id, &responseMessage{err: &message})
+	}
 }
 
 // logMessage logs a message only if the level <= currentLogLevel
@@ -358,9 +371,20 @@ func (m *streamManagerV1) processResponse(reqID int64, resp *responseMessage) {
 
 	// received a named cache or queue response, so write the response to the channel for the originating request
 	m.mutex.Lock()
+	e, ok := m.requests[reqID]
+	if e.query != nil {
+		m.mutex.Unlock()
+		// Never hold the request lock while waiting for the query consumer.
+		// This route owns its done signal and never closes the response channel.
+		select {
+		case e.ch <- *resp:
+		case <-e.query.done:
+		}
+		return
+	}
 	defer m.mutex.Unlock()
 
-	if e, ok := m.requests[reqID]; ok {
+	if ok {
 		if e.ack != nil {
 			// Intermediate messages do not acknowledge the request. Only
 			// deliver the first terminal response, even if the waiter left.
@@ -483,13 +507,23 @@ func processSubscriberEvent(m *streamManagerV1, resp *responseMessage, subscribe
 
 // submitRequest submits a request to the stream manager and returns named cache request.
 func (m *streamManagerV1) submitRequest(req *pb1.ProxyRequest, requestType pb1.NamedCacheRequestType) (proxyRequestChannel, error) {
+	return m.submit(req, requestType, nil)
+}
+
+func (m *streamManagerV1) submit(req *pb1.ProxyRequest, requestType pb1.NamedCacheRequestType, query *entryQuery) (proxyRequestChannel, error) {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 
 	// create a channel for the response
 	ch := make(chan responseMessage)
 
-	r := proxyRequestChannel{ch: ch}
+	r := proxyRequestChannel{ch: ch, query: query}
+	if query != nil {
+		if err := query.ctx.Err(); err != nil {
+			return proxyRequestChannel{}, err
+		}
+		query.stream = &m.eventStream.listenerStream
+	}
 
 	// save the request in the map keyed by request id
 	m.requests[req.Id] = r
@@ -1074,20 +1108,6 @@ func (m *streamManagerV1) invoke(ctx context.Context, cache string, agent []byte
 	}
 
 	requestType, err := m.submitRequest(req, pb1.NamedCacheRequestType_Invoke)
-	if err != nil {
-		return nil, err
-	}
-
-	return m.getStreamingResponseKeyAndValue(ctx, requestType, req.Id)
-}
-
-func (m *streamManagerV1) entrySetFilter(ctx context.Context, cache string, filter []byte, comparator []byte) (<-chan BinaryKeyAndValue, error) {
-	req, err := m.newEntrySetRequest(cache, filter, comparator)
-	if err != nil {
-		return nil, err
-	}
-
-	requestType, err := m.submitRequest(req, pb1.NamedCacheRequestType_QueryEntries)
 	if err != nil {
 		return nil, err
 	}

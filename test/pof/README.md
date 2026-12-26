@@ -219,6 +219,27 @@ The default expected protocol is v1. For v0, start a fresh fixture with
 on the proxy JVM, and run the same command with `GO_POF_TEST_PROTOCOL=0`.
 The client must detect the missing v1 service itself.
 
+The JSON membership test uses the [S3 transition cases](https://github.com/oracle/coherence/issues/218)
+on both storage services. It acknowledges a lite deletion/updated-left
+subscription (0x14) before a full insert/entered/within subscription (0x29).
+A subsequent update on the same key bounds each ignored case. The test also
+checks expiry and standalone lite delivery.
+
+Use `coherence.ReconcileEntries(ctx, cache, predicate, keys)` to refresh a
+specific set of keys without reading or populating a near cache. On success,
+replace the requested memberships using the returned map. A missing key in
+that map no longer belongs to the result, whether it expired, was removed or
+stopped matching. Check map presence separately from a zero or null value.
+On error discard the entire attempt. This operation does not freeze concurrent
+writes. Track keys changed during a read for the next pass.
+
+The client groups unique string, Boolean and int32 JSON keys into queries of
+up to 256 keys using `filters.InKeySet`. For other stable JSON keys it scans
+the original predicate once and retains only the requested identities. A
+server or decoding error never triggers this fallback. When consuming
+`EntrySetFilter` directly, drain the channel or cancel the context if stopping
+early. A terminal error invalidates any previously delivered rows.
+
 The separate driver takes `HOST PORT CACHE OP`. Build it once from the
 repository root. Each invocation uses a fresh client session, performs one
 operation and checks the result. It prints the actual gRPC message payloads

@@ -796,18 +796,6 @@ func executeInvokeAllFilterOrKeysV1Value[K comparable, V any, R any](ctx context
 	getStreamedValuesWithEntry[K, V, R](bc, ch, chInvoke)
 }
 
-// executeInvokeAllFilterOrKeysV1 executes an invokeAll() when connected to v1 gRPC proxy.
-func executeInvokeEntrySetFilterV1[K comparable, V any](ctx context.Context, bc *baseClient[K, V], binFilter []byte, binComparator []byte, ch chan *StreamedEntry[K, V]) {
-	chInvoke, err := bc.session.v1StreamManagerCache.entrySetFilter(ctx, bc.name, binFilter, binComparator)
-
-	if err != nil {
-		ch <- &StreamedEntry[K, V]{Err: err}
-		return
-	}
-
-	getStreamedEntries[K, V](bc, ch, chInvoke)
-}
-
 // executeKeySetFilterV1 executes an keySet with filter when connected to v1 gRPC proxy.
 func executeKeySetFilterV1[K comparable, V any](ctx context.Context, bc *baseClient[K, V], binFilter []byte, ch chan *StreamedKey[K]) {
 	chInvoke, err := bc.session.v1StreamManagerCache.keySetFilter(ctx, bc.name, binFilter)
@@ -830,33 +818,6 @@ func executeValuesFilterV1[K comparable, V any](ctx context.Context, bc *baseCli
 	}
 
 	getStreamedValuesWithValue[K, V, V](bc, ch, chInvoke)
-}
-
-func getStreamedEntries[K comparable, V any](bc *baseClient[K, V], chResponse chan *StreamedEntry[K, V], ch <-chan BinaryKeyAndValue) {
-	var (
-		key   *K
-		value *V
-		err   error
-	)
-
-	for v := range ch {
-		if v.Err != nil {
-			chResponse <- &StreamedEntry[K, V]{Err: v.Err}
-			return
-		}
-
-		// deserialize key and value
-		if key, err = bc.keySerializer.Deserialize(v.Key); err != nil {
-			chResponse <- &StreamedEntry[K, V]{Err: err}
-			return
-		}
-		if value, err = bc.valueSerializer.Deserialize(v.Value); err != nil {
-			chResponse <- &StreamedEntry[K, V]{Err: err}
-			return
-		}
-
-		chResponse <- makeStreamedEntry[K, V](key, value, nil)
-	}
 }
 
 func getStreamedKeys[K comparable, V any](bc *baseClient[K, V], chResponse chan *StreamedKey[K], ch <-chan BinaryKey) {
@@ -1885,102 +1846,6 @@ func executeEntrySet[K comparable, V any](ctx context.Context, bc *baseClient[K,
 	return ch
 }
 
-func executeEntrySetFilter[K comparable, V any, E any](ctx context.Context, bc *baseClient[K, V], fltr filters.Filter, comparator extractors.Comparator[E]) <-chan *StreamedEntry[K, V] {
-	var (
-		err           = bc.ensureClientConnection()
-		binFilter     = make([]byte, 0)
-		binComparator = make([]byte, 0)
-	)
-
-	if err != nil {
-		return failedStream(&StreamedEntry[K, V]{Err: err})
-	}
-
-	if fltr == nil {
-		fltr = filters.Always()
-	}
-	binFilter, err = bc.session.genericSerializer.Serialize(fltr)
-	if err != nil {
-		return failedStream(&StreamedEntry[K, V]{Err: err})
-	}
-
-	if comparator != nil {
-		binComparator, err = bc.session.genericSerializer.Serialize(comparator)
-		if err != nil {
-			return failedStream(&StreamedEntry[K, V]{Err: err})
-		}
-	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	ch := make(chan *StreamedEntry[K, V])
-	go func() {
-		defer func() {
-			// catch panic of closed channel read in rare circumstances
-			if r := recover(); r != nil {
-				logMessage(WARNING, panicWarning, r)
-				return
-			}
-		}()
-
-		if cancel != nil {
-			defer cancel()
-		}
-
-		if bc.session.GetProtocolVersion() > 0 {
-			executeInvokeEntrySetFilterV1(ctx, bc, binFilter, binComparator, ch)
-			close(ch)
-			return
-		}
-
-		var (
-			request = pb.EntrySetRequest{Cache: bc.name, Filter: binFilter,
-				Format: bc.format, Scope: bc.sessionOpts.Scope, Comparator: binComparator}
-			key   *K
-			value *V
-		)
-
-		entrySetClient, err1 := bc.client.EntrySet(newCtx, &request)
-		if err1 != nil {
-			ch <- &StreamedEntry[K, V]{Err: err1}
-			close(ch)
-			return
-		}
-
-		for {
-			var (
-				response = new(pb.Entry)
-			)
-
-			err1 = entrySetClient.RecvMsg(response)
-			if err1 == io.EOF {
-				// end of stream
-				close(ch)
-				return
-			} else if err1 != nil {
-				ch <- &StreamedEntry[K, V]{Err: err1}
-				close(ch)
-				return
-			}
-
-			// deserialize key and value
-			if key, err1 = bc.keySerializer.Deserialize(response.Key); err1 != nil {
-				ch <- &StreamedEntry[K, V]{Err: err1}
-				close(ch)
-				return
-			}
-			if value, err1 = bc.valueSerializer.Deserialize(response.Value); err1 != nil {
-				ch <- &StreamedEntry[K, V]{Err: err1}
-				close(ch)
-				return
-			}
-
-			ch <- makeStreamedEntry[K, V](key, value, nil)
-		}
-	}()
-
-	return ch
-}
-
 // executeValues executes the Values operation against a baseClient.
 func executeValues[K comparable, V any, E any](ctx context.Context, bc *baseClient[K, V], fltr filters.Filter, comparator extractors.Comparator[E]) <-chan *StreamedValue[V] {
 	var (
@@ -2150,6 +2015,10 @@ func (bc *baseClient[K, V]) generateMapEvent(client interface{}, eventResponse *
 // ensureClientConnection ensures the connection is established and
 // ensures a NewNamedCacheServiceClient is present.
 func (bc *baseClient[K, V]) ensureClientConnection() error {
+	return bc.ensureClientConnectionContext(context.Background())
+}
+
+func (bc *baseClient[K, V]) ensureClientConnectionContext(ctx context.Context) error {
 	// ensure we have a valid connection
 	var (
 		session = bc.session
@@ -2162,7 +2031,7 @@ func (bc *baseClient[K, V]) ensureClientConnection() error {
 		return ErrReleased
 	}
 
-	err = session.ensureConnection()
+	err = session.ensureConnectionContext(ctx)
 	if err != nil {
 		return err
 	}

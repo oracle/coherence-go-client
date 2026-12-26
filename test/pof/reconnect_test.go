@@ -30,6 +30,7 @@ type restartProxy struct {
 	baseID  int32
 	streams atomic.Int32
 	pages   atomic.Int32
+	queries chan scriptedQuery
 }
 
 func updateFor(scope string) *v1.MapEventMessage {
@@ -106,6 +107,8 @@ func (p *restartProxy) SubChannel(stream v1.ProxyService_SubChannelServer) error
 			err = sendCacheResponse(stream, req.Id, &v1.NamedCacheResponse{CacheId: nextID})
 		case v1.NamedCacheRequestType_MapListener:
 			err = p.sendUpdate(stream, init.Scope, op)
+		case v1.NamedCacheRequestType_QueryEntries:
+			err = p.queryV1(stream, req.Id, op)
 		case v1.NamedCacheRequestType_PageOfEntries:
 			err = p.sendPage(stream, req.Id, op)
 		case v1.NamedCacheRequestType_PageOfKeys:
@@ -149,7 +152,7 @@ func startProxy(t *testing.T, address string, protocol int32, baseID int32) (str
 		t.Fatal(err)
 	}
 	server := grpc.NewServer()
-	proxy := &restartProxy{baseID: baseID}
+	proxy := &restartProxy{baseID: baseID, queries: make(chan scriptedQuery, 8)}
 	v0.RegisterNamedCacheServiceServer(server, proxy)
 	if protocol == 1 {
 		v1.RegisterProxyServiceServer(server, proxy)
