@@ -1,7 +1,10 @@
 # Go POF conformance checks
 
 The native codec tests use the [shared Java fixture pack](https://github.com/oracle/coherence/issues/216).
-The pinned S1 revision is 1.1.0.
+The pinned [S1 1.1.0 manifest](https://github.com/oracle/coherence/blob/a2163b9e3d960a980196788d77a8d71c0c643625/prj/test/functional/grpc-client-tck/fixtures/pof/manifest.json)
+comes from [oracle/coherence#225](https://github.com/oracle/coherence/issues/225).
+Its SHA-256 is `dfff94c06b9dc453cb5e7ffbdc80435aeb95841a749d1aa83bb58c6ebdda3c19`.
+
 Sessions default to JSON. Select native POF with `coherence.WithFormat("pof")`.
 Pass `coherence.WithPOFRegistry(&registry)` to snapshot the application types
 registered with `pof.Register` or `pof.RegisterEvolvable`. See the
@@ -170,6 +173,6 @@ bytes.
 Copy `prj/test/functional/grpc-client-tck/fixtures/pof/manifest.json` from the
 approved Coherence CE revision unchanged into
 [the test data directory](../../internal/pofvectors/testdata/manifest.json).
-Update the revision and SHA-256 in [the loader](../../internal/pofvectors/manifest.go)
+Update the Git commit, revision and SHA-256 in [the loader](../../internal/pofvectors/manifest.go)
 together and review the example counts, type IDs, versions and property layouts.
 Keep the generator in the shared Java project.

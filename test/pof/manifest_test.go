@@ -19,6 +19,7 @@ func TestJavaFixtureSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("Java POF fixture source oracle/coherence@%s, manifest SHA-256 %s", pofvectors.JavaCommit, pofvectors.Digest)
 	for _, artifact := range pack.Artifacts {
 		t.Logf("Java fixture revision %s, CE %s, SHA-256 %s", pack.Revision, artifact.Version, artifact.SHA256)
 	}
