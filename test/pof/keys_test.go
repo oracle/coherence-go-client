@@ -13,11 +13,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/oracle/coherence-go-client/v2/coherence"
+	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 )
 
@@ -130,6 +132,10 @@ func TestJavaKeyExchange(t *testing.T) {
 	}
 	check(cache.GetAll(ctx, all))
 	check(cache.EntrySet(ctx))
+	got, err := coherence.ReconcileEntries(ctx, cache, filters.Always(), all)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("restricted query with four Java key types: %v, %v", got, err)
+	}
 	seen := map[any]bool{}
 	for k := range cache.KeySet(ctx) {
 		if _, ok := want[k.Key]; k.Err != nil || !ok || seen[k.Key] {

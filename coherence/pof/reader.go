@@ -158,7 +158,10 @@ func (r *reader) value(depth int) (any, error) {
 		return binaryValue(bytes.Clone(b)), nil
 	case tUniformArray:
 		return r.array()
-	case tCollection:
+	case tCollection, tArray:
+		if id == tArray && !r.validateOnly {
+			return nil, &UnsupportedTypeError{id}
+		}
 		n, err := r.count(1)
 		if err != nil {
 			return nil, err

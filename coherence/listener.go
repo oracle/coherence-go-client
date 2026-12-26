@@ -296,7 +296,7 @@ func (bc *baseClient[K, V]) newListenerGroup(key *K, encodedKey []byte, filter f
 			filter = filters.NewEventFilterFromFilter(filter)
 		}
 		group.filterID = nextFilterID()
-		group.filter, err = bc.session.genericSerializer.Serialize(filter)
+		group.filter, err = bc.session.serializeControl(filter)
 	}
 	return group, err
 }

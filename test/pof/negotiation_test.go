@@ -89,6 +89,16 @@ func (*legacyProxy) Put(_ context.Context, req *v0.PutRequest) (*wrapperspb.Byte
 	return wrapperspb.Bytes([]byte{0x15, 0x42, 42}), nil
 }
 
+func (*legacyProxy) Aggregate(_ context.Context, req *v0.AggregateRequest) (*wrapperspb.BytesValue, error) {
+	if req.Format != "pof" || req.Scope != "legacy" ||
+		!bytes.Equal(req.Aggregator, []byte{0x15, 0x1c, 0, 0x40}) ||
+		!bytes.Equal(req.Filter, []byte{0x15, 0x3d, 0, 0x40}) {
+		return nil, status.Errorf(codes.InvalidArgument, "unexpected aggregate %v", req)
+	}
+	// Java Count returns Integer even though the client exposes int64.
+	return wrapperspb.Bytes([]byte{0x15, 0x41, 7}), nil
+}
+
 func serveInitProxy(t *testing.T, address string) (string, *initProxy, *legacyProxy) {
 	t.Helper()
 	listener, err := net.Listen("tcp", address)
@@ -169,6 +179,11 @@ func TestSessionFormats(t *testing.T) {
 		t.Fatalf("v0 put: %v, %v", previous, err)
 	}
 
+	n, err := coherence.AggregateFilter(ctx, m, filters.Always(), aggregators.Count())
+	if err != nil || n == nil || *n != 7 {
+		t.Fatalf("v0 count: %v, %v", n, err)
+	}
+
 	checkUnsupportedStreams(t, ctx, m)
 
 	jsonSession, err := connect("", coherence.WithPOFRegistry(&pof.Registry{}))
@@ -233,20 +248,21 @@ func checkUnsupportedStreams(t *testing.T, ctx context.Context, m coherence.Name
 	t.Helper()
 	done := make(chan error, 8)
 	go func() {
-		keys := m.KeySetFilter(ctx, filters.Always())
+		unsupported := filters.Like(extractors.Extract[string]("owner"), "%", false)
+		keys := m.KeySetFilter(ctx, unsupported)
 		done <- (<-keys).Err
-		entries := m.EntrySetFilter(ctx, filters.Always())
+		entries := m.EntrySetFilter(ctx, filters.All(filters.Always(), unsupported))
 		done <- (<-entries).Err
-		values := m.ValuesFilter(ctx, filters.Always())
+		values := m.ValuesFilter(ctx, unsupported)
 		done <- (<-values).Err
 		invokes := coherence.InvokeAll[string, int64, any](ctx, m, processors.Touch())
 		done <- (<-invokes).Err
-		done <- coherence.AddIndex(ctx, m, extractors.Extract[string]("owner"), false)
-		_, err := coherence.Aggregate(ctx, m, aggregators.Count())
+		done <- coherence.AddIndex(ctx, m, extractors.Multi("owner,balance"), false)
+		_, err := coherence.Aggregate(ctx, m, aggregators.Distinct(extractors.Extract[string]("owner")))
 		done <- err
 		_, err = coherence.Invoke[string, int64, any](ctx, m, "a", processors.Touch())
 		done <- err
-		done <- m.AddListener(ctx, coherence.NewMapListener[string, int64]())
+		done <- m.AddFilterListener(ctx, coherence.NewMapListener[string, int64](), filters.Always().AssociatedWith("a"))
 	}()
 	for range cap(done) {
 		select {

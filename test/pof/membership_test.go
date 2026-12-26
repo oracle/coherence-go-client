@@ -34,7 +34,7 @@ func TestLiveMembership(t *testing.T) {
 	if address == "" {
 		t.Skip("set GO_POF_TEST_ADDRESS to the isolated conversion fixture")
 	}
-	for _, format := range []string{"json"} {
+	for _, format := range []string{"json", "pof"} {
 		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 		defer cancel()
 		s, err := coherence.NewSession(ctx, coherence.WithPlainText(), coherence.WithAddress(address), coherence.WithFormat(format))
@@ -45,6 +45,7 @@ func TestLiveMembership(t *testing.T) {
 		checkNegotiated(t, s, format)
 		for _, storage := range []string{"pof", "java"} {
 			t.Run(format+"/"+storage+"/presence", func(t *testing.T) {
+				checkPresence(t, ctx, s, storage, []int{0, 1, 2})
 				checkPresence(t, ctx, s, storage, []int32{0, 1, 2})
 				checkPresence(t, ctx, s, storage, []bool{false, true})
 			})
@@ -81,6 +82,20 @@ func checkPresence[K comparable](t *testing.T, ctx context.Context, s *coherence
 	}()
 	if err = cache.PutAll(ctx, map[K]any{keys[0]: nil, keys[1]: false}); err != nil {
 		t.Fatal(err)
+	}
+	var empty, falses int
+	for item := range cache.ValuesFilter(ctx, filters.Always()) {
+		if item.Err != nil {
+			t.Fatal(item.Err)
+		}
+		if item.IsValueEmpty {
+			empty++
+		} else if item.Value == false {
+			falses++
+		}
+	}
+	if empty != 1 || falses != 1 {
+		t.Fatalf("filtered values: null=%d false=%d", empty, falses)
 	}
 	got, err := coherence.ReconcileEntries(ctx, cache, filters.Always(), keys)
 	if err != nil || !maps.Equal(got, map[K]any{keys[0]: nil, keys[1]: false}) {

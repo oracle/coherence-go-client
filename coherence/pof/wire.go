@@ -26,6 +26,7 @@ const (
 	tOctetString     = -13
 	tString          = -15
 	tCollection      = -22
+	tArray           = -24
 	tUniformArray    = -25
 	tMap             = -28
 	vFalse           = -33
