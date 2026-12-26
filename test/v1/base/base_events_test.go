@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024 Oracle and/or its affiliates.
+ * Copyright (c) 2024, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -12,9 +12,9 @@ import (
 	"github.com/oracle/coherence-go-client/v2/coherence"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	pb1 "github.com/oracle/coherence-go-client/v2/proto/v1"
-	"github.com/oracle/coherence-go-client/v2/test/utils"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const (
@@ -89,7 +89,7 @@ func DoTestMapEventsKeyListener(t *testing.T, g *gomega.WithT, cache string, lit
 	_, err = namedMap.Put(ctx, 10, value10)
 	g.Expect(err).Should(gomega.BeNil())
 	g.Eventually(func() int32 {
-		return listener.insertCount
+		return atomic.LoadInt32(&listener.insertCount)
 	}).Should(gomega.Equal(int32(1)), "insertCount to equal 1")
 
 	// add a new map listener on the same key
@@ -105,11 +105,11 @@ func DoTestMapEventsKeyListener(t *testing.T, g *gomega.WithT, cache string, lit
 	_, err = namedMap.Put(ctx, 10, "value-11")
 	g.Expect(err).Should(gomega.BeNil())
 	g.Eventually(func() int32 {
-		return listener.updateCount
+		return atomic.LoadInt32(&listener.updateCount)
 	}).Should(gomega.Equal(int32(1)), "updateCount to equal 1")
 
 	g.Eventually(func() int32 {
-		return listener2.updateCount
+		return atomic.LoadInt32(&listener2.updateCount)
 	}).Should(gomega.Equal(int32(1)), "updateCount to equal 1")
 
 	// should have 1 entry for key 10
@@ -154,101 +154,68 @@ func DoTestMapEventsListenerValue(t *testing.T, g *gomega.WithT, cache string, k
 	err = coherence.TestClearCache(ctx, session, cache)
 	g.Expect(err).Should(gomega.BeNil())
 
-	listener := NewTestMapListenerValues[int, string]("test1")
+	// A successful mutation can return before the asynchronous callback.
+	// Observe each complete event, including lite events with no values.
+	events := make(chan coherence.MapEvent[int, string], 4)
+	listener := coherence.NewMapListener[int, string]().OnAny(func(event coherence.MapEvent[int, string]) {
+		events <- event
+	})
 	if keyFilter {
 		if lite {
-			err = namedMap.AddKeyListenerLite(ctx, listener.listener, 10)
+			err = namedMap.AddKeyListenerLite(ctx, listener, 10)
 		} else {
-			err = namedMap.AddKeyListener(ctx, listener.listener, 10)
+			err = namedMap.AddKeyListener(ctx, listener, 10)
 		}
 	} else {
 		if lite {
-			err = namedMap.AddFilterListenerLite(ctx, listener.listener, f)
+			err = namedMap.AddFilterListenerLite(ctx, listener, f)
 		} else {
-			err = namedMap.AddFilterListener(ctx, listener.listener, f)
+			err = namedMap.AddFilterListener(ctx, listener, f)
 		}
 	}
 	g.Expect(err).Should(gomega.BeNil())
 
-	// put a value, should receive an update event with the new value correct
-	_, err = namedMap.Put(ctx, 10, value10)
-	g.Expect(err).Should(gomega.BeNil())
-	if !lite {
-		g.Eventually(func() string {
-			return *listener.newValue
-		}).Should(gomega.Equal(value10))
-	} else {
-		// lite so may not get the value back
-		g.Eventually(func() bool {
-			return listener.newValue == nil || *listener.newValue == value10
-		}).Should(gomega.BeTrue())
+	checkEvent := func(kind coherence.MapEventType, wantOld, wantNew *string) {
+		t.Helper()
+		var event coherence.MapEvent[int, string]
+		g.Eventually(events).Should(gomega.Receive(&event))
+		g.Expect(event.Type()).To(gomega.Equal(kind))
+		oldValue, err := event.OldValue()
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		newValue, err := event.NewValue()
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		if !lite || oldValue != nil {
+			g.Expect(oldValue).To(gomega.Equal(wantOld))
+		}
+		if !lite || newValue != nil {
+			g.Expect(newValue).To(gomega.Equal(wantNew))
+		}
 	}
 
-	// put a new value for key 10
-	_, err = namedMap.Put(ctx, 10, value10New)
-	g.Expect(err).Should(gomega.BeNil())
-	if !lite {
-		g.Eventually(func() string {
-			return *listener.newValue
-		}).Should(gomega.Equal(value10New))
-	} else {
-		// lite so may not get the value back
-		g.Eventually(func() bool {
-			return listener.newValue == nil || *listener.newValue == value10New
-		}).Should(gomega.BeTrue())
-	}
+	first, second := value10, value10New
+	_, err = namedMap.Put(ctx, 10, first)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	checkEvent(coherence.EntryInserted, nil, &first)
 
-	if !lite {
-		g.Eventually(func() string {
-			return *listener.oldValue
-		}).Should(gomega.Equal(value10))
-	} else {
-		// lite so may not get the value back
-		g.Eventually(func() bool {
-			return listener.oldValue == nil || *listener.oldValue == value10
-		}).Should(gomega.BeTrue())
-	}
+	_, err = namedMap.Put(ctx, 10, second)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	checkEvent(coherence.EntryUpdated, &first, &second)
 
-	// remove the entry for key 10
 	_, err = namedMap.Remove(ctx, 10)
-	g.Expect(err).Should(gomega.BeNil())
-	if !lite {
-		g.Eventually(func() string {
-			return *listener.oldValue
-		}).Should(gomega.Equal(value10New))
-	} else {
-		// lite so may not get the value back
-		g.Eventually(func() bool {
-			return listener.newValue == nil || *listener.newValue == value10New
-		}).Should(gomega.BeTrue())
-	}
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	checkEvent(coherence.EntryDeleted, &second, nil)
 
-	g.Eventually(func() *string {
-		return listener.newValue
-	}).Should(gomega.BeNil())
-
-	// remove the map listener, and we should not receive any events
-	atomic.StoreInt32(&listener.eventCount, 0)
-
+	// Acknowledged removal must take effect before the next put.
 	if keyFilter {
-		err = namedMap.RemoveKeyListener(ctx, listener.listener, 10)
+		err = namedMap.RemoveKeyListener(ctx, listener, 10)
 	} else {
-		err = namedMap.RemoveFilterListener(ctx, listener.listener, f)
+		err = namedMap.RemoveFilterListener(ctx, listener, f)
 	}
 	g.Expect(err).Should(gomega.BeNil())
-	utils.Sleep(5)
 
-	// put a value, should receive an update event with the new value correct
 	_, err = namedMap.Put(ctx, 10, value10)
-	g.Expect(err).Should(gomega.BeNil())
-
-	t.Log("Waiting for 10 seconds")
-
-	// wait some time to ensure if we receive event is not wrong
-	utils.Sleep(10)
-	g.Eventually(func() int32 {
-		return listener.eventCount
-	}).Should(gomega.Equal(int32(0)))
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Consistently(events, 10*time.Second).ShouldNot(gomega.Receive())
 }
 
 func DoTestMapEventsFilterListener(t *testing.T, g *gomega.WithT, cache string, lite bool) {
@@ -279,7 +246,7 @@ func DoTestMapEventsFilterListener(t *testing.T, g *gomega.WithT, cache string, 
 	_, err = namedCache.Put(ctx, 10, value10)
 	g.Expect(err).Should(gomega.BeNil())
 	g.Eventually(func() int32 {
-		return listener.insertCount
+		return atomic.LoadInt32(&listener.insertCount)
 	}).Should(gomega.Equal(int32(1)), "insertCount to equal 1")
 
 	// add a new map listener on the same filter
@@ -395,43 +362,4 @@ func NewTestMapListener[K comparable, V any](name string) *TestMapListener[K, V]
 	})
 
 	return &reconnectingListener
-}
-
-type TestMapListenerValues[K comparable, V any] struct {
-	name       string
-	newValue   *V
-	oldValue   *V
-	listener   coherence.MapListener[K, V]
-	eventCount int32
-}
-
-func NewTestMapListenerValues[K comparable, V any](name string) *TestMapListenerValues[K, V] {
-	testListener := TestMapListenerValues[K, V]{
-		name:     name,
-		listener: coherence.NewMapListener[K, V](),
-	}
-
-	testListener.listener.OnInserted(func(e coherence.MapEvent[K, V]) {
-		atomic.AddInt32(&testListener.eventCount, 1)
-		testListener.oldValue = nil
-		if newValue, err := e.NewValue(); err == nil {
-			testListener.newValue = newValue
-		}
-	}).OnDeleted(func(e coherence.MapEvent[K, V]) {
-		atomic.AddInt32(&testListener.eventCount, 1)
-		testListener.newValue = nil
-		if oldValue, err := e.OldValue(); err == nil {
-			testListener.oldValue = oldValue
-		}
-	}).OnUpdated(func(e coherence.MapEvent[K, V]) {
-		atomic.AddInt32(&testListener.eventCount, 1)
-		if newValue, err := e.NewValue(); err == nil {
-			testListener.newValue = newValue
-		}
-		if oldValue, err := e.OldValue(); err == nil {
-			testListener.oldValue = oldValue
-		}
-	})
-
-	return &testListener
 }
