@@ -11,10 +11,13 @@ import (
 	"fmt"
 	"math"
 	"unicode/utf8"
+
+	ctl "github.com/oracle/coherence-go-client/v2/internal/pofcontrol"
 )
 
 type writer struct {
-	data []byte
+	controls *Codec
+	data     []byte
 	budget
 }
 
@@ -141,6 +144,23 @@ func (w *writer) value(v any, depth int) error {
 				return err
 			}
 		}
+	case ctl.Child:
+		return w.control(x.Value, depth)
+	case ctl.Keys:
+		return w.controlKeys(x, depth)
+	case ctl.Array:
+		if len(x) > w.remaining {
+			return errLimit
+		}
+		w.packed(tArray)
+		w.packed(int64(len(x)))
+		for _, item := range x {
+			if err := w.value(item, depth+1); err != nil {
+				return err
+			}
+		}
+	case ctl.PrimitiveTrue:
+		w.packed(vTrue)
 	case object:
 		return w.object(x, depth)
 	default:

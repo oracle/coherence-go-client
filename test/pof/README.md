@@ -13,7 +13,8 @@ registered with `pof.Register` or `pof.RegisterEvolvable`. See the
 ## Supported subset
 
 Both v0 and v1 support map and cache CRUD, conditional and bulk operations,
-unfiltered paged iteration and key listeners with old and new values.
+paged iteration, filtered queries, key and filter listeners, and the
+[server controls below](#pof-controls).
 Session creation negotiates v1 and uses v0 only when the v1 service or method
 is missing. A rejected format, malformed handshake or unavailable endpoint
 returns an error for either format. Set `WithReadyTimeout` to wait for the
@@ -35,9 +36,47 @@ registry. A failed v1 cache stream restore closes the session.
   may impose lower limits. Typed reads return nil for both missing bytes
   and POF null. Use `pof.RawValue` to preserve a present null frame.
 * Nested portable registrations, reference graphs and general Go map
-  encodings are outside this subset. Wire fixtures such as MapEventFilter
-  exercise the codec only. Built-in query controls, near caches, queues, deques and topics
-  are unsupported for POF sessions. Use a JSON session for these features.
+  encodings are outside this subset. Use a JSON session for near caching,
+  queues, deques and topics.
+
+## POF controls
+
+A POF session uses built-in Java type IDs and indexed properties for these
+operations. Unknown controls, including unsupported children of a supported
+control, return `pof.ErrUnsupported` before sending the operation. A JSON
+class alias cannot register a POF control. Use `errors.Is` to check the error.
+
+| Package | Supported constructors | Remaining constructors and compositions |
+| --- | --- | --- |
+| Filters | `Always`, `Never`, `Present`, `Equal`, `NotEqual`, `Greater`, `GreaterEqual`, `Less`, `LessEqual`, `Between` (inclusive), `BetweenExclusive`, `IsNil`, `IsNotNil`, `In`, `All`, `Any`, `And`, `Or`, `Xor`, `Not`, `InKeySet` (outermost query only), `NewEventFilter`, `NewEventFilterFromFilter`, `NewEventFilterFromMask` | `Contains`, `ContainsAll`, `ContainsAny`, `Like`, `Regex`, `AssociatedWith` |
+| Extractors | `Identity`, `Universal`, `Chained`, `Extract` | `Multi` |
+| Comparators | `Safe` (natural order), `ExtractorComparator`, `NewSafeComparator` | Custom comparators |
+| Processors | `Extractor`, `ExtractWith` | `ConditionalPut`, `ConditionalPutAll`, `ConditionalRemove`, `Increment`, `Multiply`, `Preload`, `Touch`, `Update`, `InvokeAccessor`, `InvokeMutator`, `VersionedPut`, `VersionedPutAll`, `When`, `AndThen` |
+| Aggregators | `Count` | `Average`, `Distinct`, `GroupBy`, `Max`, `Min`, `Priority`, `QueryRecorder`, `Reducer`, `Sum`, `TopN`, `AndThen` |
+
+Use built-in values for comparison operands. Match the Java numeric width,
+including for zero. Only `Count` widens its Java Integer result to the Go
+API's `int64`. For example, the S2 Account balance is a Java Long.
+
+```go
+balance := extractors.Extract[int64]("balance")
+n, err := coherence.AggregateFilter(ctx, cache, filters.Greater(balance, 60), aggregators.Count())
+```
+
+Use `extractors.ExtractorComparator(balance, true)` for ascending order and
+`false` for descending order. [Java proxy issue #228](https://github.com/oracle/coherence/issues/228)
+affects property sorting on v0 and matching POF storage on v1. The Go client
+sends the comparator to the server and preserves the returned order. The live
+tests always check v1 with Java storage. Set `GO_POF_TEST_SORTED=1` to check
+both directions on both protocols and storage formats with a fixed proxy.
+
+The [44 supplemental controls](testdata/controls.hex) are independent of S1.
+[ControlFixtures.java](https://github.com/oracle/coherence-py-client/blob/856ba6e3e539728f79b95ab38f6fba5acd7363d8/tests/fixtures/pof/ControlFixtures.java)
+generates each frame and reads it back in Java. To reproduce the file with
+JDK 21, use `java -cp "$(cat "$work/cp")" ControlFixtures.java > controls.hex`
+with the CE classpath below. [The offline test](controls_test.go) verifies
+SHA-256 `5c47e24004e43becf5e939018888e98d4de5cf07ca5077c0f5da436244115be9`
+and compares every frame with the Go constructors.
 
 ## Cache keys
 
@@ -219,7 +258,7 @@ The default expected protocol is v1. For v0, start a fresh fixture with
 on the proxy JVM, and run the same command with `GO_POF_TEST_PROTOCOL=0`.
 The client must detect the missing v1 service itself.
 
-The JSON membership test uses the [S3 transition cases](https://github.com/oracle/coherence/issues/218)
+The membership test runs JSON and POF sessions through the [S3 transition cases](https://github.com/oracle/coherence/issues/218)
 on both storage services. It acknowledges a lite deletion/updated-left
 subscription (0x14) before a full insert/entered/within subscription (0x29).
 A subsequent update on the same key bounds each ignored case. The test also
@@ -233,9 +272,11 @@ stopped matching. Check map presence separately from a zero or null value.
 On error discard the entire attempt. This operation does not freeze concurrent
 writes. Track keys changed during a read for the next pass.
 
-The client groups unique string, Boolean and int32 JSON keys into queries of
-up to 256 keys using `filters.InKeySet`. For other stable JSON keys it scans
-the original predicate once and retains only the requested identities. A
+The client groups stable POF keys and string, Boolean and int32 JSON keys
+into queries of up to 256 unique keys using `filters.InKeySet`. POF preserves
+each key's encoded root, including registered fixed-schema keys. For other
+stable JSON keys it scans the original predicate once and retains only the
+requested identities. A
 server or decoding error never triggers this fallback. When consuming
 `EntrySetFilter` directly, drain the channel or cancel the context if stopping
 early. A terminal error invalidates any previously delivered rows.

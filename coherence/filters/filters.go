@@ -76,6 +76,14 @@ func Between[V comparable](extractor extractors.ValueExtractor[any, V], from, to
 	return newBetweenFilter(extractor, from, to)
 }
 
+// BetweenExclusive selects values strictly greater than from and less than to.
+// Between retains its inclusive bounds.
+func BetweenExclusive[V comparable](extractor extractors.ValueExtractor[any, V], from, to V) Filter {
+	f := &betweenFilter[V]{}
+	f.arrayOfFilters = newArrayOfFiltersHolder(betweenFilterType, []Filter{Greater(extractor, from), Less(extractor, to)}, f)
+	return f
+}
+
 // Contains creates a Filter that tests a collection or array value returned from
 // a method invocation based on the given property for containment of a
 // given value.
@@ -200,6 +208,7 @@ func Xor(left Filter, right Filter) Filter {
 
 type allFilter struct {
 	*arrayOfFilters
+	and bool
 }
 
 // All returns a Filter that is the logical "and" of all the specified filters.
@@ -241,7 +250,7 @@ func newNeverFilter() *neverFilter {
 // When evaluating the composed filter, if the 'left' filter is false, then the other
 // filter is not evaluated. The returned filter can be used for further composition.
 func And(left Filter, right Filter) Filter {
-	af := &allFilter{}
+	af := &allFilter{and: true}
 	af.arrayOfFilters = newArrayOfFiltersHolder(andFilterType, []Filter{left, right}, af)
 
 	return af

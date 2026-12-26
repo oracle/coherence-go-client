@@ -1,0 +1,42 @@
+/*
+ * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+// Package pofcontrol describes the Java built-ins shared by the client
+// packages. Bindings supply one level at a time so the POF writer can apply
+// its usual depth, size and item limits across the entire control.
+package pofcontrol
+
+// Encoder binds a concrete client control to a version-zero Java type.
+// Fields are indexed consecutively from zero. A zero Object is unsupported.
+type Encoder interface {
+	POFControl() Object
+}
+
+type Object struct {
+	ID     int32
+	Fields []any
+}
+
+func New(id int32, fields ...any) Object { return Object{ID: id, Fields: fields} }
+
+// Child requires a supported nested control, never a JSON alias or operand.
+type Child struct{ Value any }
+
+func Nested(value any) Child { return Child{value} }
+
+// Array is Java Object[], distinct from a collection of boxed operands.
+type Array []Child
+type Keys []any
+type PrimitiveTrue struct{}
+
+// Children preserves constructor order and defers recursive encoding.
+func Children[T any](children []T) Array {
+	a := make(Array, len(children))
+	for i, c := range children {
+		a[i] = Nested(c)
+	}
+	return a
+}

@@ -108,13 +108,13 @@ func executeEntrySetFilter[K comparable, V any, E any](ctx context.Context, bc *
 	if predicate == nil {
 		predicate = filters.Always()
 	}
-	filter, err := bc.session.genericSerializer.Serialize(predicate)
+	filter, err := bc.session.serializeControl(predicate)
 	if err != nil {
 		return failedStream(&StreamedEntry[K, V]{Err: err})
 	}
 	var order []byte
 	if comparator != nil {
-		if order, err = bc.session.genericSerializer.Serialize(comparator); err != nil {
+		if order, err = bc.session.serializeControl(comparator); err != nil {
 			return failedStream(&StreamedEntry[K, V]{Err: err})
 		}
 	}
@@ -227,7 +227,7 @@ func ReconcileEntries[K comparable, V any](ctx context.Context, source NamedMap[
 		} else {
 			unique = nil
 		}
-		data, err := bc.session.genericSerializer.Serialize(filter)
+		data, err := bc.session.serializeControl(filter)
 		if err != nil {
 			return nil, err
 		}
@@ -268,8 +268,11 @@ func (bc *baseClient[K, V]) reconciliationKeys(ctx context.Context, keys []K) (m
 		}
 		want[string(data)] = key
 		unique = append(unique, key)
-		// JSON only carries scalar Java key types reliably in the filter.
-		// Other encodings require a fresh filtered scan, narrowed by identity.
+		// POF carries the canonical root of every supported key. JSON only
+		// carries a subset reliably inside a filter.
+		if bc.format == "pof" {
+			continue
+		}
 		switch any(key).(type) {
 		case string, bool, int32:
 		default:
