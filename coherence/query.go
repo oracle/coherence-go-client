@@ -19,7 +19,7 @@ import (
 	pb1 "github.com/oracle/coherence-go-client/v2/proto/v1"
 )
 
-// One query owns its response route for the lifetime of the original stream.
+// One request owns its response route for the lifetime of the original stream.
 // A late result can be discarded without stopping other requests or listeners.
 type entryQuery struct {
 	ctx    context.Context
@@ -32,8 +32,36 @@ func (m *streamManagerV1) queryEntries(ctx context.Context, name string, filter,
 	if err != nil {
 		return err
 	}
+	return m.streamEntries(ctx, req, pb1.NamedCacheRequestType_QueryEntries, emit)
+}
+
+// Invoke returns a streamed key/value pair even for a single key. Wait for
+// the matching Complete before returning a provisional value and canceling
+// the request context. Late responses after cancellation use the same safe
+// route retirement as entry queries.
+func (m *streamManagerV1) invokeOne(ctx context.Context, name string, key, processor []byte) ([]byte, error) {
+	req, err := m.newInvokeRequest(name, processor, ensureKeysOrFilterGrpcV1([][]byte{key}, nil))
+	if err != nil {
+		return nil, err
+	}
+	var result []byte
+	received := false
+	err = m.streamEntries(ctx, req, pb1.NamedCacheRequestType_Invoke, func(_, v []byte) error {
+		if received {
+			return errors.New("multiple results for single-key invocation")
+		}
+		result, received = v, true
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (m *streamManagerV1) streamEntries(ctx context.Context, req *pb1.ProxyRequest, kind pb1.NamedCacheRequestType, emit func([]byte, []byte) error) error {
 	query := &entryQuery{ctx: ctx, done: make(chan struct{})}
-	route, err := m.submit(req, pb1.NamedCacheRequestType_QueryEntries, query)
+	route, err := m.submit(req, kind, query)
 	if err != nil {
 		return err
 	}
@@ -48,7 +76,7 @@ func (m *streamManagerV1) queryEntries(ctx context.Context, name string, filter,
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-query.stream.done:
-			return fmt.Errorf("entry query interrupted before completion: %w", query.stream.err)
+			return fmt.Errorf("%s interrupted before completion: %w", kind, query.stream.err)
 		case resp := <-route.ch:
 			if resp.err != nil {
 				return fmt.Errorf(errorFormat, *resp.err)
@@ -57,7 +85,7 @@ func (m *streamManagerV1) queryEntries(ctx context.Context, name string, filter,
 				return ctx.Err()
 			}
 			if resp.namedCacheResponse.GetMessage() == nil {
-				return errors.New("missing entry query response")
+				return fmt.Errorf("missing %s response", kind)
 			}
 			k, v, err := unwrapBinaryKeyAndValue(resp.namedCacheResponse.Message)
 			if err != nil {

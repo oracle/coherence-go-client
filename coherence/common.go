@@ -785,19 +785,6 @@ func executeInvokeAllFilterOrKeysV1[K comparable, V any, R any](ctx context.Cont
 	getStreamedEntry[K, V, R](bc, ch, chInvoke)
 }
 
-// executeInvokeAllFilterOrKeysV1 executes an invokeAll() when connected to v1 gRPC proxy.
-func executeInvokeAllFilterOrKeysV1Value[K comparable, V any, R any](ctx context.Context, bc *baseClient[K, V], agent []byte, binKeys [][]byte, binFilter []byte, ch chan *StreamedValue[R]) {
-	keysOrFilter := ensureKeysOrFilterGrpcV1(binKeys, binFilter)
-	chInvoke, err := bc.session.v1StreamManagerCache.invoke(ctx, bc.name, agent, keysOrFilter)
-
-	if err != nil {
-		ch <- &StreamedValue[R]{Err: err}
-		return
-	}
-
-	getStreamedValuesWithEntry[K, V, R](bc, ch, chInvoke)
-}
-
 // executeKeySetFilterV1 executes an keySet with filter when connected to v1 gRPC proxy.
 func executeKeySetFilterV1[K comparable, V any](ctx context.Context, bc *baseClient[K, V], binFilter []byte, ch chan *StreamedKey[K]) {
 	chInvoke, err := bc.session.v1StreamManagerCache.keySetFilter(ctx, bc.name, binFilter)
@@ -884,34 +871,6 @@ func makeStreamedEntry[K comparable, V any](key *K, value *V, err error) *Stream
 		streamedEntry.Value = *value
 	}
 	return &streamedEntry
-}
-
-func getStreamedValuesWithEntry[K comparable, V any, R any](bc *baseClient[K, V], chResponse chan *StreamedValue[R], ch <-chan BinaryKeyAndValue) {
-	defer drainResponses(ch)
-	var (
-		value *R
-		err   error
-	)
-
-	for v := range ch {
-		if v.Err != nil {
-			chResponse <- &StreamedValue[R]{Err: v.Err}
-			return
-		}
-
-		// deserialize the result only
-		resultSerializer := sessionSerializer[R](bc.session)
-		if value, err = resultSerializer.Deserialize(v.Value); err != nil {
-			chResponse <- &StreamedValue[R]{Err: err}
-			return
-		}
-
-		if value == nil {
-			chResponse <- &StreamedValue[R]{IsValueEmpty: true}
-		} else {
-			chResponse <- &StreamedValue[R]{Value: *value}
-		}
-	}
 }
 
 func getStreamedValuesWithValue[K comparable, V any, R any](bc *baseClient[K, V], chResponse chan *StreamedValue[R], ch <-chan BinaryValue) {
@@ -1082,30 +1041,11 @@ func executeInvoke[K comparable, V any, R any](ctx context.Context, bc *baseClie
 	}
 
 	if bc.session.GetProtocolVersion() > 0 {
-		binKeys := make([][]byte, 1)
-		binKeys[0] = binKey
-
-		// create a channel from which we will get the first value
-		ch := make(chan *StreamedValue[R])
-
-		go func() {
-			defer close(ch)
-			executeInvokeAllFilterOrKeysV1Value(newCtx, bc, binProcessor, binKeys, emptyByte, ch)
-		}()
-
-		v, ok := <-ch
-		if !ok {
-			// channel has closed, no data to return
-			return nil, nil
+		value, err := bc.session.v1StreamManagerCache.invokeOne(newCtx, bc.name, binKey, binProcessor)
+		if err != nil {
+			return nil, err
 		}
-
-		if v.Err != nil {
-			return zeroValue, v.Err
-		}
-		if v.IsValueEmpty {
-			return nil, nil
-		}
-		return &v.Value, nil
+		return resultSerializer.Deserialize(value)
 	}
 
 	// gRPC v0
