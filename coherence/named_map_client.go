@@ -375,60 +375,40 @@ func (nm *NamedMapClient[K, V]) AddLifecycleListener(listener MapLifecycleListen
 // against the [NamedMap] where entries satisfy the specified [filters.Filter], with the key, and optionally,
 // the old-value and new-value included.
 func (nm *NamedMapClient[K, V]) AddFilterListener(ctx context.Context, listener MapListener[K, V], filter filters.Filter) error {
-	if nm.getBaseClient().getProtocolVersion() > 0 {
-		return addFilterListenerInternalV1[K, V](ctx, nm.getBaseClient(), listener, filter, false)
-	}
-	return nm.getBaseClient().eventManager.addFilterListener(ctx, listener, filter, false)
+	return nm.baseClient.changeListener(ctx, listener, nil, filter, addFull)
 }
 
 // AddFilterListenerLite adds a [MapListener] that will receive events (inserts, updates, deletes) that occur
 // against the [NamedMap] where entries satisfy the specified [filters.Filter], with the key,
 // the old-value and new-value included.
 func (nm *NamedMapClient[K, V]) AddFilterListenerLite(ctx context.Context, listener MapListener[K, V], filter filters.Filter) error {
-	if nm.getBaseClient().getProtocolVersion() > 0 {
-		return addFilterListenerInternalV1[K, V](ctx, nm.getBaseClient(), listener, filter, true)
-	}
-	return nm.getBaseClient().eventManager.addFilterListener(ctx, listener, filter, true)
+	return nm.baseClient.changeListener(ctx, listener, nil, filter, addLite)
 }
 
 // AddListener adds a [MapListener] that will receive events (inserts, updates, deletes) that occur
 // against the map, with the key, old-value and new-value included.
 // This call is equivalent to calling [AddFilterListener] with [filters.Always] as the filter.
 func (nm *NamedMapClient[K, V]) AddListener(ctx context.Context, listener MapListener[K, V]) error {
-	if nm.getBaseClient().getProtocolVersion() > 0 {
-		return addFilterListenerInternalV1[K, V](ctx, nm.getBaseClient(), listener, nil, false)
-	}
-	return nm.getBaseClient().eventManager.addFilterListener(ctx, listener, nil, false)
+	return nm.baseClient.changeListener(ctx, listener, nil, nil, addFull)
 }
 
 // AddListenerLite adds a [MapListener] that will receive events (inserts, updates, deletes) that occur
 // against the map, with the key, and optionally, the old-value and new-value included.
 // This call is equivalent to calling [AddFilterListenerLite] with [filters.Always] as the filter.
 func (nm *NamedMapClient[K, V]) AddListenerLite(ctx context.Context, listener MapListener[K, V]) error {
-	if nm.getBaseClient().getProtocolVersion() > 0 {
-		return addFilterListenerInternalV1[K, V](ctx, nm.getBaseClient(), listener, nil, true)
-	}
-	return nm.getBaseClient().eventManager.addFilterListener(ctx, listener, nil, true)
+	return nm.baseClient.changeListener(ctx, listener, nil, nil, addLite)
 }
 
 // AddKeyListener adds a [MapListener] that will receive events (inserts, updates, deletes) that occur
 // against the specified key within the [NamedMap], with the key, old-value and new-value included.
 func (nm *NamedMapClient[K, V]) AddKeyListener(ctx context.Context, listener MapListener[K, V], key K) error {
-	if nm.getBaseClient().getProtocolVersion() > 0 {
-		return addKeyListenerInternalV1[K, V](ctx, nm.getBaseClient(), listener, key, false)
-	}
-
-	return nm.getBaseClient().eventManager.addKeyListener(ctx, listener, key, false)
+	return nm.baseClient.changeListener(ctx, listener, &key, nil, addFull)
 }
 
 // AddKeyListenerLite adds a [MapListener] that will receive events (inserts, updates, deletes) that occur
 // against the specified key within the [NamedMap], with the key, and optionally, the old-value and new-value included.
 func (nm *NamedMapClient[K, V]) AddKeyListenerLite(ctx context.Context, listener MapListener[K, V], key K) error {
-	if nm.getBaseClient().getProtocolVersion() > 0 {
-		return addKeyListenerInternalV1[K, V](ctx, nm.getBaseClient(), listener, key, true)
-	}
-
-	return nm.getBaseClient().eventManager.addKeyListener(ctx, listener, key, true)
+	return nm.baseClient.changeListener(ctx, listener, &key, nil, addLite)
 }
 
 // Clear removes all mappings from the [NamedMap]. This operation is observable and will
@@ -464,7 +444,9 @@ func (nm *NamedMapClient[K, V]) Destroy(ctx context.Context) error {
 	}
 
 	// remove the cache from the session.cache map
+	s.clientMutex.Lock()
 	delete(s.maps, nm.Name())
+	s.clientMutex.Unlock()
 
 	if nm.namedMapReconnectListener.listener != nil {
 		s.RemoveSessionLifecycleListener(nm.namedMapReconnectListener.listener)
@@ -503,7 +485,9 @@ func (nm *NamedMapClient[K, V]) Release() {
 	executeRelease[K, V](nm.baseClient, nm.NamedMap)
 
 	// remove the NamedMap from the session.maps map
+	s.clientMutex.Lock()
 	delete(s.maps, nm.Name())
+	s.clientMutex.Unlock()
 
 	// remove the cacheID mapping
 	if s.GetProtocolVersion() > 0 {
@@ -818,27 +802,17 @@ func (nm *NamedMapClient[K, V]) RemoveLifecycleListener(listener MapLifecycleLis
 // RemoveFilterListener removes the listener that was previously registered to receive events
 // where entries satisfy the specified filters.Filter.
 func (nm *NamedMapClient[K, V]) RemoveFilterListener(ctx context.Context, listener MapListener[K, V], f filters.Filter) error {
-	if nm.getBaseClient().getProtocolVersion() > 0 {
-		return removeFilterListenerInternalV1[K, V](ctx, nm.getBaseClient(), listener, f)
-	}
-	return nm.getBaseClient().eventManager.removeFilterListener(ctx, listener, f)
+	return nm.baseClient.changeListener(ctx, listener, nil, f, removeListener)
 }
 
 // RemoveKeyListener removes the listener that was previously registered to receive events against the specified key.
 func (nm *NamedMapClient[K, V]) RemoveKeyListener(ctx context.Context, listener MapListener[K, V], key K) error {
-	if nm.getBaseClient().getProtocolVersion() > 0 {
-		return removeKeyListenerInternalV1[K, V](ctx, nm.getBaseClient(), listener, key)
-	}
-
-	return nm.getBaseClient().eventManager.removeKeyListener(ctx, listener, key)
+	return nm.baseClient.changeListener(ctx, listener, &key, nil, removeListener)
 }
 
 // RemoveListener removes the listener that was previously registered to receive events.
 func (nm *NamedMapClient[K, V]) RemoveListener(ctx context.Context, listener MapListener[K, V]) error {
-	if nm.getBaseClient().getProtocolVersion() > 0 {
-		return removeFilterListenerInternalV1[K, V](ctx, nm.getBaseClient(), listener, nil)
-	}
-	return nm.RemoveFilterListener(ctx, listener, nil)
+	return nm.baseClient.changeListener(ctx, listener, nil, nil, removeListener)
 }
 
 // RemoveMapping removes the entry for the specified key only if it is currently
@@ -1011,20 +985,20 @@ func getNamedMap[K comparable, V any](session *Session, name string, sOpts *Sess
 		}
 	} else {
 		// only create event manager if v0
-		manager, err1 := newMapEventManager(&namedMap, newMap.baseClient, session)
+		manager, err1 := newMapEventManager(&namedMap, newMap.baseClient)
 		if err1 != nil {
 			return nil, err1
 		}
 		newMap.baseClient.eventManager = manager
 	}
 
-	// store the new cache
+	// Make the handle visible to the event receiver before subscribing.
+	session.clientMutex.Lock()
 	session.maps[name] = newMap
+	session.clientMutex.Unlock()
 
 	listener := newNamedMapReconnectListener[K, V](*newMap)
 	newMap.namedMapReconnectListener = *listener
-
-	session.AddSessionLifecycleListener(newMap.namedMapReconnectListener.listener)
 
 	// if near cache then add listener and lifecycle listener
 	if newMap.baseClient.nearCache != nil {
@@ -1032,13 +1006,18 @@ func getNamedMap[K comparable, V any](session *Session, name string, sOpts *Sess
 		newMap.baseClient.nearCacheListener = nearCacheListener
 		err = newMap.AddListener(context.Background(), newMap.baseClient.nearCacheListener.listener)
 		if err != nil {
-			return nil, fmt.Errorf("unable to add listener to near cache: %v", err)
+			session.clientMutex.Lock()
+			delete(session.maps, name)
+			session.clientMutex.Unlock()
+			newMap.baseClient.rollbackListenerSetup()
+			return nil, fmt.Errorf("unable to add listener to near cache: %w", err)
 		}
 
 		nearCacheLifecycleListener := newNamedMapNearLifecycleListener[K, V](*newMap, newMap.baseClient.nearCache)
 		newMap.baseClient.nearCacheLifecycleListener = nearCacheLifecycleListener
 		newMap.AddLifecycleListener(newMap.baseClient.nearCacheLifecycleListener.listener)
 	}
+	session.AddSessionLifecycleListener(newMap.namedMapReconnectListener.listener)
 
 	session.debug("newNamedMap: %v", newMap)
 	return newMap, nil
@@ -1076,9 +1055,7 @@ func newBaseClient[K comparable, V any](session *Session, name string, format st
 		valueSerializer:      sessionSerializer[V](session),
 		mutex:                &sync.RWMutex{},
 		cacheOpts:            cOpts,
-		keyListenersV1:       make(map[K]*listenerGroupV1[K, V], 0),
-		filterListenersV1:    make(map[filters.Filter]*listenerGroupV1[K, V], 0),
-		filterIDToGroupV1:    make(map[int64]*listenerGroupV1[K, V], 0),
+		listeners:            newListenerRegistry[K, V](session),
 		lifecycleListenersV1: make([]*MapLifecycleListener[K, V], 0),
 	}
 

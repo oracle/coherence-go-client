@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2024 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -12,11 +12,7 @@ import (
 	"fmt"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/proto"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-	"io"
-	"reflect"
-	"strings"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -85,6 +81,7 @@ var (
 )
 
 type eventStream struct {
+	listenerStream
 	grpcStream proto.NamedCacheService_EventsClient
 	cancel     func()
 }
@@ -121,10 +118,10 @@ func (ee *eventEmitter[L, E]) on(label L, callback func(E)) {
 // emit dispatches the specified event for all listeners associated with
 // the specified label.
 func (ee *eventEmitter[L, E]) emit(label L, event E) {
-	ee.mutex.Lock()
-	defer ee.mutex.Unlock()
-
-	for _, f := range ee.callbacks[label] {
+	ee.mutex.RLock()
+	callbacks := slices.Clone(ee.callbacks[label])
+	ee.mutex.RUnlock()
+	for _, f := range callbacks {
 		f(event)
 	}
 }
@@ -582,309 +579,46 @@ func (l *mapListener[K, V]) OnAny(callback func(MapEvent[K, V])) MapListener[K, 
 	return l.OnInserted(callback).OnUpdated(callback).OnDeleted(callback)
 }
 
-// listenerGroup is a group of similar listeners registered to the same key
-// or filter.  In effect, this means only one network operations would be
-// required to register/deregister listeners in the same group.
-type listenerGroup[K comparable, V any] struct {
-	registeredLite  bool
-	mutex           sync.RWMutex
-	listeners       map[MapListener[K, V]]bool
-	liteFalseCount  int32
-	manager         *mapEventManager[K, V]
-	request         proto.MapListenerRequest
-	postSubscribe   func()
-	postUnsubscribe func()
-}
-
-// addListener registers the specified [MapListener] to this group.  The lite
-// flag is a hint to the Coherence cluster that an event may omit the old
-// and new values when emitting a [MapEvent].
-func (lg *listenerGroup[K, V]) addListener(ctx context.Context, listener MapListener[K, V], lite bool) error {
-	lg.mutex.Lock()
-	defer lg.mutex.Unlock()
-
-	prevLiteStatus, hasKey := lg.listeners[listener]
-	if hasKey && prevLiteStatus == lite {
-		return nil
-	}
-
-	lg.listeners[listener] = lite
-
-	if !lite {
-		atomic.AddInt32(&lg.liteFalseCount, 1)
-	}
-
-	size := len(lg.listeners)
-	requiresRegistration := size == 1 || lg.registeredLite && !lite
-
-	if requiresRegistration {
-		lg.registeredLite = lite
-		if size > 1 {
-			if err := lg.unsubscribe(ctx); err != nil {
-				return err
-			}
-		}
-		return lg.subscribe(ctx, lite)
-	}
-	return nil
-}
-
-// removeListener removes the specified listener from this group.  If this
-// results in no remaining registered listeners, the listener will be
-// unregistered from the Coherence cluster.
-func (lg *listenerGroup[K, V]) removeListener(ctx context.Context, listener MapListener[K, V]) error {
-	lg.mutex.Lock()
-	defer lg.mutex.Unlock()
-
-	prevLiteStatus, hasKey := lg.listeners[listener]
-	if !hasKey || len(lg.listeners) == 0 {
-		return nil
-	}
-
-	delete(lg.listeners, listener)
-
-	if len(lg.listeners) == 0 {
-		return lg.unsubscribe(ctx)
-	}
-
-	if !prevLiteStatus {
-		atomic.AddInt32(&lg.liteFalseCount, -1)
-
-		if lg.liteFalseCount == 0 {
-			if err := lg.unsubscribe(ctx); err != nil {
-				return err
-			}
-			return lg.subscribe(ctx, true)
-		}
-	}
-	return nil
-}
-
-// notify notifies all listeners of the provided [MapEvent].
-func (lg *listenerGroup[K, V]) notify(event MapEvent[K, V]) {
-	lg.mutex.Lock()
-	defer lg.mutex.Unlock()
-
-	if len(lg.listeners) > 0 {
-		for l := range lg.listeners {
-			l.dispatch(event)
-		}
-	}
-}
-
-// write sends the MapListenerRequest for this group to the
-// Coherence cluster.  This may be either a registration or
-// de-registration operation.
-func (lg *listenerGroup[K, V]) write(request *proto.MapListenerRequest) error {
-	stream, err := lg.manager.ensureStream()
-	if err != nil {
-		return err
-	}
-	err = stream.grpcStream.SendMsg(request)
-	if err != nil {
-		return err
-	}
-	return nil
-}
-
-// subscribe this group.  The lite flag is a hint to the Coherence cluster
-// that an event may omit the old and new values when emitting a [MapEvent].
-func (lg *listenerGroup[K, V]) subscribe(ctx context.Context, lite bool) error {
-	lg.request.Lite = lite
-	lg.request.Subscribe = true
-
-	lg.manager.pendingMutex.Lock()
-
-	ctxOp, cancel := context.WithCancel(ctx)
-	lg.manager.pendingRegistrations[lg.request.Uid] = &pendingListenerOp[K, V]{cancel, lg}
-	lg.manager.pendingMutex.Unlock()
-	err := lg.write(&lg.request)
-	if err != nil {
-		return err
-	}
-
-	<-ctxOp.Done()
-	if errInner := ctxOp.Err(); errInner != nil && errInner == context.DeadlineExceeded {
-		err = errInner
-	}
-
-	lg.manager.pendingMutex.Lock()
-	defer lg.manager.pendingMutex.Unlock()
-
-	delete(lg.manager.pendingRegistrations, lg.request.Uid)
-
-	if err == nil {
-		lg.postSubscribe()
-	}
-
-	return err
-}
-
-// unsubscribe unsubscribes this group.
-func (lg *listenerGroup[K, V]) unsubscribe(ctx context.Context) error {
-	lg.request.Subscribe = false
-	ctxOp, cancel := context.WithCancel(ctx)
-
-	lg.manager.pendingMutex.Lock()
-
-	lg.manager.pendingRegistrations[lg.request.Uid] = &pendingListenerOp[K, V]{cancel, lg}
-	lg.manager.pendingMutex.Unlock()
-	err := lg.write(&lg.request)
-	if err != nil {
-		return err
-	}
-
-	select {
-	case <-ctxOp.Done():
-		if errInner := ctxOp.Err(); errInner != nil && errInner == context.DeadlineExceeded {
-			err = errInner
-		}
-		if err == nil {
-			lg.postUnsubscribe()
-		}
-
-		return err
-	case <-time.After(time.Duration(10) * time.Second):
-		// special case for closing queue when trying to de-register map listener
-		return nil
-	}
-}
-
-// makeGeneralListenerGroup creates and returns a pointer to a new ListenerGroup
-// with common settings applied to the returned instance.
-func makeGeneralListenerGroup[K comparable, V any](manager *mapEventManager[K, V]) *listenerGroup[K, V] {
-	group := listenerGroup[K, V]{}
-	group.manager = manager
-	group.listeners = map[MapListener[K, V]]bool{}
-	group.liteFalseCount = 0
-	group.registeredLite = false
-
-	return &group
-}
-
-// makeKeyListenerGroup creates and returns a pointer to a new ListenerGroup
-// for a key listener.
-func makeKeyListenerGroup[K comparable, V any](manager *mapEventManager[K, V], key K) (*listenerGroup[K, V], error) {
-	group := makeGeneralListenerGroup(manager)
-	group.request = manager.newSubscribeRequest("key")
-
-	serializedKey, err := manager.serializer.Serialize(key)
-	if err != nil {
-		return nil, err
-	}
-
-	group.request.Key = serializedKey
-	group.request.Type = proto.MapListenerRequest_KEY
-
-	group.postSubscribe = func() {
-		manager.keyListeners[key] = group
-	}
-	group.postUnsubscribe = func() {
-		delete(manager.keyListeners, key)
-	}
-
-	return group, nil
-}
-
-// makeFilterListenerGroup creates and returns a pointer to a new ListenerGroup
-// for a filter listener.
-func makeFilterListenerGroup[K comparable, V any](manager *mapEventManager[K, V], filter filters.Filter) (*listenerGroup[K, V], error) {
-	group := makeGeneralListenerGroup(manager)
-	group.request = manager.newSubscribeRequest("filter")
-	group.request.FilterId = nextFilterID()
-
-	filterLocal := filter
-	hasSuffix := strings.HasSuffix(reflect.TypeOf(filter).String(), "MapEventFilter")
-	if !hasSuffix {
-		filterLocal = filters.NewEventFilterFromFilter(filter)
-	}
-
-	serializedFilter, err := manager.serializer.Serialize(filterLocal)
-	if err != nil {
-		return nil, err
-	}
-
-	group.request.Filter = serializedFilter
-	group.request.Type = proto.MapListenerRequest_FILTER
-
-	group.postSubscribe = func() {
-		manager.filterListeners[filterLocal] = group
-		manager.filterIDToGroup[group.request.FilterId] = group
-	}
-	group.postUnsubscribe = func() {
-		delete(manager.filterListeners, filterLocal)
-		delete(manager.filterIDToGroup, group.request.FilterId)
-	}
-
-	return group, nil
-}
-
-// mapEventManager is responsible for managing ListenerGroups and the
-// gRPC event stream that is used to send MapListenerRequests and process
-// MapListenerResponses.
+// mapEventManager handles a single v0 event stream. Listener changes on a
+// handle are serialized, so at most one operation awaits an acknowledgement.
 type mapEventManager[K comparable, V any] struct {
-	bc                   *baseClient[K, V]
-	namedMap             *NamedMap[K, V]
-	session              *Session
-	serializer           Serializer[any]
-	mutex                sync.RWMutex
-	keyListeners         map[K]*listenerGroup[K, V]
-	filterListeners      map[filters.Filter]*listenerGroup[K, V]
-	filterIDToGroup      map[int64]*listenerGroup[K, V]
-	lifecycleListeners   []*MapLifecycleListener[K, V]
-	pendingMutex         sync.RWMutex
-	pendingRegistrations map[string]*pendingListenerOp[K, V]
-	eventStream          *eventStream
+	bc                 *baseClient[K, V]
+	namedMap           NamedMap[K, V]
+	eventStream        *eventStream
+	mutex              sync.RWMutex
+	lifecycleListeners []*MapLifecycleListener[K, V]
+	pending            *pendingListenerOp
 }
 
-// pendingListenerOp is a simple holder for the listener
-// registration/de-registration context and the listener group
-// being registered/de-registered
-type pendingListenerOp[K comparable, V any] struct {
-	cancel        func()
-	listenerGroup *listenerGroup[K, V]
+type pendingListenerOp struct {
+	uid       string
+	subscribe bool
+	ack       chan error
 }
 
-// newMapEventManager creates/initializes and returns a pointer to a new
-// mapEventManager.
-func newMapEventManager[K comparable, V any](namedMap *NamedMap[K, V], bc *baseClient[K, V], session *Session) (*mapEventManager[K, V], error) {
-	manager := mapEventManager[K, V]{
-		bc:                   bc,
-		namedMap:             namedMap,
-		session:              session,
-		serializer:           sessionSerializer[any](bc.session),
-		keyListeners:         map[K]*listenerGroup[K, V]{},
-		filterListeners:      map[filters.Filter]*listenerGroup[K, V]{},
-		filterIDToGroup:      map[int64]*listenerGroup[K, V]{},
-		lifecycleListeners:   []*MapLifecycleListener[K, V]{},
-		pendingRegistrations: map[string]*pendingListenerOp[K, V]{},
-	}
-
-	_, err := manager.ensureStream()
+func newMapEventManager[K comparable, V any](namedMap *NamedMap[K, V], bc *baseClient[K, V]) (*mapEventManager[K, V], error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	stream, err := bc.client.Events(ctx)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
-	return &manager, nil
+	manager := &mapEventManager[K, V]{
+		bc: bc, namedMap: *namedMap,
+		eventStream: &eventStream{grpcStream: stream, cancel: cancel, listenerStream: newListenerStream()},
+	}
+	req := manager.newSubscribeRequest("init")
+	req.Type = proto.MapListenerRequest_INIT
+	if err = stream.Send(&req); err != nil {
+		cancel()
+		return nil, err
+	}
+	go manager.receive()
+	return manager, nil
 }
 
-// close closes the event stream.
 func (m *mapEventManager[K, V]) close() {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-	m.pendingMutex.Lock()
-	defer m.pendingMutex.Unlock()
-
-	if m.eventStream != nil {
-		m.eventStream.cancel()
-	}
-	m.eventStream = nil
-	m.keyListeners = nil
-	m.filterListeners = nil
-	m.filterIDToGroup = nil
-	m.pendingRegistrations = nil
-	m.serializer = nil
-	m.session = nil
-	m.namedMap = nil
+	m.eventStream.cancel()
 }
 
 // addLifecycleListener adds the specified [MapLifecycleListener].
@@ -919,208 +653,67 @@ func (m *mapEventManager[K, V]) removeLifecycleListener(listener MapLifecycleLis
 	}
 }
 
-// addKeyListener adds a new key-based [MapListener].  The lite flag is a hint
-// to the Coherence cluster that an event may omit the old and new
-// values when emitting a MapEvent.
-func (m *mapEventManager[K, V]) addKeyListener(ctx context.Context, listener MapListener[K, V], key K, lite bool) error {
+func (m *mapEventManager[K, V]) sendListener(group *listenerGroup[K, V], subscribe, lite bool) (*listenerRequest, error) {
+	req := m.newSubscribeRequest("listener")
+	req.Subscribe, req.Lite = subscribe, lite
+	if group.filterID != 0 {
+		req.Type, req.Filter, req.FilterId = proto.MapListenerRequest_FILTER, group.filter, group.filterID
+	} else {
+		req.Type, req.Key = proto.MapListenerRequest_KEY, group.key
+	}
+	op := &pendingListenerOp{uid: req.Uid, subscribe: subscribe, ack: make(chan error, 1)}
 	m.mutex.Lock()
-	defer m.mutex.Unlock()
-
-	group, lPresent := m.keyListeners[key]
-	if !lPresent {
-		groupInner, err := makeKeyListenerGroup(m, key)
-		if err != nil {
-			return err
-		}
-		m.keyListeners[key] = groupInner
-		group = groupInner
-	}
-
-	return group.addListener(ctx, listener, lite)
-}
-
-// removeKeyListener removes the specified key-based listener.
-func (m *mapEventManager[K, V]) removeKeyListener(ctx context.Context, listener MapListener[K, V], key K) error {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-
-	group, lPresent := m.keyListeners[key]
-	if lPresent {
-		return group.removeListener(ctx, listener)
-	}
-	return nil
-}
-
-// addFilterListener adds a new filter-based [MapListener].  The lite flag is a hint
-// to the Coherence cluster that an event may omit the old and new
-// values when emitting a MapEvent.
-func (m *mapEventManager[K, V]) addFilterListener(ctx context.Context, listener MapListener[K, V], filter filters.Filter, lite bool) error {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-
-	filterLocal := filter
-	if filterLocal == nil {
-		filterLocal = defaultFilter
-	}
-
-	group, lPresent := m.filterListeners[filterLocal]
-	if !lPresent {
-		groupInner, err := makeFilterListenerGroup(m, filterLocal)
-		if err != nil {
-			return err
-		}
-		m.filterListeners[filterLocal] = groupInner
-		group = groupInner
-	}
-
-	return group.addListener(ctx, listener, lite)
-}
-
-// removeFilterListener removes the specified filter-based listener.
-func (m *mapEventManager[K, V]) removeFilterListener(ctx context.Context, listener MapListener[K, V], filter filters.Filter) error {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-
-	filterLocal := filter
-	if filterLocal == nil {
-		filterLocal = defaultFilter
-	}
-
-	group, lPresent := m.filterListeners[filterLocal]
-	if lPresent {
-		return group.removeListener(ctx, listener)
-	}
-	return nil
-}
-
-// ensureStream initializes the event stream and starts a goroutine for
-// managing MapEvents raised by Coherence.
-func (m *mapEventManager[K, V]) ensureStream() (*eventStream, error) {
-	if m.eventStream == nil {
+	m.pending = op
+	m.mutex.Unlock()
+	cleanup := func() {
 		m.mutex.Lock()
-		defer m.mutex.Unlock()
-
-		// because the event stream is for the lifetime of the cache,
-		// we use context.Background() and ignore any user provided
-		// timeouts
-		ctx, cancel := context.WithCancel(context.Background())
-		grpcStream, err := m.bc.client.Events(ctx)
-		if err != nil {
-			cancel()
-			return nil, err
-		}
-
-		m.eventStream = &eventStream{grpcStream, cancel}
-		request := m.newSubscribeRequest("init")
-		request.Type = proto.MapListenerRequest_INIT
-		err = grpcStream.Send(&request)
-		if err != nil {
-			logMessage(ERROR, "event stream send failed: %s", err)
-			cancel()
-			return nil, err
-		}
-		// goroutine to handle MapEventResponse instances returned
-		// from event stream
-		go func() {
-			for {
-				response, err := grpcStream.Recv()
-				if err == io.EOF {
-					return
-				}
-				if err != nil {
-					statusLocal := status.Code(err)
-					if statusLocal != codes.Canceled {
-						// only log if it's not a cancelled error as this is just the client closing
-						logMessage(ERROR, "event stream recv failed: %s", err)
-					}
-					cancel()
-					return
-				}
-				switch response.ResponseType.(type) {
-				case *proto.MapListenerResponse_Event:
-					{
-						eventResponse := response.GetEvent()
-						var nm = *m.namedMap
-						receivedMapEvent := newMapEvent(nm, eventResponse)
-						for _, id := range eventResponse.FilterIds {
-							filterGroup, groupPresent := m.filterIDToGroup[id]
-							if groupPresent {
-								filterGroup.notify(receivedMapEvent)
-							}
-						}
-
-						key, err := receivedMapEvent.Key()
-						if err != nil {
-							logMessage(WARNING, "Unable to deserialize event key: %s", err)
-							cancel()
-							return
-						}
-						keyGroup, groupPresent := m.keyListeners[*key]
-						if groupPresent {
-							keyGroup.notify(receivedMapEvent)
-						}
-					}
-				case *proto.MapListenerResponse_Subscribed:
-					{
-						uid := response.GetSubscribed().GetUid()
-
-						m.pendingMutex.Lock()
-						regOp, groupPresent := m.pendingRegistrations[uid]
-						m.pendingMutex.Unlock()
-
-						if groupPresent {
-							regOp.cancel()
-						}
-					}
-				case *proto.MapListenerResponse_Unsubscribed:
-					{
-						uid := response.GetUnsubscribed().GetUid()
-						m.pendingMutex.Lock()
-						regOp, groupPresent := m.pendingRegistrations[uid]
-						m.pendingMutex.Unlock()
-
-						if groupPresent {
-							regOp.cancel()
-						}
-					}
-				case *proto.MapListenerResponse_Truncated:
-					{
-						if m != nil && m.namedMap != nil {
-							nm := *m.namedMap
-							listeners := nm.getBaseClient().eventManager.lifecycleListeners
-							event := newMapLifecycleEvent(nm, Truncated)
-							for _, l := range listeners {
-								e := *l
-								e.getEmitter().emit(Truncated, event)
-							}
-						}
-					}
-				case *proto.MapListenerResponse_Destroyed:
-					{
-						m.mutex.Lock()
-						defer m.mutex.Unlock()
-						if m.namedMap == nil {
-							// namedMap is already destroyed, cannot do anything
-							cancel()
-							return
-						}
-						if m != nil && m.namedMap != nil {
-							nm := *m.namedMap
-							listeners := nm.getBaseClient().eventManager.lifecycleListeners
-							event := newMapLifecycleEvent(nm, Destroyed)
-							for _, l := range listeners {
-								e := *l
-								e.getEmitter().emit(Destroyed, event)
-							}
-						}
-					}
-				case *proto.MapListenerResponse_Error:
-				}
-			}
-		}() // END event stream read
+		m.pending = nil
+		m.mutex.Unlock()
 	}
+	if err := m.eventStream.grpcStream.Send(&req); err != nil {
+		cleanup()
+		return nil, err
+	}
+	return &listenerRequest{stream: &m.eventStream.listenerStream, ack: op.ack, cleanup: cleanup}, nil
+}
 
-	return m.eventStream, nil
+func (m *mapEventManager[K, V]) acknowledge(uid string, subscribe bool, err error) {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	op := m.pending
+	if op != nil && op.uid == uid && (err != nil || op.subscribe == subscribe) {
+		m.pending = nil
+		op.ack <- err
+	}
+}
+
+func (m *mapEventManager[K, V]) receive() {
+	stream := m.eventStream
+	defer stream.cancel()
+	defer close(stream.done)
+	for {
+		response, err := stream.grpcStream.Recv()
+		if err != nil {
+			stream.err = err
+			return
+		}
+		switch response.ResponseType.(type) {
+		case *proto.MapListenerResponse_Event:
+			event := response.GetEvent()
+			m.bc.dispatchMapEvent(newMapEvent(m.namedMap, event), event.FilterIds)
+		case *proto.MapListenerResponse_Subscribed:
+			m.acknowledge(response.GetSubscribed().GetUid(), true, nil)
+		case *proto.MapListenerResponse_Unsubscribed:
+			m.acknowledge(response.GetUnsubscribed().GetUid(), false, nil)
+		case *proto.MapListenerResponse_Error:
+			failure := response.GetError()
+			m.acknowledge(failure.GetUid(), false, fmt.Errorf("listener request failed (%d): %s", failure.GetCode(), failure.GetMessage()))
+		case *proto.MapListenerResponse_Truncated:
+			m.dispatch(Truncated, func() MapLifecycleEvent[K, V] { return newMapLifecycleEvent(m.namedMap, Truncated) })
+		case *proto.MapListenerResponse_Destroyed:
+			m.dispatch(Destroyed, func() MapLifecycleEvent[K, V] { return newMapLifecycleEvent(m.namedMap, Destroyed) })
+		}
+	}
 }
 
 // newSubscribeRequest creates/initializes and returns a [proto.MapListenerRequest].
@@ -1130,135 +723,91 @@ func (m *mapEventManager[K, V]) newSubscribeRequest(requestType string) proto.Ma
 		Trigger:   []byte{},
 		Scope:     m.bc.sessionOpts.Scope,
 		Priming:   false,
-		Format:    m.serializer.Format(),
+		Format:    m.bc.format,
 		Cache:     m.bc.name,
 		Uid:       generateRequestID(requestType, m.bc.name, m.bc.sessionOpts.Scope),
 	}
 }
 
 func (m *mapEventManager[K, V]) dispatch(eventType MapLifecycleEventType, creator func() MapLifecycleEvent[K, V]) {
-	if len(m.lifecycleListeners) > 0 {
+	m.mutex.RLock()
+	listeners := slices.Clone(m.lifecycleListeners)
+	m.mutex.RUnlock()
+	if len(listeners) > 0 {
 		event := creator()
-		for _, l := range m.lifecycleListeners {
-			e := *l
-			e.getEmitter().emit(eventType, event)
+		for _, l := range listeners {
+			(*l).getEmitter().emit(eventType, event)
 		}
 	}
 }
 
-type saveListener[K comparable, V any] struct {
-	listener MapListener[K, V]
-	lite     bool
-}
-
-// reRegisterListeners re-registers listeners on reconnect session.
 func reRegisterListeners[K comparable, V any](ctx context.Context, namedMap *NamedMap[K, V], bc *baseClient[K, V]) error {
-	var (
-		err                   error
-		debug                 = bc.session.debugConnection
-		serverProtocolVersion = bc.getProtocolVersion()
-		keyListeners          = make(map[K]saveListener[K, V], 0)
-		filterListeners       = make(map[filters.Filter]saveListener[K, V], 0)
-	)
-
-	// save the key and filter listeners as we need to close the eventManager
-	if serverProtocolVersion == 0 {
-		for k, lg := range bc.eventManager.keyListeners {
-			for l, lite := range lg.listeners {
-				keyListeners[k] = saveListener[K, V]{lite: lite, listener: l}
-			}
-		}
-
-		for f, lg := range bc.eventManager.filterListeners {
-			for l, lite := range lg.listeners {
-				filterListeners[f] = saveListener[K, V]{lite: lite, listener: l}
-			}
-		}
-	} else {
-		// gRPC V1+
-		for k, lg := range bc.keyListenersV1 {
-			for l, lite := range lg.listeners {
-				keyListeners[k] = saveListener[K, V]{lite: lite, listener: l}
-			}
-		}
-
-		for f, lg := range bc.filterListenersV1 {
-			for l, lite := range lg.listeners {
-				filterListeners[f] = saveListener[K, V]{lite: lite, listener: l}
-			}
-		}
+	// Follow the same lock order as Release and near-cache construction.
+	if bc.getProtocolVersion() != 0 {
+		bc.session.mapMutex.Lock()
+		defer bc.session.mapMutex.Unlock()
 	}
-
-	if serverProtocolVersion == 0 {
-		// destroy the event manager and create a new one
-		bc.eventManager.close()
-		bc.eventManager, err = newMapEventManager[K, V](namedMap, bc, bc.session)
+	r := bc.listeners
+	r.changes <- struct{}{}
+	defer func() { <-r.changes }()
+	r.flow.beginChange()
+	defer r.flow.endChange()
+	if bc.getProtocolVersion() == 0 {
+		old := bc.eventManager
+		old.close()
+		manager, err := newMapEventManager(namedMap, bc)
 		if err != nil {
 			return err
 		}
+		old.mutex.RLock()
+		listeners := slices.Clone(old.lifecycleListeners)
+		old.mutex.RUnlock()
+		for _, l := range listeners {
+			manager.addLifecycleListener(*l)
+		}
+		bc.eventManager = manager
 	} else {
-		bc.session.debugConnection("re-registering listeners")
-		bc.session.mapMutex.Lock()
-		defer bc.session.mapMutex.Unlock()
-
-		// save the cache names
 		cacheNames := bc.session.cacheIDMap.Keys()
-		err2 := bc.session.ensureConnection()
-		if err2 != nil {
-			return err2
+		if err := bc.session.ensureConnection(); err != nil {
+			return err
 		}
-
-		// re-create the new stream
-		manager, err1 := newStreamManagerV1(bc.session, cacheServiceProtocol)
-		if err1 == nil {
-			// save the stream manager for a successful V1 client connection
-			bc.session.v1StreamManagerCache = manager
-
-			// reset the filters for V1
-			bc.keyListenersV1 = make(map[K]*listenerGroupV1[K, V], 0)
-			bc.filterListenersV1 = make(map[filters.Filter]*listenerGroupV1[K, V], 0)
-			bc.filterIDToGroupV1 = make(map[int64]*listenerGroupV1[K, V], 0)
-
-			// re-ensure all the caches as the connection has gone and so has the gRPC Proxy
-			for _, c := range cacheNames {
-				cacheID, err3 := bc.session.v1StreamManagerCache.ensureCache(context.Background(), c)
-				if err3 != nil {
-					// unrecoverable
-					bc.session.Close()
-					return err3
-				}
-				bc.session.debugConnection("re-ensureCache cacheId=%v for cache=%v", cacheID, c)
+		manager, err := newStreamManagerV1(bc.session, cacheServiceProtocol)
+		if err != nil {
+			return fmt.Errorf("unable to re-establish v1 stream: %w", err)
+		}
+		bc.session.v1StreamManagerCache = manager
+		for _, name := range cacheNames {
+			if _, err = manager.ensureCache(ctx, name); err != nil {
+				return err
 			}
-		} else {
-			return fmt.Errorf("unable to re-stablish v1 stream: %v", err1)
 		}
 	}
 
-	// re-register key listeners
-	for k, save := range keyListeners {
-		debug("re-registering listener %v for key: %v", save.listener, k)
-		if serverProtocolVersion == 0 {
-			if err = bc.eventManager.addKeyListener(ctx, save.listener, k, save.lite); err != nil {
-				return fmt.Errorf("unable to re-register listener %v for key%v - %v", k, save.listener, err)
+	// The change token keeps membership stable while events continue to flow.
+	register := func(group *listenerGroup[K, V]) error {
+		for listener := range group.listeners {
+			waitCtx, cancel := bc.session.ensureContext(ctx)
+			if cancel != nil {
+				defer cancel()
 			}
-		} else {
-			// gRPC V1
-			return addKeyListenerInternalV1[K, V](ctx, bc, save.listener, k, save.lite)
+			op, err := bc.sendListener(group, listener, true, group.lite)
+			if err != nil {
+				return err
+			}
+			return op.wait(waitCtx)
+		}
+		return nil
+	}
+	for _, group := range r.keys {
+		if err := register(group); err != nil {
+			return err
 		}
 	}
-
-	// re-register filter listeners
-	for f, save := range filterListeners {
-		debug("re-registering listener %v for filter %v", save.listener, f)
-		if serverProtocolVersion == 0 {
-			if err = bc.eventManager.addFilterListener(ctx, save.listener, f, save.lite); err != nil {
-				return fmt.Errorf("unable to add filter listener %v for filter %v - %v", f, save.listener, err)
-			}
-		} else {
-			return addFilterListenerInternalV1[K, V](ctx, bc, save.listener, f, save.lite)
+	for _, group := range r.filters {
+		if err := register(group); err != nil {
+			return err
 		}
 	}
-
 	return nil
 }
 
