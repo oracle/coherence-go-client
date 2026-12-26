@@ -721,6 +721,13 @@ func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 	return ch
 }
 
+// A schema error can stop decoding midway through a page or bulk response.
+// Consume the remainder so the shared v1 receiver can serve the next request.
+func drainResponses[T any](responses <-chan T) {
+	for range responses {
+	}
+}
+
 // executeGetAllV1 executes a getAll() when connected to v1 gRPC proxy.
 func executeGetAllV1[K comparable, V any](ctx context.Context, bc *baseClient[K, V], binKeys [][]byte, ch chan *StreamedEntry[K, V]) {
 	nearCache := bc.nearCache
@@ -730,13 +737,7 @@ func executeGetAllV1[K comparable, V any](ctx context.Context, bc *baseClient[K,
 		return
 	}
 
-	// A schema mismatch can stop decoding before the final entry. Keep
-	// receiving until the RPC finishes so the shared v1 receiver can
-	// deliver responses to subsequent requests on the same session.
-	defer func() {
-		for range chGetAll {
-		}
-	}()
+	defer drainResponses(chGetAll)
 
 	var (
 		key   *K
@@ -1266,8 +1267,7 @@ func executeKeySet[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 	}
 
 	if err != nil {
-		ch <- &StreamedKey[K]{Err: err}
-		return ch
+		return failedStream(&StreamedKey[K]{Err: err})
 	}
 
 	go func() {
@@ -1849,8 +1849,7 @@ func executeEntrySet[K comparable, V any](ctx context.Context, bc *baseClient[K,
 	)
 
 	if err != nil {
-		ch <- &StreamedEntry[K, V]{Err: err}
-		return ch
+		return failedStream(&StreamedEntry[K, V]{Err: err})
 	}
 
 	if bc.getProtocolVersion() > 0 {
@@ -1879,7 +1878,7 @@ func executeEntrySet[K comparable, V any](ctx context.Context, bc *baseClient[K,
 				close(ch)
 				return
 			}
-			ch <- &StreamedEntry[K, V]{Key: result.Key, Value: result.Value}
+			ch <- makeStreamedEntry(&result.Key, result.Value, nil)
 		}
 	}()
 
@@ -2079,8 +2078,7 @@ func executeValuesNoFilter[K comparable, V any](ctx context.Context, bc *baseCli
 	)
 
 	if err != nil {
-		ch <- &StreamedValue[V]{Err: err}
-		return ch
+		return failedStream(&StreamedValue[V]{Err: err})
 	}
 
 	if bc.getProtocolVersion() > 0 {
@@ -2109,7 +2107,11 @@ func executeValuesNoFilter[K comparable, V any](ctx context.Context, bc *baseCli
 				close(ch)
 				return
 			}
-			ch <- &StreamedValue[V]{Value: *result}
+			if result == nil {
+				ch <- &StreamedValue[V]{IsValueEmpty: true}
+			} else {
+				ch <- &StreamedValue[V]{Value: *result}
+			}
 		}
 	}()
 

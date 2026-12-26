@@ -12,10 +12,13 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/oracle/coherence-go-client/v2/coherence"
+	"github.com/oracle/coherence-go-client/v2/coherence/aggregators"
+	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 	"github.com/oracle/coherence-go-client/v2/coherence/processors"
@@ -40,6 +43,13 @@ func (p *initProxy) SubChannel(stream pb.ProxyService_SubChannelServer) error {
 	init := req.GetInit()
 	p.received <- init
 	switch init.GetScope() {
+	case "unavailable":
+		return status.Error(codes.Unavailable, "cannot initialize proxy")
+	case "wrong-response":
+		return stream.Send(&pb.ProxyResponse{Id: req.Id, Response: &pb.ProxyResponse_Complete{Complete: &pb.Complete{}}})
+	case "stall":
+		<-stream.Context().Done()
+		return stream.Context().Err()
 	case "reject":
 		return stream.Send(&pb.ProxyResponse{Id: req.Id, Response: &pb.ProxyResponse_Error{Error: &pb.ErrorMessage{Message: "serializer rejected"}}})
 	case "unsupported":
@@ -79,23 +89,28 @@ func (*legacyProxy) Put(_ context.Context, req *v0.PutRequest) (*wrapperspb.Byte
 	return wrapperspb.Bytes([]byte{0x15, 0x42, 42}), nil
 }
 
-func TestSessionFormats(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+func serveInitProxy(t *testing.T, address string) (string, *initProxy, *legacyProxy) {
+	t.Helper()
+	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxy := &initProxy{received: make(chan *pb.InitRequest, 1)}
+	proxy := &initProxy{received: make(chan *pb.InitRequest, 8)}
 	server := grpc.NewServer()
 	pb.RegisterProxyServiceServer(server, proxy)
 	oldProxy := &legacyProxy{events: make(chan *v0.MapListenerRequest, 1)}
 	v0.RegisterNamedCacheServiceServer(server, oldProxy)
 	go func() { _ = server.Serve(listener) }()
-	defer server.Stop()
+	t.Cleanup(server.Stop)
+	return listener.Addr().String(), proxy, oldProxy
+}
 
+func TestSessionFormats(t *testing.T) {
+	address, proxy, oldProxy := serveInitProxy(t, "127.0.0.1:0")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	connect := func(scope string, options ...func(*coherence.SessionOptions)) (*coherence.Session, error) {
-		opts := []func(*coherence.SessionOptions){coherence.WithPlainText(), coherence.WithAddress(listener.Addr().String()), coherence.WithScope(scope)}
+		opts := []func(*coherence.SessionOptions){coherence.WithPlainText(), coherence.WithAddress(address), coherence.WithScope(scope)}
 		return coherence.NewSession(ctx, append(opts, options...)...)
 	}
 	check := func(format, scope string) {
@@ -110,14 +125,24 @@ func TestSessionFormats(t *testing.T) {
 		}
 	}
 
-	if _, err = connect("reject", coherence.WithFormat("pof")); err == nil || !strings.Contains(err.Error(), "serializer rejected") {
-		t.Fatalf("expected rejection to reach caller, got %v", err)
+	for _, format := range []string{"json", "pof"} {
+		for _, tc := range []struct {
+			scope    string
+			contains string
+			code     codes.Code
+		}{
+			{"reject", "serializer rejected", codes.Unknown},
+			{"unsupported", "unsupported serializer", codes.Unimplemented},
+			{"unavailable", "cannot initialize proxy", codes.Unavailable},
+			{"wrong-response", "InitResponse", codes.Unknown},
+		} {
+			s, err := connect(tc.scope, coherence.WithFormat(format))
+			if err == nil || !strings.Contains(err.Error(), tc.contains) || status.Code(err) != tc.code {
+				t.Fatalf("unexpected %s fallback for %s: %v, %v", format, tc.scope, s, err)
+			}
+			check(format, tc.scope)
+		}
 	}
-	check("pof", "reject")
-	if _, err = connect("unsupported", coherence.WithFormat("pof")); status.Code(err) != codes.Unimplemented {
-		t.Fatalf("unexpected fallback after serializer rejection: %v", err)
-	}
-	check("pof", "unsupported")
 	legacy, err := connect("legacy", coherence.WithFormat("pof"))
 	if err != nil {
 		t.Fatal(err)
@@ -158,39 +183,55 @@ func TestSessionFormats(t *testing.T) {
 	}
 	defer native.Close()
 	check("pof", "")
+	native.GetOptions().Format = "json"
+	jsonSession.GetOptions().Format = "pof"
 	if jsonSession.GetOptions().Format != "json" || native.GetOptions().Format != "pof" {
 		t.Fatal("session formats leaked")
 	}
 
-	if _, err = coherence.GetNamedQueue[string](ctx, native, "q", coherence.Queue); err == nil {
-		t.Fatal("POF queue enabled")
+	checkUnsupportedMessaging(t, ctx, native)
+	select {
+	case init := <-proxy.received:
+		t.Fatalf("unsupported operation opened a new stream: %v", init)
+	case req := <-oldProxy.events:
+		t.Fatalf("unsupported operation opened a legacy stream: %v", req)
+	default:
 	}
-	if _, err = coherence.GetNamedDeQueue[string](ctx, native, "dq"); err == nil {
-		t.Fatal("POF deque enabled")
-	}
-	if _, err = coherence.GetNamedTopic[string](ctx, native, "t"); err == nil {
-		t.Fatal("POF topic enabled")
-	}
+}
 
-	if _, err = coherence.CreatePublisher[string](ctx, native, "topic"); !errors.Is(err, pof.ErrUnsupported) {
-		t.Fatalf("unexpected publisher result: %v", err)
+func checkUnsupportedMessaging(t *testing.T, ctx context.Context, native *coherence.Session) {
+	t.Helper()
+	check := func(operation string, err error) {
+		t.Helper()
+		if !errors.Is(err, pof.ErrUnsupported) {
+			t.Fatalf("expected unsupported %s, got %v", operation, err)
+		}
 	}
-	if _, err = coherence.CreateSubscriber[string](ctx, native, "topic"); !errors.Is(err, pof.ErrUnsupported) {
-		t.Fatalf("unexpected subscriber result: %v", err)
-	}
+	_, err := coherence.GetNamedQueue[string](ctx, native, "q", coherence.Queue)
+	check("queue", err)
+	_, err = coherence.GetNamedDeQueue[string](ctx, native, "dq")
+	check("deque", err)
+	_, err = coherence.GetNamedTopic[string](ctx, native, "t")
+	check("topic", err)
+	_, err = coherence.CreatePublisher[string](ctx, native, "topic")
+	check("publisher", err)
+	_, err = coherence.CreateSubscriber[string](ctx, native, "topic")
+	check("subscriber", err)
+	_, err = coherence.CreateSubscriberWithTransformer(ctx, native, "topic", extractors.Extract[string]("owner"))
+	check("transformer", err)
+	check("create group", coherence.CreateSubscriberGroup(ctx, native, "topic", "group"))
+	check("destroy group", coherence.DestroySubscriberGroup(ctx, native, 1, "group"))
 	near := coherence.WithNearCache(&coherence.NearCacheOptions{HighUnits: 10})
-	if _, err = coherence.GetNamedCache[string, string](native, "near", near); !errors.Is(err, pof.ErrUnsupported) {
-		t.Fatalf("unexpected near-cache result: %v", err)
-	}
-	if _, err = coherence.GetNamedMap[string, string](native, "near", near); !errors.Is(err, pof.ErrUnsupported) {
-		t.Fatalf("unexpected near-map result: %v", err)
-	}
+	_, err = coherence.GetNamedCache[string, string](native, "near", near)
+	check("near cache", err)
+	_, err = coherence.GetNamedMap[string, string](native, "near", near)
+	check("near map", err)
 }
 
 // No control objects should reach the server until their POF forms are supported.
 func checkUnsupportedStreams(t *testing.T, ctx context.Context, m coherence.NamedMap[string, int64]) {
 	t.Helper()
-	done := make(chan error, 4)
+	done := make(chan error, 8)
 	go func() {
 		keys := m.KeySetFilter(ctx, filters.Always())
 		done <- (<-keys).Err
@@ -200,8 +241,14 @@ func checkUnsupportedStreams(t *testing.T, ctx context.Context, m coherence.Name
 		done <- (<-values).Err
 		invokes := coherence.InvokeAll[string, int64, any](ctx, m, processors.Touch())
 		done <- (<-invokes).Err
+		done <- coherence.AddIndex(ctx, m, extractors.Extract[string]("owner"), false)
+		_, err := coherence.Aggregate(ctx, m, aggregators.Count())
+		done <- err
+		_, err = coherence.Invoke[string, int64, any](ctx, m, "a", processors.Touch())
+		done <- err
+		done <- m.AddListener(ctx, coherence.NewMapListener[string, int64]())
 	}()
-	for range 4 {
+	for range cap(done) {
 		select {
 		case err := <-done:
 			if !errors.Is(err, pof.ErrUnsupported) {
@@ -210,5 +257,119 @@ func checkUnsupportedStreams(t *testing.T, ctx context.Context, m coherence.Name
 		case <-ctx.Done():
 			t.Fatal("stream did not return its serialization error")
 		}
+	}
+}
+
+func TestConcurrentSessionFormats(t *testing.T) {
+	address, proxy, _ := serveInitProxy(t, "127.0.0.1:0")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, format := range []string{"pof", "json", "pof", "json"} {
+		wg.Go(func() {
+			var retained *coherence.SessionOptions
+			s, err := coherence.NewSession(ctx, coherence.WithPlainText(), coherence.WithAddress(address),
+				coherence.WithScope(format), coherence.WithFormat(format), func(options *coherence.SessionOptions) { retained = options })
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer s.Close()
+			retained.Format = "changed"
+			if got := s.GetOptions().Format; got != format {
+				t.Errorf("expected immutable format %s, got %s", format, got)
+			}
+		})
+	}
+	wg.Wait()
+	for range 4 {
+		select {
+		case init := <-proxy.received:
+			if init.Format != init.Scope {
+				t.Fatalf("format leaked across sessions: %v", init)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+}
+
+func TestInitTimeout(t *testing.T) {
+	address, proxy, _ := serveInitProxy(t, "127.0.0.1:0")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := coherence.NewSession(ctx, coherence.WithPlainText(), coherence.WithAddress(address),
+			coherence.WithScope("stall"), coherence.WithFormat("pof"))
+		done <- err
+	}()
+	select {
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	case <-proxy.received:
+		cancel()
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled init returned %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("v1 init ignored session cancellation")
+	}
+}
+
+func TestInitRequestDeadline(t *testing.T) {
+	address, _, _ := serveInitProxy(t, "127.0.0.1:0")
+	_, err := coherence.NewSession(t.Context(), coherence.WithPlainText(), coherence.WithAddress(address),
+		coherence.WithScope("stall"), coherence.WithRequestTimeout(250*time.Millisecond))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("stalled handshake returned %v", err)
+	}
+}
+
+func TestRejectedReconnect(t *testing.T) {
+	address, server, _ := startProxy(t, "127.0.0.1:0", 1, 0)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	s, err := coherence.NewSession(ctx, coherence.WithAddress(address), coherence.WithPlainText(),
+		coherence.WithFormat("pof"), coherence.WithScope("pof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	down, closed := make(chan struct{}, 1), make(chan struct{}, 1)
+	s.AddSessionLifecycleListener(coherence.NewSessionLifecycleListener().
+		OnDisconnected(func(coherence.SessionLifecycleEvent) { down <- struct{}{} }).
+		OnReconnected(func(coherence.SessionLifecycleEvent) { t.Error("reconnected without a v1 cache service") }).
+		OnClosed(func(coherence.SessionLifecycleEvent) { closed <- struct{}{} }))
+	server.Stop()
+	select {
+	case <-down:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// A legacy replacement cannot honor the existing v1 session.
+	_, _, legacy := startProxy(t, address, 0, 0)
+	select {
+	case <-closed:
+		if s.GetProtocolVersion() != 1 || !s.IsClosed() || legacy.streams.Load() != 0 {
+			t.Fatalf("session downgraded on reconnect: %v", s)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
+func TestInitReadyTimeout(t *testing.T) {
+	address, server, _ := startProxy(t, "127.0.0.1:0", 1, 0)
+	server.Stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := coherence.NewSession(ctx, coherence.WithAddress(address), coherence.WithPlainText(),
+		coherence.WithReadyTimeout(200*time.Millisecond))
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		t.Fatalf("expected ready timeout before caller deadline, got %v", err)
 	}
 }

@@ -920,7 +920,7 @@ func getNamedMap[K comparable, V any](session *Session, name string, sOpts *Sess
 		ok            bool
 	)
 
-	if session.closed {
+	if session.IsClosed() {
 		return nil, ErrClosed
 	}
 

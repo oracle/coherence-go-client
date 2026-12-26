@@ -53,9 +53,7 @@ func TestLivePOF(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	if session.GetProtocolVersion() != 1 || session.GetOptions().Format != "pof" {
-		t.Fatalf("unexpected negotiation v%d, %q", session.GetProtocolVersion(), session.GetOptions().Format)
-	}
+	checkNegotiated(t, session, "pof")
 	for _, storage := range []string{"pof", "java"} {
 		t.Run(storage, func(t *testing.T) {
 			prefix := storage + "-go-" + uuid.NewString()

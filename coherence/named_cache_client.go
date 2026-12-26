@@ -599,7 +599,7 @@ func getNamedCache[K comparable, V any](session *Session, name string, sOpts *Se
 		ok            bool
 	)
 
-	if session.closed {
+	if session.IsClosed() {
 		return nil, ErrClosed
 	}
 

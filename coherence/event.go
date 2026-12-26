@@ -743,9 +743,10 @@ func (m *mapEventManager[K, V]) dispatch(eventType MapLifecycleEventType, creato
 
 func reRegisterListeners[K comparable, V any](ctx context.Context, namedMap *NamedMap[K, V], bc *baseClient[K, V]) error {
 	// Follow the same lock order as Release and near-cache construction.
-	if bc.getProtocolVersion() != 0 {
-		bc.session.mapMutex.Lock()
-		defer bc.session.mapMutex.Unlock()
+	bc.session.mapMutex.Lock()
+	defer bc.session.mapMutex.Unlock()
+	if bc.released || bc.destroyed || bc.session.IsClosed() {
+		return nil
 	}
 	r := bc.listeners
 	r.changes <- struct{}{}
@@ -759,6 +760,7 @@ func reRegisterListeners[K comparable, V any](ctx context.Context, namedMap *Nam
 		if err != nil {
 			return err
 		}
+		bc.mutex.Lock()
 		old.mutex.RLock()
 		listeners := slices.Clone(old.lifecycleListeners)
 		old.mutex.RUnlock()
@@ -766,21 +768,7 @@ func reRegisterListeners[K comparable, V any](ctx context.Context, namedMap *Nam
 			manager.addLifecycleListener(*l)
 		}
 		bc.eventManager = manager
-	} else {
-		cacheNames := bc.session.cacheIDMap.Keys()
-		if err := bc.session.ensureConnection(); err != nil {
-			return err
-		}
-		manager, err := newStreamManagerV1(bc.session, cacheServiceProtocol)
-		if err != nil {
-			return fmt.Errorf("unable to re-establish v1 stream: %w", err)
-		}
-		bc.session.v1StreamManagerCache = manager
-		for _, name := range cacheNames {
-			if _, err = manager.ensureCache(ctx, name); err != nil {
-				return err
-			}
-		}
+		bc.mutex.Unlock()
 	}
 
 	// The change token keeps membership stable while events continue to flow.

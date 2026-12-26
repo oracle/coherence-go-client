@@ -20,10 +20,10 @@ import (
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/resolver"
 	"google.golang.org/grpc/status"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,7 +62,7 @@ type Session struct {
 	sessOpts          *SessionOptions
 	conn              *grpc.ClientConn
 	dialOptions       []grpc.DialOption
-	closed            bool
+	closed            atomic.Bool
 	genericSerializer Serializer[any]
 	pofCodec          *pof.Codec
 	// mapMutex serializes handle creation and release. The event receiver
@@ -86,7 +86,6 @@ type Session struct {
 	sessionConnectCtx     context.Context
 	connectMutex          sync.RWMutex         // mutes for connection attempts
 	firstConnectAttempted bool                 // indicates if the first connection has been attempted
-	hasConnected          bool                 // indicates if the session has ever connected
 	debug                 func(string, ...any) // a function to output DEBUG messages
 	debugConnection       func(string, ...any) // a function to output ALL messages for gRPCV1 connections
 	requestID             int64                // request id for gRPC v1
@@ -113,9 +112,12 @@ type SessionOptions struct {
 	TlSConfig          *tls.Config
 }
 
-// NewSession creates a new [Session] with the specified sessionOptions.
+// NewSession connects to a proxy and negotiates the cache protocol. JSON is
+// the default. The format selected by [WithFormat] applies to the entire session,
+// including reconnects. Only a missing v1 service or method selects v0.
+// Initialization errors (including serializer rejection) are returned to the caller.
 //
-// Example 1: Create a [Session] that will eventually connect to host "localhost" and gRPC port: 1408 using an insecure connection.
+// Example 1: Create a [Session] that connects to host "localhost" and gRPC port: 1408 using an insecure connection.
 //
 //	ctx := context.Background()
 //	session, err = coherence.NewSession(ctx, coherence.WithPlainText())
@@ -123,13 +125,13 @@ type SessionOptions struct {
 //	    log.Fatal(err)
 //	}
 //
-// Example 2: Create a [Session] that will eventually connect to host "acme.com" and gRPC port: 1408 using an insecure connection.
+// Example 2: Create a [Session] that connects to host "acme.com" and gRPC port: 1408 using an insecure connection.
 //
 //	session, err := coherence.NewSession(ctx, coherence.WithAddress("acme.com:1408"), coherence.WithPlainText())
 //
 // You can also set the environment variable COHERENCE_SERVER_ADDRESS to specify the address.
 //
-// Example 3: Create a [Session] that will eventually connect to default "localhost:1408" using a secured connection.
+// Example 3: Create a [Session] that connects to default "localhost:1408" using a secured connection.
 //
 //	session, err := coherence.NewSession(ctx)
 //
@@ -174,12 +176,22 @@ type SessionOptions struct {
 // [gRPC Proxy Server]: https://docs.oracle.com/en/middleware/standalone/coherence/14.1.1.2206/develop-remote-clients/using-coherence-grpc-server.html
 // [gRPC Naming]: https://github.com/grpc/grpc/blob/master/doc/naming.md
 func NewSession(ctx context.Context, options ...func(session *SessionOptions)) (*Session, error) {
+	session, err := configuredSession(ctx, options...)
+	if err != nil {
+		return nil, err
+	}
+	if err = session.ensureConnection(); err != nil {
+		return nil, err
+	}
+	return session, nil
+}
+
+// configuredSession validates options without requiring a running proxy.
+func configuredSession(ctx context.Context, options ...func(*SessionOptions)) (*Session, error) {
 	session := &Session{
 		sessionID:             uuid.New(),
 		sessionConnectCtx:     ctx,
-		closed:                false,
 		firstConnectAttempted: false,
-		hasConnected:          false,
 		debug: func(_ string, _ ...any) {
 			// empty by default
 		},
@@ -207,39 +219,15 @@ func NewSession(ctx context.Context, options ...func(session *SessionOptions)) (
 			DisconnectTimeout:  time.Duration(0) * time.Second},
 	}
 
-	if getBoolValueFromEnvVarOrDefault(envResolverRandomize, true) {
-		randomizeAddresses = true
-	}
+	session.configureLogging()
 
-	// ensure name resolver has been registered
-	resolver.Register(&nsLookupResolverBuilder{})
-
-	// set the coherenceLogLevel
-	setLogLevel(getStringValueFromEnvVarOrDefault(envLogLevel, "3"))
-
-	if getBoolValueFromEnvVarOrDefault(envSessionDebug, false) || currentLogLevel >= int(DEBUG) {
-		// enable session debugging
-		session.debug = func(format string, v ...any) {
-			logMessage(DEBUG, format, v...)
-		}
-		if currentLogLevel <= int(DEBUG) {
-			currentLogLevel = int(DEBUG)
-		}
-	}
-
-	messageDebug := getStringValueFromEnvVarOrDefault(envMessageDebug, "")
-	if messageDebug != "" || currentLogLevel == int(ALL) {
-		// enable session debugging
-		session.debugConnection = func(s string, v ...any) {
-			logMessage(DEBUG, s, v...)
-		}
-		currentLogLevel = int(ALL)
-	}
-
-	// apply any options
+	// An option may retain its argument. Never expose the live transport
+	// options, which must agree with the negotiated serializer on reconnect.
+	opts := *session.sessOpts
 	for _, f := range options {
-		f(session.sessOpts)
+		f(&opts)
 	}
+	*session.sessOpts = opts
 
 	if session.sessOpts.Format == "pof" {
 		session.pofCodec = pof.NewCodec(session.sessOpts.POFRegistry)
@@ -281,8 +269,24 @@ func NewSession(ctx context.Context, options ...func(session *SessionOptions)) (
 		session.sessOpts.ReadyTimeout = timeout
 	}
 
-	// ensure initial connection
-	return session, session.ensureConnection()
+	return session, nil
+}
+
+func (s *Session) configureLogging() {
+	setLogLevel(getStringValueFromEnvVarOrDefault(envLogLevel, "3"))
+	logLevelMutex.Lock()
+	defer logLevelMutex.Unlock()
+	if getBoolValueFromEnvVarOrDefault(envSessionDebug, false) || currentLogLevel >= int(DEBUG) {
+		s.debug = func(format string, args ...any) { logMessage(DEBUG, format, args...) }
+		currentLogLevel = max(currentLogLevel, int(DEBUG))
+	}
+	if getBoolValueFromEnvVarOrDefault(envResolverDebug, false) {
+		currentLogLevel = max(currentLogLevel, int(DEBUG))
+	}
+	if getStringValueFromEnvVarOrDefault(envMessageDebug, "") != "" || currentLogLevel == int(ALL) {
+		s.debugConnection = func(format string, args ...any) { logMessage(DEBUG, format, args...) }
+		currentLogLevel = int(ALL)
+	}
 }
 
 // setLogLevel sets the log level from the COHERENCE_LOG_LEVEL environment variable.
@@ -405,9 +409,9 @@ func WithDisconnectTimeout(timeout time.Duration) func(sessionOptions *SessionOp
 	}
 }
 
-// WithReadyTimeout returns a function to set the maximum amount of time an [NamedMap] or [NamedCache]
-// operations may wait for the underlying gRPC channel to be ready.  This is independent of the request
-// timeout which sets a deadline on how long the call may take after being dispatched.
+// WithReadyTimeout returns a function to set the maximum amount of time session initialization
+// and [NamedMap] or [NamedCache] operations may wait for the gRPC channel to be ready.
+// This is independent of the request timeout after a call has been dispatched.
 func WithReadyTimeout(timeout time.Duration) func(sessionOptions *SessionOptions) {
 	return func(s *SessionOptions) {
 		s.ReadyTimeout = timeout
@@ -474,22 +478,17 @@ func (s *Session) ID() string {
 // Close closes a connection.
 func (s *Session) Close() {
 	s.mapMutex.Lock()
-	if !s.closed {
+	if !s.closed.Swap(true) {
 		s.clientMutex.Lock()
 		s.maps = make(map[string]interface{}, 0)
 		s.caches = make(map[string]interface{}, 0)
 		s.clientMutex.Unlock()
 		err := s.conn.Close()
-		s.closed = true
 
 		s.mapMutex.Unlock()
 
-		if s.GetProtocolVersion() > 0 {
-			_ = s.v1StreamManagerCache.eventStream.grpcStream.CloseSend()
-			if s.v1StreamManagerQueue != nil {
-				_ = s.v1StreamManagerQueue.eventStream.grpcStream.CloseSend()
-			}
-		}
+		// Closing the connection cancels all of its streams. CloseSend
+		// must not run concurrently with a sender or a new handshake.
 		s.dispatch(Closed, func() SessionLifecycleEvent {
 			return newSessionLifecycleEvent(s, Closed)
 		})
@@ -508,7 +507,7 @@ func (s *Session) String() string {
 	if s.v1StreamManagerCache != nil {
 		serverProtocolVersion = s.v1StreamManagerCache.serverProtocolVersion
 	}
-	return fmt.Sprintf("Session{id=%s, closed=%v, caches=%d, maps=%d, serverProtocolVersion=%v, options=%v}", s.sessionID.String(), s.closed,
+	return fmt.Sprintf("Session{id=%s, closed=%v, caches=%d, maps=%d, serverProtocolVersion=%v, options=%v}", s.sessionID.String(), s.IsClosed(),
 		len(s.caches), len(s.maps), serverProtocolVersion, s.sessOpts)
 }
 
@@ -547,12 +546,15 @@ func (s *Session) ensureConnection() error {
 	s.connectMutex.Lock()
 	defer s.connectMutex.Unlock()
 
+	if s.IsClosed() {
+		return ErrClosed
+	}
 	if s.firstConnectAttempted {
 		// We have previously tried to connect so check that the connect state is connected
 		if s.conn.GetState() != connectivity.Ready {
 			// if the readyTime is set, and we are not connected then block and wait for connection
 			if s.GetReadyTimeout() != 0 {
-				return waitForReady(s)
+				return s.waitForReady(context.Background())
 			}
 			logMessage(INFO, "Session: [%s] attempting connection to address %s", s.sessionID, s.sessOpts.Address)
 			s.conn.Connect()
@@ -561,7 +563,7 @@ func (s *Session) ensureConnection() error {
 		return nil
 	}
 
-	s.dialOptions = []grpc.DialOption{}
+	s.dialOptions = []grpc.DialOption{grpc.WithResolvers(&nsLookupResolverBuilder{})}
 
 	tlsOpt, err := s.sessOpts.createTLSOption()
 	if err != nil {
@@ -581,13 +583,8 @@ func (s *Session) ensureConnection() error {
 	})
 	s.dialOptions = append(s.dialOptions, connOpt)
 
-	newCtx, cancel := s.ensureContext(s.sessionConnectCtx)
-	if cancel != nil {
-		defer cancel()
-	}
-
 	//nolint:staticcheck // SA1019 - ignore for the moment
-	conn, err := grpc.DialContext(newCtx, s.sessOpts.Address, s.dialOptions...)
+	conn, err := grpc.DialContext(s.sessionConnectCtx, s.sessOpts.Address, s.dialOptions...)
 
 	if err != nil {
 		logMessage(WARNING, "Session: [%s] could not connect. Reason: %v", s.sessionID, err)
@@ -597,114 +594,113 @@ func (s *Session) ensureConnection() error {
 	s.conn = conn
 	s.firstConnectAttempted = true
 
+	if s.GetReadyTimeout() != 0 {
+		if err := s.waitForReady(s.sessionConnectCtx); err != nil {
+			_ = conn.Close()
+			return err
+		}
+	}
+
+	newCtx, cancel := s.ensureContext(s.sessionConnectCtx)
+	if cancel != nil {
+		defer cancel()
+	}
+
 	var apiMessage = " serverProtocolVersion: 0"
 
 	// attempt to connect to V1 gRPC endpoint first and fallback if not available
-	manager, err1 := newStreamManagerV1(s, cacheServiceProtocol)
+	manager, err1 := openStreamManager(newCtx, s, cacheServiceProtocol)
 	if err1 == nil {
 		// save the stream manager for a successful V1 client connection
 		s.v1StreamManagerCache = manager
 		apiMessage = fmt.Sprintf(" %v", manager)
 	} else {
-		// POF may only fall back when the v1 endpoint is absent. A proxy can
-		// also return Unimplemented for an unsupported serializer.
-		// Keep historical fallback behavior for JSON sessions.
-		if s.sessOpts.Format == "pof" && !missingV1Service(err1) {
+		// A proxy may return Unimplemented for a serializer rejection.
+		// Only a missing service or method identifies a legacy proxy.
+		if !missingV1Service(err1) {
 			_ = conn.Close()
-			s.closed = true
-			return fmt.Errorf("initialize POF session: %w", err1)
+			s.closed.Store(true)
+			return fmt.Errorf("initialize %s session: %w", s.sessOpts.Format, err1)
 		}
 		s.debug("error connecting to session via v1, falling back to v0: %v", err1)
 	}
 
 	logMessage(INFO, "Session [%s] connected to [%s]%s", s.sessionID, s.sessOpts.Address, apiMessage)
 
-	// register for state change events - This uses an experimental gRPC API
-	// so may not be reliable or may change in the future.
-	// refer: https://grpc.github.io/grpc/core/md_doc_connectivity-semantics-and-api.html
-	go func(session *Session) {
-		var (
-			firstConnect   = true
-			connected      = false
-			ctx            = context.Background()
-			lastState      = session.conn.GetState()
-			disconnectTime int64
-		)
+	go s.watchConnection()
+	return nil
+}
 
-		for {
-			// listen for change from the current lastState
-			change := session.conn.WaitForStateChange(ctx, lastState)
-			if !change {
+// A successful v1 handshake or a response from the legacy endpoint has
+// already established the initial connection. Restore the same protocol
+// and format before notifying handle and application listeners.
+func (s *Session) watchConnection() {
+	lastState := connectivity.Ready
+	var disconnectedAt time.Time
+	for s.conn.WaitForStateChange(context.Background(), lastState) {
+		state := s.conn.GetState()
+		s.debug("connection: %v => %v", lastState, state)
+		lastState = state
+		switch state {
+		case connectivity.Shutdown:
+			s.Close()
+			return
+		case connectivity.Ready:
+			if disconnectedAt.IsZero() {
+				continue
+			}
+			if err := s.restoreCacheStream(); err != nil {
+				logMessage(WARNING, "Session [%s] cannot restore cache stream: %v", s.sessionID, err)
+				s.Close()
 				return
 			}
-
-			if session.GetProtocolVersion() > 0 {
-				firstConnect = !s.hasConnected
-			}
-
-			newState := session.conn.GetState()
-			session.debug("connection: %v => %v", lastState, newState)
-
-			if newState == connectivity.Shutdown {
-				logMessage(INFO, "Session [%s] closed", session.sessionID)
-				session.Close()
+			disconnectedAt = time.Time{}
+			logMessage(INFO, "Session [%s] re-connected to address %s", s.sessionID, s.sessOpts.Address)
+			s.dispatch(Reconnected, func() SessionLifecycleEvent { return newSessionLifecycleEvent(s, Reconnected) })
+		default:
+			if disconnectedAt.IsZero() {
+				disconnectedAt = time.Now()
+				logMessage(WARNING, "Session [%s] disconnected from address %s", s.sessionID, s.sessOpts.Address)
+				s.dispatch(Disconnected, func() SessionLifecycleEvent { return newSessionLifecycleEvent(s, Disconnected) })
+			} else if time.Since(disconnectedAt) >= s.GetDisconnectTimeout() {
+				logMessage(ERROR, "Session [%s] unable to reconnect within %s, closing session.", s.sessionID, s.GetDisconnectTimeout())
+				s.Close()
 				return
 			}
-
-			if newState == connectivity.Ready {
-				if !firstConnect && !connected {
-					// Reconnected
-					disconnectTime = 0
-					session.closed = false
-					connected = true
-
-					logMessage(INFO, "Session [%s] re-connected to address %s (%v)", session.sessionID, session.sessOpts.Address, newState)
-					session.dispatch(Reconnected, func() SessionLifecycleEvent {
-						return newSessionLifecycleEvent(session, Reconnected)
-					})
-				} else if firstConnect && !connected {
-					// Initial Connect
-					firstConnect = false
-					connected = true
-					session.hasConnected = true
-					logMessage(INFO, "Session [%s] connected to address %s", session.sessionID, session.sessOpts.Address)
-					session.dispatch(Connected, func() SessionLifecycleEvent {
-						return newSessionLifecycleEvent(session, Connected)
-					})
-				}
-			} else {
-				if connected {
-					disconnectTime = -1
-					logMessage(WARNING, "Session [%s] disconnected from address %s", session.sessionID, session.sessOpts.Address)
-					session.dispatch(Disconnected, func() SessionLifecycleEvent {
-						return newSessionLifecycleEvent(session, Disconnected)
-					})
-					connected = false
-				}
-
-				if disconnectTime != 0 {
-					if disconnectTime == -1 {
-						disconnectTime = time.Now().UnixMilli()
-					} else {
-						waited := time.Now().UnixMilli() - disconnectTime
-						if waited >= session.GetDisconnectTimeout().Milliseconds() {
-							logMessage(ERROR, "Session [%s] unable to reconnect within disconnect timeout of [%s], closing session.",
-								session.sessionID, session.GetDisconnectTimeout().String())
-							session.Close()
-							return
-						}
-					}
-				}
-
-				// trigger a reconnection on state change
-				if newState != connectivity.Connecting {
-					conn.Connect()
-				}
+			if state != connectivity.Connecting {
+				s.conn.Connect()
 			}
-			lastState = session.conn.GetState()
 		}
-	}(s)
+	}
+}
 
+// Restore one v1 cache stream per session before individual maps replay
+// subscriptions. Replacing it per map strands the preceding subscriptions.
+func (s *Session) restoreCacheStream() error {
+	m := s.v1StreamManagerCache
+	if m == nil {
+		// v0 handles own their individual Events streams.
+		return nil
+	}
+	s.mapMutex.Lock()
+	defer s.mapMutex.Unlock()
+	s.connectMutex.Lock()
+	defer s.connectMutex.Unlock()
+	if s.IsClosed() {
+		return ErrClosed
+	}
+	ctx, cancel := s.ensureContext(context.Background())
+	defer cancel()
+	if err := m.openStream(ctx); err != nil {
+		return err
+	}
+	names := s.cacheIDMap.Keys()
+	s.cacheIDMap.Clear()
+	for _, name := range names {
+		if _, err := m.ensureCache(ctx, name); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -720,40 +716,30 @@ func (s *Session) GetProtocolVersion() int32 {
 // return nil if the session was connected, otherwise an error is returned.
 // We intentionally do not use the gRPC WaitForReady as this can cause a race condition in the session
 // events code.
-func waitForReady(s *Session) error {
-	var (
-		readyTimeout  = s.GetReadyTimeout()
-		messageLogged = false
-	)
-
-	// try to connect up until timeout, then throw err if not available
-	timeout := time.Now().Add(readyTimeout)
-
+func (s *Session) waitForReady(parent context.Context) error {
+	ctx, cancel := context.WithTimeout(parent, s.GetReadyTimeout())
+	defer cancel()
 	for {
-		if time.Now().After(timeout) {
-			return fmt.Errorf("unable to connect to %s after ready timeout of %v", s.sessOpts.Address, readyTimeout)
-		}
-
-		s.conn.Connect()
-
-		time.Sleep(time.Duration(250) * time.Millisecond)
 		state := s.conn.GetState()
-
-		if state == connectivity.Ready {
+		switch state {
+		case connectivity.Ready:
 			return nil
+		case connectivity.Shutdown:
+			return ErrClosed
+		case connectivity.Idle:
+			s.conn.Connect()
 		}
-
-		if !messageLogged {
-			logMessage(INFO, "Session [%s] State is %v, waiting until ready timeout of %v for valid connection",
-				s.sessionID, state, readyTimeout)
-			messageLogged = true
+		if !s.conn.WaitForStateChange(ctx, state) {
+			return fmt.Errorf("waiting for %s to become ready: %w", s.sessOpts.Address, ctx.Err())
 		}
 	}
 }
 
-// GetOptions returns the options that were passed during this session creation.
+// GetOptions returns a copy of the session's configuration. Changing the
+// returned format or registry does not reconfigure this session.
 func (s *Session) GetOptions() *SessionOptions {
-	return s.sessOpts
+	options := *s.sessOpts
+	return &options
 }
 
 // AddSessionLifecycleListener adds a SessionLifecycleListener that will receive events (connected, closed,
@@ -834,7 +820,7 @@ func GetNamedCache[K comparable, V any](session *Session, cacheName string, opti
 
 // IsClosed returns true if the Session is closed. Returns false otherwise.
 func (s *Session) IsClosed() bool {
-	return s.closed
+	return s.closed.Load()
 }
 
 // IsPlainText returns true if plain text, e.g. Non TLS. Returns false otherwise.
@@ -966,11 +952,12 @@ func (s *SessionOptions) String() string {
 }
 
 func (s *Session) dispatch(eventType SessionLifecycleEventType, creator func() SessionLifecycleEvent) {
-	s.lifecycleMutex.Lock()
-	defer s.lifecycleMutex.Unlock()
-	if len(s.lifecycleListeners) > 0 {
+	s.lifecycleMutex.RLock()
+	listeners := slices.Clone(s.lifecycleListeners)
+	s.lifecycleMutex.RUnlock()
+	if len(listeners) > 0 {
 		event := creator()
-		for _, l := range s.lifecycleListeners {
+		for _, l := range listeners {
 			e := *l
 			e.getEmitter().emit(eventType, event)
 		}
