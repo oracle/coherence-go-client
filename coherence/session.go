@@ -543,6 +543,10 @@ func missingV1Service(err error) bool {
 
 // ensureConnection ensures a session has a valid connection
 func (s *Session) ensureConnection() error {
+	return s.ensureConnectionContext(context.Background())
+}
+
+func (s *Session) ensureConnectionContext(ctx context.Context) error {
 	s.connectMutex.Lock()
 	defer s.connectMutex.Unlock()
 
@@ -554,7 +558,7 @@ func (s *Session) ensureConnection() error {
 		if s.conn.GetState() != connectivity.Ready {
 			// if the readyTime is set, and we are not connected then block and wait for connection
 			if s.GetReadyTimeout() != 0 {
-				return s.waitForReady(context.Background())
+				return s.waitForReady(ctx)
 			}
 			logMessage(INFO, "Session: [%s] attempting connection to address %s", s.sessionID, s.sessOpts.Address)
 			s.conn.Connect()

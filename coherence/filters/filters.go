@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2024 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -8,6 +8,7 @@ package filters
 
 import (
 	"fmt"
+
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 )
 
@@ -26,6 +27,7 @@ const (
 	greaterEqualsFilterType = filterPackage + "GreaterEqualsFilter"
 	greaterFilterType       = filterPackage + "GreaterFilter"
 	inFilterType            = filterPackage + "InFilter"
+	inKeySetFilterType      = filterPackage + "InKeySetFilter"
 	isNilFilterType         = filterPackage + "IsNullFilter"
 	isNotNilFilterType      = filterPackage + "IsNotNullFilter"
 	keyAssociatedFilterType = filterPackage + "KeyAssociatedFilter"
@@ -514,6 +516,45 @@ func newIsNotNilFilter[V any](extractor extractors.ValueExtractor[any, V]) *isNo
 	return nf
 }
 
+type inKeySetFilter struct {
+	*singleFilterHolder
+	Keys []any `json:"keys"`
+}
+
+// InKeySet restricts a query to the supplied keys and the original predicate.
+// Use it as the outermost filter. An empty key set matches no entries.
+// It is not a listener filter.
+func InKeySet[K comparable](predicate Filter, keys ...K) Filter {
+	if predicate == nil {
+		predicate = Always()
+	}
+	f := &inKeySetFilter{Keys: make([]any, len(keys))}
+	for i, key := range keys {
+		f.Keys[i] = key
+	}
+	f.singleFilterHolder = newSingleFilterHolder(inKeySetFilterType, predicate, f)
+	return f
+}
+
+// IsQueryOnly reports whether a filter is restricted to top-level queries.
+func IsQueryOnly(f Filter) bool {
+	switch v := f.(type) {
+	case *inKeySetFilter:
+		return true
+	case *MapEventFilter:
+		if v != nil && v.singleFilterHolder != nil {
+			_, ok := v.Filter.(*inKeySetFilter)
+			return ok
+		}
+	case MapEventFilter:
+		if v.singleFilterHolder != nil {
+			_, ok := v.Filter.(*inKeySetFilter)
+			return ok
+		}
+	}
+	return false
+}
+
 type keyAssociatedFilter[K any] struct {
 	*singleFilterHolder
 	HostKey K `json:"hostKey,omitempty"`
@@ -574,6 +615,15 @@ const (
 	// filter evaluates to true for an old value.
 	MaskDeleted MapEventMask = 0x0004
 
+	// MaskUpdatedEntered matches updates from outside to inside the predicate.
+	MaskUpdatedEntered MapEventMask = 0x0008
+
+	// MaskUpdatedLeft matches updates from inside to outside the predicate.
+	MaskUpdatedLeft MapEventMask = 0x0010
+
+	// MaskUpdatedWithin matches updates whose old and new values both match.
+	MaskUpdatedWithin MapEventMask = 0x0020
+
 	// MaskAll indicates that all events should be evaluated.
 	MaskAll MapEventMask = MaskInserted | MaskUpdated | MaskDeleted
 )
@@ -584,6 +634,12 @@ func (m MapEventMask) String() string {
 		return "ALL"
 	case MaskUpdated:
 		return "UPDATED"
+	case MaskUpdatedEntered:
+		return "UPDATED_ENTERED"
+	case MaskUpdatedLeft:
+		return "UPDATED_LEFT"
+	case MaskUpdatedWithin:
+		return "UPDATED_WITHIN"
 	case MaskDeleted:
 		return "DELETED"
 	case MaskInserted:

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -93,6 +93,8 @@ type NamedMap[K comparable, V any] interface {
 	IsEmpty(ctx context.Context) (bool, error)
 
 	// EntrySetFilter returns a channel from which entries satisfying the specified filter can be obtained.
+	// Drain it or cancel ctx when stopping early. A terminal error invalidates
+	// the partial result. Cancellation may discard an undelivered entry.
 	// Each entry in the channel is of type *[StreamedEntry] which wraps an error and the result.
 	// As always, the result must be accessed (and will be valid) only if the error is nil.
 	EntrySetFilter(ctx context.Context, filter filters.Filter) <-chan *StreamedEntry[K, V]
