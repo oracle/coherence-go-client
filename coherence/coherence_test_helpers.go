@@ -10,6 +10,7 @@ import (
 	"context"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	pb1 "github.com/oracle/coherence-go-client/v2/proto/v1"
+	"maps"
 	"time"
 )
 
@@ -128,7 +129,15 @@ func TestInvoke(ctx context.Context, session *Session, cache string, agent []byt
 // TestMapListenerRequest is only exported for integration tests, not for general use.
 func TestMapListenerRequest(ctx context.Context, session *Session, cache string, subscribe bool, keyOrFilter *pb1.KeyOrFilter,
 	lite bool, synchronous bool, priming bool, filterID int64) error {
-	return session.v1StreamManagerCache.mapListenerRequest(ctx, cache, subscribe, keyOrFilter, lite, synchronous, priming, filterID)
+	ctx, cancel := session.ensureContext(ctx)
+	if cancel != nil {
+		defer cancel()
+	}
+	op, err := session.v1StreamManagerCache.sendListener(cache, subscribe, keyOrFilter, lite, synchronous, priming, filterID)
+	if err != nil {
+		return err
+	}
+	return op.wait(ctx)
 }
 
 // GetSessionCacheID is only exported for integration tests, not for general use.
@@ -153,15 +162,21 @@ func GetNearCachePruneFactor[K comparable, V any](namedMap NamedMap[K, V]) float
 
 // revive:disable:unexported-return
 // GetKeyListenerGroupMap is only exported for integration tests, not for general use.
-func GetKeyListenerGroupMap[K comparable, V any](namedMap NamedMap[K, V]) map[K]*listenerGroupV1[K, V] {
-	return namedMap.getBaseClient().keyListenersV1
+func GetKeyListenerGroupMap[K comparable, V any](namedMap NamedMap[K, V]) map[K]*listenerGroup[K, V] {
+	r := namedMap.getBaseClient().listeners
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.keys)
 }
 
 // revive:disable:unexported-return
 // GetKeyListenerGroupListeners is only exported for integration tests, not for general use.
 func GetKeyListenerGroupListeners[K comparable, V any](namedMap NamedMap[K, V], key K) []MapListener[K, V] {
 	mapListeners := make([]MapListener[K, V], 0)
-	listenerGroupMap := GetKeyListenerGroupMap[K, V](namedMap)
+	r := namedMap.getBaseClient().listeners
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	listenerGroupMap := r.keys
 	if listeners, ok := listenerGroupMap[key]; ok {
 		for k := range listeners.listeners {
 			mapListeners = append(mapListeners, k)
@@ -173,14 +188,20 @@ func GetKeyListenerGroupListeners[K comparable, V any](namedMap NamedMap[K, V], 
 
 // revive:disable:unexported-return
 // GetFilterListenerGroupMap is only exported for integration tests, not for general use.
-func GetFilterListenerGroupMap[K comparable, V any](namedMap NamedMap[K, V]) map[filters.Filter]*listenerGroupV1[K, V] {
-	return namedMap.getBaseClient().filterListenersV1
+func GetFilterListenerGroupMap[K comparable, V any](namedMap NamedMap[K, V]) map[filters.Filter]*listenerGroup[K, V] {
+	r := namedMap.getBaseClient().listeners
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.filters)
 }
 
 // GetFilterListenerGroupListeners is only exported for integration tests, not for general use.
 func GetFilterListenerGroupListeners[K comparable, V any](namedMap NamedMap[K, V], f filters.Filter) []MapListener[K, V] {
 	mapListeners := make([]MapListener[K, V], 0)
-	listenerGroupMap := GetFilterListenerGroupMap[K, V](namedMap)
+	r := namedMap.getBaseClient().listeners
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	listenerGroupMap := r.filters
 	if listeners, ok := listenerGroupMap[f]; ok {
 		for k := range listeners.listeners {
 			mapListeners = append(mapListeners, k)

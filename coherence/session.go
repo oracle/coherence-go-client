@@ -54,13 +54,17 @@ const (
 // new instance of a [Session]. This method also takes a variable number of arguments, called options,
 // that can be passed to configure the Session.
 type Session struct {
-	sessionID             uuid.UUID
-	sessOpts              *SessionOptions
-	conn                  *grpc.ClientConn
-	dialOptions           []grpc.DialOption
-	closed                bool
-	genericSerializer     Serializer[any]
+	sessionID         uuid.UUID
+	sessOpts          *SessionOptions
+	conn              *grpc.ClientConn
+	dialOptions       []grpc.DialOption
+	closed            bool
+	genericSerializer Serializer[any]
+	// mapMutex serializes handle creation and release. The event receiver
+	// uses only clientMutex so it can run while a constructor awaits an ack.
 	mapMutex              sync.RWMutex
+	clientMutex           sync.RWMutex
+	listenerFlow          listenerFlow
 	caches                map[string]interface{}
 	maps                  map[string]interface{}
 	queues                map[string]interface{}
@@ -429,8 +433,8 @@ func (s *Session) getCacheNameFromCacheID(cacheID int32) *string {
 }
 
 func (s *Session) getNamedMapClient(name string) interface{} {
-	s.mapMutex.Lock()
-	defer s.mapMutex.Unlock()
+	s.clientMutex.RLock()
+	defer s.clientMutex.RUnlock()
 
 	if existingCache, ok := s.maps[name]; ok {
 		return existingCache
@@ -439,8 +443,8 @@ func (s *Session) getNamedMapClient(name string) interface{} {
 }
 
 func (s *Session) getNamedCacheClient(name string) interface{} {
-	s.mapMutex.Lock()
-	defer s.mapMutex.Unlock()
+	s.clientMutex.RLock()
+	defer s.clientMutex.RUnlock()
 
 	if existingCache, ok := s.caches[name]; ok {
 		return existingCache
@@ -457,8 +461,10 @@ func (s *Session) ID() string {
 func (s *Session) Close() {
 	s.mapMutex.Lock()
 	if !s.closed {
+		s.clientMutex.Lock()
 		s.maps = make(map[string]interface{}, 0)
 		s.caches = make(map[string]interface{}, 0)
+		s.clientMutex.Unlock()
 		err := s.conn.Close()
 		s.closed = true
 
@@ -482,6 +488,8 @@ func (s *Session) Close() {
 }
 
 func (s *Session) String() string {
+	s.clientMutex.RLock()
+	defer s.clientMutex.RUnlock()
 	var serverProtocolVersion int32
 	if s.v1StreamManagerCache != nil {
 		serverProtocolVersion = s.v1StreamManagerCache.serverProtocolVersion

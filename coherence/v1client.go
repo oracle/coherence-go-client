@@ -81,7 +81,8 @@ func (rm responseMessage) String() string {
 
 // proxyRequestChannel holds response messages channel.
 type proxyRequestChannel struct {
-	ch chan responseMessage
+	listenerAck chan error
+	ch          chan responseMessage
 }
 
 // streamManagerV1 holds the data for a gRPC V1 connection.
@@ -98,6 +99,7 @@ type streamManagerV1 struct {
 }
 
 type eventStreamV1 struct {
+	listenerStream
 	grpcStream v1.ProxyService_SubChannelClient
 	cancel     func()
 }
@@ -136,7 +138,7 @@ func (m *streamManagerV1) ensureStream() (*eventStreamV1, error) {
 			return nil, err
 		}
 
-		v1EventsStream := eventStreamV1{grpcStream: grpcStream, cancel: cancel}
+		v1EventsStream := eventStreamV1{grpcStream: grpcStream, cancel: cancel, listenerStream: newListenerStream()}
 		m.eventStream = &v1EventsStream
 
 		// generate and send init request
@@ -172,8 +174,12 @@ func (m *streamManagerV1) ensureStream() (*eventStreamV1, error) {
 		// goroutine to handle MapEventResponse instances returned
 		// from event stream
 		go func(m *streamManagerV1) {
+			defer close(v1EventsStream.done)
 			for {
-				response1, err1 := m.eventStream.grpcStream.Recv()
+				response1, err1 := v1EventsStream.grpcStream.Recv()
+				if err1 != nil {
+					v1EventsStream.err = err1
+				}
 				if err1 == io.EOF {
 					m.session.debugConnection("received EOF, closing")
 					cancel()
@@ -374,6 +380,19 @@ func (m *streamManagerV1) processResponse(reqID int64, resp *responseMessage) {
 	defer m.mutex.Unlock()
 
 	if e, ok := m.requests[reqID]; ok {
+		if e.listenerAck != nil {
+			// Intermediate messages do not acknowledge a subscription. Only
+			// deliver the first terminal response, even if the waiter left.
+			if resp.err != nil || resp.complete {
+				delete(m.requests, reqID)
+				var err error
+				if resp.err != nil {
+					err = errors.New(*resp.err)
+				}
+				e.listenerAck <- err
+			}
+			return
+		}
 		e.ch <- *resp
 	} else {
 		m.session.debugConnection("found request %v (%v) in response but no request exists", *resp, reqID)
@@ -729,34 +748,33 @@ func (m *streamManagerV1) get(ctx context.Context, cache string, key []byte) (*[
 	return nil, nil
 }
 
-// mapListenerRequest issues a map listener request to add or remove a key or filter listener.
-func (m *streamManagerV1) mapListenerRequest(ctx context.Context, cache string, subscribe bool, keyOrFilter *pb1.KeyOrFilter,
-	lite bool, synchronous bool, priming bool, filterID int64) error {
-
+// sendListener registers a response route before sending the request.
+func (m *streamManagerV1) sendListener(cache string, subscribe bool, keyOrFilter *pb1.KeyOrFilter,
+	lite, synchronous, priming bool, filterID int64) (*listenerRequest, error) {
 	req, err := m.newMapListenerRequest(cache, subscribe, keyOrFilter, filterID, lite, synchronous, priming, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	requestType, err := m.submitRequest(req, pb1.NamedCacheRequestType_MapListener)
-	if err != nil {
-		return err
+	// A buffered result lets the receiver progress even if cancellation
+	// races a terminal response while the caller is removing its route.
+	ack := make(chan error, 1)
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.requests[req.Id] = proxyRequestChannel{listenerAck: ack}
+	if err = m.eventStream.grpcStream.Send(req); err != nil {
+		delete(m.requests, req.Id)
+		return nil, err
 	}
-
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	// remove the entry from the channel
-	defer m.cleanupRequest(req.Id)
-
-	_, err1 := waitForResponse(newCtx, requestType.ch)
-	if err1 != nil {
-		return err1
-	}
-
-	return nil
+	return &listenerRequest{
+		stream: &m.eventStream.listenerStream,
+		ack:    ack,
+		cleanup: func() {
+			m.mutex.Lock()
+			delete(m.requests, req.Id)
+			m.mutex.Unlock()
+		},
+	}, nil
 }
 
 func (m *streamManagerV1) replaceMapping(ctx context.Context, cache string, key []byte, prevValue []byte, newValue []byte) (bool, error) {
