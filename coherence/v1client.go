@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -107,7 +107,7 @@ func newStreamManagerV1(session *Session, proxyProtocol V1ProxyProtocol) (*strea
 		session:       session,
 		proxyProtocol: proxyProtocol,
 		requests:      make(map[int64]proxyRequestChannel, 0),
-		serializer:    NewSerializer[any](session.sessOpts.Format),
+		serializer:    sessionSerializer[any](session),
 	}
 
 	_, err := manager.ensureStream()
@@ -156,6 +156,11 @@ func (m *streamManagerV1) ensureStream() (*eventStreamV1, error) {
 			m.session.debugConnection("error receiving init response: %v", err)
 			cancel()
 			return nil, err
+		}
+
+		if failure := proxyResponse.GetError(); failure != nil {
+			cancel()
+			return nil, fmt.Errorf("proxy initialization failed: %s", failure.Message)
 		}
 
 		// check that we received an InitResponse

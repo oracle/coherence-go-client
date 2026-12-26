@@ -1,14 +1,29 @@
-# Offline POF conformance checks
+# Go POF conformance checks
 
 The native codec tests use the [shared Java fixture pack](https://github.com/oracle/coherence/issues/216).
-The Go client still uses JSON. These tests exercise the private wire codec directly
-and require no running server or JVM.
+The pinned S1 revision is 1.0.0 from
+[the Java source revision](https://github.com/oracle/coherence/commit/89656f317bf7121324f815edb1d4494afb2fc365).
+Sessions default to JSON. Select native POF with `coherence.WithFormat("pof")`.
+Pass `coherence.WithPOFRegistry(&registry)` to snapshot the application types
+registered with `pof.Register`. See the [Account mapping](driver/main.go).
+
+Go `int` and `int32` represent Java Integer. Out-of-range `int` values fail.
+Use `int64` for Java Long. Registered structs use explicit type IDs, versions
+and property indexes. Missing properties read as their zero value. The client
+rejects newer object versions until future data preservation is implemented.
+Queues, deques, topics and built-in query controls are outside this initial
+map and cache path.
+
+## Offline and scripted tests
+
+The tests use the pinned data and a loopback gRPC server for v1 negotiation,
+serializer rejection and v0 fallback. No external server or JVM is required.
 
 Run both suites from the repository root.
 
 ```sh
 go test -race ./internal/pofvectors ./coherence/pof
-go -C test test -race ./pof
+go -C test test -race ./pof/...
 ```
 
 To supply a Java peer with independently generated frames, choose an output file
@@ -24,6 +39,46 @@ The writer takes logical inputs from the manifest. The tests compare the result
 with the Java bytes for canonical examples and check decoded values for every
 example. A frame adds one external marker to the entire raw root. A valid root
 can itself start with `0x15`, as in the BigDecimalMax example.
+
+## Live tests
+
+Use an isolated [Java S2 fixture](https://github.com/oracle/coherence/issues/217)
+with a plaintext v1 endpoint in the default scope. The fixture must map
+`pof-*` to ConfigurablePofContext storage and `java-*` to DefaultSerializer
+storage. Type 10002 is the fixture's Account v2. Java storage must allow that
+specific class in the test JVM. Keep production policy unchanged.
+
+Set `HOST` and `PORT` to the fixture endpoint. The live test creates unique
+cache names for primitive round trips, bulk requests, invalid keys and an
+intentionally mismatched Account reader.
+
+```sh
+GO_POF_TEST_ADDRESS="$HOST:$PORT" go -C test test -race -count=1 -v ./pof -run '^TestLivePOF$'
+```
+
+The separate driver takes `HOST PORT CACHE OP`. Build it once from the
+repository root. Each invocation uses a fresh client session, performs one
+operation and checks the result. It prints the actual gRPC message payloads
+in hex and exits unsuccessfully on a mismatch. Use only test data.
+
+```sh
+driver="$(mktemp -d)/go-pof-driver"
+go -C test build -o "$driver" ./pof/driver
+for storage in pof java; do
+  cache="$storage-go-$(uuidgen)"
+  for op in put overwrite get putall getall; do
+    "$driver" "$HOST" "$PORT" "$cache" "$op" || exit 1
+  done
+done
+```
+
+The first put writes Ada's EUR account at key `a` with balance 42 and expects
+no previous value. Overwrite expects 42 and sets 43. Get expects 43. PutAll
+sets `a` to 42 and `b` to 43. GetAll verifies both keys in any order. The
+driver leaves the entries available to a Java reader. Record the CE core
+and proxy build IDs with the traces. Use the Java storage and proxy counters
+to distinguish binary pass-through from a conversion that returns identical
+bytes.
 
 ## Updating the fixture
 

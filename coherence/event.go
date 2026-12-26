@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2024 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -852,7 +852,7 @@ func newMapEventManager[K comparable, V any](namedMap *NamedMap[K, V], bc *baseC
 		bc:                   bc,
 		namedMap:             namedMap,
 		session:              session,
-		serializer:           NewSerializer[any](bc.format),
+		serializer:           sessionSerializer[any](bc.session),
 		keyListeners:         map[K]*listenerGroup[K, V]{},
 		filterListeners:      map[filters.Filter]*listenerGroup[K, V]{},
 		filterIDToGroup:      map[int64]*listenerGroup[K, V]{},

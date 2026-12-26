@@ -134,6 +134,9 @@ type Subscriber[V any] interface {
 // GetNamedTopic gets a [NamedTopic] of the generic type specified or if a topic already exists with the
 // same type parameters, it will return it otherwise it will create a new one.
 func GetNamedTopic[V any](ctx context.Context, session *Session, topicName string, options ...func(cache *topic.Options)) (NamedTopic[V], error) {
+	if session.sessOpts.Format == "pof" {
+		return nil, errPOFMessaging
+	}
 	var (
 		existingTopic interface{}
 		ok            bool
@@ -336,7 +339,7 @@ func newPublisher[V any](session *Session, bt *baseTopicsClient[V], result *publ
 		publisherID:         result.PublisherID,
 		session:             session,
 		options:             options,
-		valueSerializer:     NewSerializer[V](session.sessOpts.Format),
+		valueSerializer:     sessionSerializer[V](session),
 		topicName:           topicName,
 		proxyID:             result.ProxyID,
 		defaultOrderingSeed: -1,
@@ -367,7 +370,7 @@ func newSubscriber[V any](session *Session, bt *baseTopicsClient[V], result *sub
 		UUID:            result.UUID,
 		session:         session,
 		options:         options,
-		valueSerializer: NewSerializer[V](session.sessOpts.Format),
+		valueSerializer: sessionSerializer[V](session),
 		topicName:       topicName,
 		proxyID:         result.ProxyID,
 		disconnected:    true,
@@ -519,7 +522,7 @@ func newBaseTopicsClient[V any](ctx context.Context, session *Session, queueName
 		name:            queueName,
 		topicID:         topicID,
 		session:         session,
-		valueSerializer: NewSerializer[V](session.sessOpts.Format),
+		valueSerializer: sessionSerializer[V](session),
 		mutex:           &sync.RWMutex{},
 		topicOpts:       topicOpts,
 	}

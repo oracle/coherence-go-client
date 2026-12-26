@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -589,7 +589,7 @@ func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 	var (
 		err              = bc.ensureClientConnection()
 		binKeys          = make([][]byte, 0)
-		ch               = make(chan *StreamedEntry[K, V])
+		ch               = make(chan *StreamedEntry[K, V], 1)
 		nearCache        = bc.nearCache
 		nearCacheEntries = make(map[K]*V) // entries found in near cache
 		finalKeys        []K
@@ -597,6 +597,7 @@ func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 
 	if err != nil {
 		ch <- &StreamedEntry[K, V]{Err: err}
+		close(ch)
 		return ch
 	}
 
@@ -631,7 +632,11 @@ func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 	// serialize the array of keys
 	binKeys, err = serializeKeys[K](bc.keySerializer, finalKeys)
 	if err != nil {
+		if cancel != nil {
+			cancel()
+		}
 		ch <- &StreamedEntry[K, V]{Err: err}
+		close(ch)
 		return ch
 	}
 
@@ -660,7 +665,7 @@ func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 		}
 
 		if bc.session.GetProtocolVersion() > 0 {
-			executeGetAllV1(ctx, bc, binKeys, ch)
+			executeGetAllV1(newCtx, bc, binKeys, ch)
 			close(ch)
 			return
 		}
@@ -723,7 +728,7 @@ func executeGetAllV1[K comparable, V any](ctx context.Context, bc *baseClient[K,
 	chGetAll, err := bc.session.v1StreamManagerCache.getAll(ctx, bc.name, binKeys)
 	if err != nil {
 		ch <- &StreamedEntry[K, V]{Err: err}
-		close(ch)
+		return
 	}
 
 	var (
@@ -734,19 +739,16 @@ func executeGetAllV1[K comparable, V any](ctx context.Context, bc *baseClient[K,
 	for v := range chGetAll {
 		if v.Err != nil {
 			ch <- &StreamedEntry[K, V]{Err: v.Err}
-			close(ch)
 			return
 		}
 
 		// deserialize key and value
 		if key, err = bc.keySerializer.Deserialize(v.Key); err != nil {
 			ch <- &StreamedEntry[K, V]{Err: err}
-			close(ch)
 			return
 		}
 		if value, err = bc.valueSerializer.Deserialize(v.Value); err != nil {
 			ch <- &StreamedEntry[K, V]{Err: err}
-			close(ch)
 			return
 		}
 
@@ -884,7 +886,7 @@ func getStreamedEntry[K comparable, V any, R any](bc *baseClient[K, V], chRespon
 		}
 
 		// deserialize key and value
-		resultSerializer := NewSerializer[R](bc.format)
+		resultSerializer := sessionSerializer[R](bc.session)
 		if value, err = resultSerializer.Deserialize(v.Value); err != nil {
 			chResponse <- &StreamedEntry[K, R]{Err: err}
 			return
@@ -923,7 +925,7 @@ func getStreamedValuesWithEntry[K comparable, V any, R any](bc *baseClient[K, V]
 		}
 
 		// deserialize the result only
-		resultSerializer := NewSerializer[R](bc.format)
+		resultSerializer := sessionSerializer[R](bc.session)
 		if value, err = resultSerializer.Deserialize(v.Value); err != nil {
 			chResponse <- &StreamedValue[R]{Err: err}
 			return
@@ -950,7 +952,7 @@ func getStreamedValuesWithValue[K comparable, V any, R any](bc *baseClient[K, V]
 		}
 
 		// deserialize the result only
-		resultSerializer := NewSerializer[R](bc.format)
+		resultSerializer := sessionSerializer[R](bc.session)
 		if value, err = resultSerializer.Deserialize(v.Value); err != nil {
 			chResponse <- &StreamedValue[R]{Err: err}
 			return
@@ -991,7 +993,7 @@ func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClien
 		binFilter        = make([]byte, 0)
 		binAggregator    []byte
 		result           *wrapperspb.BytesValue
-		resultSerializer = NewSerializer[R](bc.format)
+		resultSerializer = sessionSerializer[R](bc.session)
 		zeroValue        *R
 		keysLen          = len(keys)
 	)
@@ -1082,7 +1084,7 @@ func executeInvoke[K comparable, V any, R any](ctx context.Context, bc *baseClie
 		binKey           []byte
 		binProcessor     []byte
 		result           *wrapperspb.BytesValue
-		resultSerializer = NewSerializer[R](bc.format)
+		resultSerializer = sessionSerializer[R](bc.session)
 		zeroValue        *R
 	)
 	if err != nil {
@@ -1201,7 +1203,7 @@ func executeInvokeAllFilterOrKeys[K comparable, V any, R any](ctx context.Contex
 		request := pb.InvokeAllRequest{Cache: bc.name, Filter: binFilter, Keys: binKeys,
 			Processor: binProcessor, Format: bc.format, Scope: bc.sessionOpts.Scope}
 		valuesClient, err1 := bc.client.InvokeAll(newCtx, &request)
-		resultSerializer := NewSerializer[R](bc.format)
+		resultSerializer := sessionSerializer[R](bc.session)
 
 		if err1 != nil {
 			ch <- &StreamedEntry[K, R]{Err: err1}

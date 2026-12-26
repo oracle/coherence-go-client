@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2024 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 )
 
 const (
@@ -40,12 +42,19 @@ type Serializer[T any] interface {
 
 // NewSerializer returns a new [Serializer] based upon the format and the type.
 func NewSerializer[T any](format string) Serializer[T] {
-	// currently only "json" serialization is supported. If another
-	// serialization format is used, it will default to "json".
-	if format == "json" {
-		return JSONSerializer[T]{format: "json"}
+	if format == "pof" {
+		return pof.NewSerializer[T](nil)
 	}
-	return JSONSerializer[T]{format: "json"}
+	// Retain the historical JSON fallback for callers of the public factory.
+	// NewSession validates the format before making any network requests.
+	return JSONSerializer[T]{format: defaultFormat}
+}
+
+func sessionSerializer[T any](s *Session) Serializer[T] {
+	if s.sessOpts.Format == "pof" {
+		return pof.NewSerializer[T](s.pofCodec)
+	}
+	return NewSerializer[T](s.sessOpts.Format)
 }
 
 // JSONSerializer serializes data using JSON.
