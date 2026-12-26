@@ -24,6 +24,7 @@ type Registry struct {
 type registration struct {
 	id, version int32
 	typ         reflect.Type
+	lastIndex   int32 // -1 for non-evolvable types
 	write       func(*Writer, any)
 	read        func(*Reader) any
 }
@@ -31,6 +32,10 @@ type registration struct {
 // Register maps a Go struct to a portable type. The application owns the type
 // ID, version and property indexes. Use int32 for Integer and int64 for Long.
 func Register[T any](registry *Registry, id, version int32, write func(*Writer, T), read func(*Reader) T) error {
+	return register(registry, id, version, -1, write, read)
+}
+
+func register[T any](registry *Registry, id, version, lastIndex int32, write func(*Writer, T), read func(*Reader) T) error {
 	typ := reflect.TypeFor[T]()
 	if registry == nil || typ.Kind() != reflect.Struct || id < 1000 || version < 0 || write == nil || read == nil {
 		return fmt.Errorf("%w: invalid registration for %v (type %d, version %d)", errInvalid, typ, id, version)
@@ -47,7 +52,7 @@ func Register[T any](registry *Registry, id, version int32, write func(*Writer, 
 	if _, ok := registry.byType[typ]; ok {
 		return fmt.Errorf("POF type %v already registered", typ)
 	}
-	reg := registration{id: id, version: version, typ: typ,
+	reg := registration{id: id, version: version, typ: typ, lastIndex: lastIndex,
 		write: func(w *Writer, value any) { write(w, value.(T)) },
 		read:  func(r *Reader) any { return read(r) },
 	}
@@ -79,7 +84,10 @@ type Writer struct {
 	next int64
 }
 
-// Write adds an indexed property. Indexes must be strictly increasing.
+// Write adds an indexed property. Indexes must be strictly increasing, even
+// for omitted values. Pass *string for a nullable Java String. After the
+// first property, primitive integer zero, false and nil strings are omitted.
+// An untyped nil writes an explicit object null at every index.
 func (w *Writer) Write(index int32, value any) {
 	if w.err != nil {
 		return
@@ -89,22 +97,39 @@ func (w *Writer) Write(index int32, value any) {
 		return
 	}
 	w.next = int64(index) + 1
+	// Java writes the first property explicitly, even at a nonzero index.
+	// Subsequent primitive properties are sparse. Root values stay boxed.
+	value, keep := propertyValue(value, len(w.obj.fields) == 0)
+	if !keep {
+		return
+	}
 	if len(w.obj.fields) >= maxItems-1 {
 		w.err = errLimit
 		return
 	}
-	// Match PofWriter.writeLong for primitive long properties, including
-	// omission of the default value in a sparse portable record. Boxed
-	// Long roots always retain the explicit type tag.
-	if n, ok := value.(int64); ok {
-		if n == 0 {
-			return
+	w.obj.fields = append(w.obj.fields, property{index, value})
+}
+
+func propertyValue(value any, first bool) (any, bool) {
+	if s, ok := value.(*string); ok {
+		if s == nil {
+			return nil, first
 		}
+		return *s, true
+	}
+	if first {
+		return value, true
+	}
+	switch v := value.(type) {
+	case bool:
+		return compactBool(v), v
+	case int, int16, int32, int64:
+		n := reflect.ValueOf(v).Int()
 		if n >= -1 && n <= 22 {
-			value = compactInt(n)
+			return compactInt(n), n != 0
 		}
 	}
-	w.obj.fields = append(w.obj.fields, property{index, value})
+	return value, true
 }
 
 // Reader reads indexed properties from one portable record.
@@ -119,25 +144,33 @@ func (r *Reader) Version() int32 { return r.obj.version }
 // Read returns a property, using the Go zero value for a missing field.
 // Type mismatches are returned by Deserialize.
 func Read[T any](r *Reader, index int32) T {
+	v, _ := ReadOptional[T](r, index)
+	return v
+}
+
+// ReadOptional distinguishes a present value (including an empty string)
+// from a missing or null property. Read errors propagate through Deserialize.
+func ReadOptional[T any](r *Reader, index int32) (T, bool) {
 	var zero T
 	if r.err != nil {
-		return zero
+		return zero, false
 	}
-	if index < 0 {
-		r.err = fmt.Errorf("%w: negative property index", errInvalid)
-		return zero
+	if index < 0 || (r.obj.evolution.typeID != 0 && index > r.obj.evolution.lastIndex) {
+		r.err = fmt.Errorf("%w: property index %d outside schema", errInvalid, index)
+		return zero, false
 	}
 	for _, field := range r.obj.fields {
 		if field.index > index {
 			break
 		}
-		if field.index == index {
+		if field.index == index && field.value != nil {
 			v, err := as[T](field.value)
 			if err != nil {
 				r.err = fmt.Errorf("POF property %d: %w", index, err)
+				return zero, false
 			}
-			return v
+			return v, true
 		}
 	}
-	return zero
+	return zero, false
 }

@@ -17,11 +17,12 @@ import (
 	"fmt"
 )
 
-// Source: oracle/coherence#216, prj/test/functional/grpc-client-tck/fixtures/pof.
-// Copy the unmodified manifest from the shared Java project when updating both pins.
+// Source: oracle/coherence#225, prj/test/functional/grpc-client-tck/fixtures/pof.
+// Update the source commit, revision and digest together with the unmodified manifest.
 const (
-	Revision = "1.0.0"
-	Digest   = "e34da3f1a87982cd6c6d6d7353791baed09fe8e7cf2709a1e7b6e715157bdc07"
+	JavaCommit = "a2163b9e3d960a980196788d77a8d71c0c643625"
+	Revision   = "1.1.0"
+	Digest     = "dfff94c06b9dc453cb5e7ffbdc80435aeb95841a749d1aa83bb58c6ebdda3c19"
 )
 
 //go:embed testdata/manifest.json
@@ -52,8 +53,15 @@ type Pack struct {
 	FormatVersion int
 	Revision      string
 	Vectors       []Vector
-	Invalid       []struct{ ID, Error, FramedHex string }
-	Presence      []struct {
+	Portable      struct {
+		TypeID, Version int32
+		Vectors         []struct {
+			ID, FramedHex string
+			Calls         [][3]json.RawMessage
+		}
+	}
+	Invalid  []struct{ ID, Error, FramedHex string }
+	Presence []struct {
 		Present           bool
 		Vector, FramedHex string
 	}

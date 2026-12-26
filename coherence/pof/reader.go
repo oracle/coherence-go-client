@@ -15,15 +15,20 @@ import (
 )
 
 type reader struct {
-	data []byte
+	data  []byte
+	codec *Codec
 	budget
 }
 
 func unmarshalRaw(data []byte) (any, error) {
+	return decodeRaw(data, nil)
+}
+
+func decodeRaw(data []byte, codec *Codec) (any, error) {
 	if len(data) > maxBytes {
 		return nil, errLimit
 	}
-	r := reader{data: data, budget: budget{remaining: maxItems - 1}}
+	r := reader{data: data, codec: codec, budget: budget{remaining: maxItems - 1}}
 	result, err := r.value(0)
 	if err != nil {
 		return nil, err
@@ -219,26 +224,50 @@ func (r *reader) object(id int32, depth int) (any, error) {
 		return nil, errInvalid
 	}
 	obj := object{typeID: id, version: version}
+	if depth == 0 && r.codec != nil {
+		if reg, ok := r.codec.byID[id]; ok && reg.lastIndex >= 0 {
+			obj.evolution = Evolution{typeID: id, version: reg.version, lastIndex: reg.lastIndex, dataVersion: version}
+		}
+	}
+	err = r.properties(&obj, depth)
+	return obj, err
+}
+
+func (r *reader) properties(obj *object, depth int) error {
 	prev := int32(-1)
+	var tail []byte
+	var remaining int
 	for {
+		start := r.data
 		index, err := r.int32()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if index == -1 {
-			return obj, nil
+			if tail != nil {
+				// Copy validated bytes, excluding the terminator. Do not retain
+				// a caller-owned buffer or re-encode unknown representations.
+				obj.evolution.raw = string(tail[:len(tail)-len(start)])
+				obj.evolution.items = remaining - r.remaining
+			}
+			return nil
 		}
 		if index <= prev {
-			return nil, fmt.Errorf("%w: unordered property", errInvalid)
+			return fmt.Errorf("%w: unordered property", errInvalid)
+		}
+		if tail == nil && obj.evolution.typeID != 0 && index > obj.evolution.lastIndex {
+			tail, remaining = start, r.remaining
 		}
 		if err = r.consume(1); err != nil {
-			return nil, err
+			return err
 		}
 		v, err := r.value(depth + 1)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		obj.fields = append(obj.fields, property{index, v})
+		if tail == nil {
+			obj.fields = append(obj.fields, property{index, v})
+		}
 		prev = index
 	}
 }
