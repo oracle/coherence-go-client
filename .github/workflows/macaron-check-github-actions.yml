@@ -27,11 +27,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Run Macaron check-github-actions policy
         uses: oracle/macaron@5d8f162a5d33f91a7048e861f1ff946a9791fe64 # oracle/macaron@v0.26.0
         with:
-          repo_path: https://github.com/${{ github.repository }}
+          # Analyze the exact checkout, including the synthetic PR merge commit.
+          repo_path: ./
+          digest: ${{ github.sha }}
           policy_file: check-github-actions
           policy_purl: pkg:github.com/${{ github.repository }}@${{ github.sha }}
