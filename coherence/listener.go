@@ -7,6 +7,7 @@
 package coherence
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sync"
@@ -175,15 +176,28 @@ func (bc *baseClient[K, V]) changeListener(ctx context.Context, listener MapList
 func (bc *baseClient[K, V]) prepareListener(listener MapListener[K, V], key *K, filter filters.Filter, action listenerAction, stop context.CancelCauseFunc) (*listenerGroup[K, V], bool, error) {
 	r := bc.listeners
 	group := r.filters[filter]
+	var encodedKey []byte
+	if key != nil && bc.format == "pof" {
+		// Validate before indexing. An interface key can contain a slice
+		// or a record whose identity would change on the wire.
+		var err error
+		encodedKey, err = bc.keySerializer.Serialize(*key)
+		if err != nil {
+			return nil, false, err
+		}
+	}
 	if key != nil {
 		group = r.keys[*key]
+		if group != nil && encodedKey != nil && !bytes.Equal(group.key, encodedKey) {
+			return nil, false, errors.New("listener key encoding changed")
+		}
 	}
 	if group == nil {
 		if action == removeListener {
 			return nil, false, nil
 		}
 		var err error
-		group, err = bc.newListenerGroup(key, filter)
+		group, err = bc.newListenerGroup(key, encodedKey, filter)
 		if err != nil {
 			return nil, false, err
 		}
@@ -264,11 +278,14 @@ func (bc *baseClient[K, V]) finishListener(ctx context.Context, group *listenerG
 	return empty, err
 }
 
-func (bc *baseClient[K, V]) newListenerGroup(key *K, filter filters.Filter) (*listenerGroup[K, V], error) {
+func (bc *baseClient[K, V]) newListenerGroup(key *K, encodedKey []byte, filter filters.Filter) (*listenerGroup[K, V], error) {
 	group := &listenerGroup[K, V]{listeners: make(map[MapListener[K, V]]struct{})}
 	var err error
 	if key != nil {
-		group.key, err = bc.keySerializer.Serialize(*key)
+		group.key = encodedKey
+		if encodedKey == nil {
+			group.key, err = bc.keySerializer.Serialize(*key)
+		}
 	} else {
 		switch filter.(type) {
 		case filters.MapEventFilter, *filters.MapEventFilter:

@@ -86,3 +86,17 @@ func parse(data []byte) (*Pack, error) {
 	}
 	return &pack, nil
 }
+
+// Frame returns the exact externalized bytes of a pinned Java fixture.
+func Frame(id string) ([]byte, error) {
+	pack, err := Load()
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range pack.Vectors {
+		if v.ID == id {
+			return hex.DecodeString(v.FramedHex)
+		}
+	}
+	return nil, fmt.Errorf("unknown POF fixture %q", id)
+}

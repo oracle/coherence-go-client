@@ -616,8 +616,8 @@ func getNamedCache[K comparable, V any](session *Session, name string, sOpts *Se
 		f(cacheOptions)
 	}
 
-	if cacheOptions.NearCacheOptions != nil && format == "pof" {
-		return nil, errPOFNearCache
+	if err := checkCacheFormat[V](format, cacheOptions); err != nil {
+		return nil, err
 	}
 	err := ensureNearCacheOptions(cacheOptions.NearCacheOptions)
 	if err != nil {

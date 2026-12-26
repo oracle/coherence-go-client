@@ -21,9 +21,6 @@ channel before initialization. Changing the copy returned by `GetOptions`
 cannot change the format. Reconnect uses the original protocol, format and
 registry. A failed v1 cache stream restore closes the session.
 
-Keys must be comparable in Go.
-For interoperability, use identical key types and schemas across clients.
-
 * Built-in values include `bool`, `int16`, `int32`, `int64`, `float32`,
   `float64`, UTF-8 strings, `[]byte`, `[]int32` and `[]any` collections of
   supported built-ins. Go `int` maps to Java Integer and fails outside the
@@ -35,20 +32,79 @@ For interoperability, use identical key types and schemas across clients.
   Map decimal, time and application-specific types explicitly to supported
   property types agreed with the Java reader.
 * A raw root is limited to 16 MiB, 65,536 items and 64 levels. The transport
-  may impose lower limits. Missing response bytes and POF null both yield
-  a nil result. No general opaque byte forwarding API is exposed.
+  may impose lower limits. Typed reads return nil for both missing bytes
+  and POF null. Use `pof.RawValue` to preserve a present null frame.
 * Nested portable registrations, reference graphs and general Go map
   encodings are outside this subset. Wire fixtures such as MapEventFilter
   exercise the codec only. Built-in query controls, near caches, queues, deques and topics
   are unsupported for POF sessions. Use a JSON session for these features.
 
-The [live Java conversion checks](https://github.com/oracle/coherence/issues/217#issuecomment-8088339056)
-exercised Go gRPC v1 on CE 26.10 and 27.01-20261224.140646-50 (proxy and JSON
-27.01-20261224.140933-50). The Account sequence below preserved the application
-bytes with zero application codec calls on matching POF storage. Java storage
-required proxy conversion. Those measurements exclude keys, control objects
-and protocol envelopes. The live routing tests below cover both protocols.
-They check returned values and events independently of the conversion counters.
+## Cache keys
+
+Use the same Java types and schemas on every client. `pof.NewKeySerializer`
+enforces the same key rules as the map and cache handles. A concrete `int`
+handle maps to Java Integer. With `K = any`, use `int32(1)`, `int64(1)` and
+`true` for three distinct Java keys. An untyped `1` would be a Go `int` and
+is rejected on that handle. Use stable scalar keys or [fixed-schema
+structs](keys_test.go) whose fields determine their full wire identity.
+Portable readers and writers must be deterministic and lossless. The client
+checks Go equality after a round trip and verifies the exact bytes of keys
+received in pages, bulk results and events.
+
+POF rejects pointers, slices, evolving records, interface fields, NaN,
+negative zero, missing or null keys and duplicate encoded bulk keys. A
+comparable Go type alone does not establish a stable wire identity.
+
+Both protocols send the complete external frame and defer partition resolution
+to the service. Register only ordinary portable keys. The client cannot infer
+a Java association from a Go struct. Client-side associated keys, explicit
+partition routing and predecorated keys are unsupported. The Java test peer
+checks internal partition decoration separately and compares the logical key
+with the original external frame. For S1 CompositeKey ("west", 9007199254740993L)
+the frame is `15919c0100004e04776573740142818080808080802040` and the default
+257-partition service selects partition 110.
+
+## Forwarding POF values
+
+Use a POF session and declare `pof.RawValue` as the map or cache value type.
+For example, this function takes an external frame from a trusted producer.
+
+```go
+func store(ctx context.Context, session *coherence.Session, frame []byte) error {
+    value, err := pof.NewRawValue(frame)
+    if err != nil {
+        return err
+    }
+    cache, err := coherence.GetNamedCache[string, pof.RawValue](session, "pof-accounts")
+    if err != nil {
+        return err
+    }
+    _, err = cache.Put(ctx, "a", value)
+    return err
+}
+```
+
+The constructor checks one external marker and a complete root within the
+reader's supported forms and limits. It copies the input. `Bytes()` also
+returns a copy. A raw value bypasses Go application readers, writers and
+schema lookup. This validates structure only. A server that must convert
+the value needs the corresponding application type. The zero value is invalid.
+A normal `[]byte` is still POF octet data.
+
+For raw Get, a missing entry returns nil. A stored POF null with bytes
+`1564` returns a non-nil value. Put has no previous-value presence flag.
+A v1 proxy converting to Java storage can return `1564` for an absent
+previous entry. The raw API preserves that frame. Do not infer previous
+presence from Put alone.
+
+The [S2 conversion checks](https://github.com/oracle/coherence/issues/217)
+measure Account values for isolated CRUD and bulk operations. They exclude
+key routing, control objects, protocol envelopes and listener delivery.
+Matching bytes alone cannot establish pass-through. The probe also requires
+zero application codec calls on both members for matching POF storage and
+observed conversion for Java storage. In particular, [v0 full key
+events](https://github.com/oracle/coherence/issues/217#issuecomment-8102823642)
+can invoke application codecs even when CRUD does not.
 
 ## Evolving a value schema
 
@@ -186,6 +242,41 @@ driver leaves the entries available to a Java reader. Record the CE core
 and proxy build IDs with the traces. Use the Java storage and proxy counters
 to distinguish binary pass-through from a conversion that returns identical
 bytes.
+
+## Reproducing the split-member checks
+
+Use JDK 21, Python 3, Maven and a checkout of the [shared Java TCK at the
+S1 pin](https://github.com/oracle/coherence/tree/a2163b9e3d960a980196788d77a8d71c0c643625/prj/test/functional/grpc-client-tck).
+Set `TCK` to that module's absolute path. Run from the Go repository root.
+Use a classpath from one CE build for all modules.
+
+```sh
+live="$TCK/fixtures/live"
+work="$(mktemp -d)"
+mvn -f "$live/classpath.xml" -Dce.version=26.10 dependency:build-classpath -Dmdep.outputFile="$work/cp"
+go -C test build -o "$work/driver" ./pof/driver
+for protocol in 0 1; do
+  python3 test/pof/interop.py "$live" "$work/cp" "$protocol" || exit 1
+  (
+    export GO_POF_TEST_PROTOCOL="$protocol"
+    if [ "$protocol" = 0 ]; then
+      export JAVA_TOOL_OPTIONS="-Dcom.oracle.coherence.grpc.services.proxy.v1.ProxyServiceGrpc.enabled=false"
+    fi
+    for raw in 0 1; do
+      GO_POF_RAW="$raw" python3 "$live/run.py" --classpath-file "$work/cp" --skip-reference \
+        --driver "Go-raw-$raw:v$protocol:$work/driver" || exit 1
+    done
+  ) || exit 1
+done
+```
+
+[interop.py](interop.py) runs the live tests under the race detector. Its
+[Java peer](KeyPeer.java) adds S1 key type 10001 to a temporary copy of the S2
+mapping and retains S2's instrumented Account. It checks Java and Go edits,
+bulk reads, key subscriptions and removal from either side. Separately,
+`run.py` starts fresh split members, resets both sets of counters per
+operation and inspects the stored logical Binary without decoding the value.
+`GO_POF_RAW=1` uses the pinned Account frames without registering Account in Go.
 
 ## Updating the fixture
 

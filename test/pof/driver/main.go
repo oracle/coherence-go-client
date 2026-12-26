@@ -11,14 +11,15 @@ package main
 import (
 	"context"
 	"fmt"
-	"maps"
 	"net"
 	"os"
+	"reflect"
 	"strings"
 	"time"
 
 	"github.com/oracle/coherence-go-client/v2/coherence"
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
+	"github.com/oracle/coherence-go-client/v2/internal/pofvectors"
 	"google.golang.org/grpc/encoding"
 )
 
@@ -60,8 +61,11 @@ func run(ctx context.Context, addr, name, op string) error {
 		return fmt.Errorf("expected pof- or java- fixture cache, got %q", name)
 	}
 	var registry pof.Registry
-	if err := pof.Register(&registry, 10002, 2, writeAccount, readAccount); err != nil {
-		return err
+	raw := os.Getenv("GO_POF_RAW") == "1"
+	if !raw {
+		if err := pof.Register(&registry, 10002, 2, writeAccount, readAccount); err != nil {
+			return err
+		}
 	}
 	session, err := coherence.NewSession(ctx, coherence.WithAddress(addr), coherence.WithPlainText(),
 		coherence.WithFormat("pof"), coherence.WithPOFRegistry(&registry), coherence.WithRequestTimeout(10*time.Second))
@@ -69,16 +73,43 @@ func run(ctx context.Context, addr, name, op string) error {
 		return err
 	}
 	defer session.Close()
-	if version := session.GetProtocolVersion(); version != 1 {
-		return fmt.Errorf("expected v1, negotiated v%d", version)
+	want := os.Getenv("GO_POF_TEST_PROTOCOL")
+	if want == "" {
+		want = "1"
 	}
-	cache, err := coherence.GetNamedCache[string, account](session, name)
+	if version := session.GetProtocolVersion(); fmt.Sprint(version) != want {
+		return fmt.Errorf("expected v%s, negotiated v%d", want, version)
+	}
+	fmt.Printf("negotiated=v%s format=pof raw=%t\n", want, raw)
+	if raw {
+		first, err := rawFixture("account-v2")
+		if err != nil {
+			return err
+		}
+		second, err := rawFixture("account-v2-after-v1-edit")
+		if err != nil {
+			return err
+		}
+		return exercise(ctx, session, name, op, first, second)
+	}
+	return exercise(ctx, session, name, op, account{"Ada", 42, "EUR"}, account{"Ada", 43, "EUR"})
+}
+
+func rawFixture(id string) (pof.RawValue, error) {
+	frame, err := pofvectors.Frame(id)
+	if err != nil {
+		return pof.RawValue{}, err
+	}
+	return pof.NewRawValue(frame)
+}
+
+func exercise[V any](ctx context.Context, session *coherence.Session, name, op string, first, second V) error {
+	cache, err := coherence.GetNamedCache[string, V](session, name)
 	if err != nil {
 		return err
 	}
-	first, second := account{"Ada", 42, "EUR"}, account{"Ada", 43, "EUR"}
-	pair := map[string]account{"a": first, "b": second}
-	var got, want *account
+	pair := map[string]V{"a": first, "b": second}
+	var got, want *V
 	switch op {
 	case "put":
 		got, err = cache.Put(ctx, "a", first)
@@ -91,7 +122,7 @@ func run(ctx context.Context, addr, name, op string) error {
 	case "putall":
 		return cache.PutAll(ctx, pair)
 	case "getall":
-		values := make(map[string]account)
+		values := make(map[string]V)
 		for e := range cache.GetAll(ctx, []string{"a", "b"}) {
 			if e.Err != nil {
 				return e.Err
@@ -101,7 +132,7 @@ func run(ctx context.Context, addr, name, op string) error {
 			}
 			values[e.Key] = e.Value
 		}
-		if !maps.Equal(pair, values) {
+		if !reflect.DeepEqual(pair, values) {
 			return fmt.Errorf("got %+v, want %+v", values, pair)
 		}
 		fmt.Printf("returned=%+v\n", values)
@@ -112,7 +143,20 @@ func run(ctx context.Context, addr, name, op string) error {
 	if err != nil {
 		return err
 	}
-	if (want == nil) != (got == nil) || (want != nil && *got != *want) {
+	// Unlike Get, Put has no presence bit. The v1 converting proxy can
+	// serialize a missing previous value as an explicit POF null.
+	if op == "put" && session.GetProtocolVersion() == 1 && strings.HasPrefix(name, "java-") {
+		if raw, ok := any(got).(*pof.RawValue); ok && raw != nil {
+			null, err := rawFixture("null")
+			if err != nil {
+				return err
+			}
+			if reflect.DeepEqual(*raw, null) {
+				return nil
+			}
+		}
+	}
+	if !reflect.DeepEqual(want, got) {
 		return fmt.Errorf("%s returned %+v, want %+v", op, got, want)
 	}
 	fmt.Printf("returned=%+v\n", got)

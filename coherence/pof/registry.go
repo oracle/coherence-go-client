@@ -37,7 +37,7 @@ func Register[T any](registry *Registry, id, version int32, write func(*Writer, 
 
 func register[T any](registry *Registry, id, version, lastIndex int32, write func(*Writer, T), read func(*Reader) T) error {
 	typ := reflect.TypeFor[T]()
-	if registry == nil || typ.Kind() != reflect.Struct || id < 1000 || version < 0 || write == nil || read == nil {
+	if registry == nil || typ.Kind() != reflect.Struct || typ == reflect.TypeFor[RawValue]() || id < 1000 || version < 0 || write == nil || read == nil {
 		return fmt.Errorf("%w: invalid registration for %v (type %d, version %d)", errInvalid, typ, id, version)
 	}
 	registry.mu.Lock()

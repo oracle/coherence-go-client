@@ -13,6 +13,7 @@ import (
 	"github.com/oracle/coherence-go-client/v2/coherence/aggregators"
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
+	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 	"github.com/oracle/coherence-go-client/v2/coherence/processors"
 	pb "github.com/oracle/coherence-go-client/v2/proto"
 	pb1 "github.com/oracle/coherence-go-client/v2/proto/v1"
@@ -1020,14 +1021,8 @@ func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClien
 	}
 
 	if keys != nil && keysLen > 0 {
-		// keys were specified
-		binKeys = make([][]byte, keysLen)
-
-		for i, key := range keys {
-			binKeys[i], err = bc.keySerializer.Serialize(key)
-			if err != nil {
-				return zeroValue, err
-			}
+		if binKeys, err = serializeKeys(bc.keySerializer, keys); err != nil {
+			return zeroValue, err
 		}
 	} else if filter != nil {
 		// filter was specified
@@ -1401,9 +1396,14 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 
 	e := make([]*pb.Entry, len(entries))
 	counterPutAll := 0
+	seen := newKeySet(bc.keySerializer, len(entries))
 	for k, v := range entries {
 		binKey, err = bc.keySerializer.Serialize(k)
 		if err != nil {
+			return err
+		}
+
+		if err = seen.add(binKey); err != nil {
 			return err
 		}
 
@@ -2193,21 +2193,41 @@ func getBoolValueFromEnvVarOrDefault(envVar string, defaultValue bool) bool {
 	return defaultValue
 }
 
-// serializeKeys serializes an array of keys
-func serializeKeys[K comparable](serializer Serializer[K], keys []K) ([][]byte, error) {
-	var (
-		binKeys = make([][]byte, 0)
-		err     error
-		binKey  []byte
-	)
+// A bulk request must never collapse two input keys into one POF entry.
+// Track the actual frames, including the Java type tag, before dispatch.
+type encodedKeySet map[string]struct{}
 
-	for _, k := range keys {
-		if binKey, err = serializer.Serialize(k); err != nil {
-			return binKeys, err
-		}
-		binKeys = append(binKeys, binKey)
+func newKeySet[K comparable](serializer Serializer[K], n int) encodedKeySet {
+	if n > 1 && serializer.Format() == "pof" {
+		return make(encodedKeySet, n)
 	}
+	return nil
+}
 
+func (s encodedKeySet) add(data []byte) error {
+	if s == nil {
+		return nil
+	}
+	if _, ok := s[string(data)]; ok {
+		return fmt.Errorf("%w: duplicate encoded key", pof.ErrUnsupported)
+	}
+	s[string(data)] = struct{}{}
+	return nil
+}
+
+func serializeKeys[K comparable](serializer Serializer[K], keys []K) ([][]byte, error) {
+	binKeys := make([][]byte, 0, len(keys))
+	seen := newKeySet(serializer, len(keys))
+	for _, k := range keys {
+		data, err := serializer.Serialize(k)
+		if err != nil {
+			return nil, err
+		}
+		if err := seen.add(data); err != nil {
+			return nil, err
+		}
+		binKeys = append(binKeys, data)
+	}
 	return binKeys, nil
 }
 

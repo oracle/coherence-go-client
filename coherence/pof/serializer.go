@@ -28,6 +28,13 @@ func (s Serializer[T]) Format() string { return "pof" }
 
 // Serialize emits exactly one external marker followed by the raw POF root.
 func (s Serializer[T]) Serialize(value T) ([]byte, error) {
+	if reflect.TypeFor[T]() == reflect.TypeFor[RawValue]() {
+		raw := any(value).(RawValue)
+		if len(raw.frame) == 0 {
+			return nil, errFraming
+		}
+		return raw.Bytes(), nil
+	}
 	if s.codec != nil {
 		if reg, ok := s.codec.byType[reflect.TypeOf(value)]; ok {
 			w := Writer{obj: object{typeID: reg.id, version: reg.version}}
@@ -42,10 +49,18 @@ func (s Serializer[T]) Serialize(value T) ([]byte, error) {
 }
 
 // Deserialize treats a missing gRPC field as absent. Unknown portable types
-// and newer versions of non-evolvable types fail to avoid silent data loss.
+// and newer versions of non-evolvable types fail for typed values. RawValue
+// preserves a present frame, including POF null, without a registry lookup.
 func (s Serializer[T]) Deserialize(data []byte) (*T, error) {
 	if len(data) == 0 {
 		return nil, nil
+	}
+	if reflect.TypeFor[T]() == reflect.TypeFor[RawValue]() {
+		raw, err := NewRawValue(data)
+		if err != nil {
+			return nil, err
+		}
+		return any(&raw).(*T), nil
 	}
 	v, err := decodeFramed(data, s.codec)
 	if err != nil {

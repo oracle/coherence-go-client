@@ -57,6 +57,13 @@ func sessionSerializer[T any](s *Session) Serializer[T] {
 	return NewSerializer[T](s.sessOpts.Format)
 }
 
+func sessionKeySerializer[K comparable](s *Session) Serializer[K] {
+	if s.sessOpts.Format == "pof" {
+		return pof.NewKeySerializer[K](s.pofCodec)
+	}
+	return sessionSerializer[K](s)
+}
+
 // JSONSerializer serializes data using JSON.
 type JSONSerializer[T any] struct {
 	format string

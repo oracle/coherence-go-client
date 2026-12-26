@@ -15,8 +15,9 @@ import (
 )
 
 type reader struct {
-	data  []byte
-	codec *Codec
+	data         []byte
+	codec        *Codec
+	validateOnly bool
 	budget
 }
 
@@ -25,10 +26,16 @@ func unmarshalRaw(data []byte) (any, error) {
 }
 
 func decodeRaw(data []byte, codec *Codec) (any, error) {
+	return readRoot(data, codec, false)
+}
+
+// Validation walks lengths, tags, properties and nested values without
+// allocating the application data structures or copying opaque payloads.
+func readRoot(data []byte, codec *Codec, validateOnly bool) (any, error) {
 	if len(data) > maxBytes {
 		return nil, errLimit
 	}
-	r := reader{data: data, codec: codec, budget: budget{remaining: maxItems - 1}}
+	r := reader{data: data, codec: codec, validateOnly: validateOnly, budget: budget{remaining: maxItems - 1}}
 	result, err := r.value(0)
 	if err != nil {
 		return nil, err
@@ -136,11 +143,17 @@ func (r *reader) value(depth int) (any, error) {
 		if !utf8.Valid(b) {
 			return nil, fmt.Errorf("%w: invalid UTF-8", errInvalid)
 		}
+		if r.validateOnly {
+			return nil, nil
+		}
 		return string(b), nil
 	case tOctetString:
 		b, err := r.blob()
 		if err != nil {
 			return nil, err
+		}
+		if r.validateOnly {
+			return nil, nil
 		}
 		return binaryValue(bytes.Clone(b)), nil
 	case tUniformArray:
@@ -149,6 +162,9 @@ func (r *reader) value(depth int) (any, error) {
 		n, err := r.count(1)
 		if err != nil {
 			return nil, err
+		}
+		if r.validateOnly {
+			return nil, r.skipValues(n, depth+1)
 		}
 		values := make([]any, n)
 		for i := range values {
@@ -162,6 +178,9 @@ func (r *reader) value(depth int) (any, error) {
 		n, err := r.count(2)
 		if err != nil {
 			return nil, err
+		}
+		if r.validateOnly {
+			return nil, r.skipValues(n*2, depth+1)
 		}
 		values := make(orderedMap, n)
 		for i := range values {
@@ -185,6 +204,15 @@ func (r *reader) value(depth int) (any, error) {
 	return r.object(id, depth)
 }
 
+func (r *reader) skipValues(n, depth int) error {
+	for range n {
+		if _, err := r.value(depth); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *reader) array() (any, error) {
 	id, err := r.int32()
 	if err != nil {
@@ -196,11 +224,22 @@ func (r *reader) array() (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		if r.validateOnly {
+			return nil, nil
+		}
 		return bytes.Clone(b), nil
 	case tInt32:
 		n, err := r.count(1)
 		if err != nil {
 			return nil, err
+		}
+		if r.validateOnly {
+			for range n {
+				if _, err := r.int32(); err != nil {
+					return nil, err
+				}
+			}
+			return nil, nil
 		}
 		values := make([]int32, n)
 		for i := range values {
@@ -230,6 +269,9 @@ func (r *reader) object(id int32, depth int) (any, error) {
 		}
 	}
 	err = r.properties(&obj, depth)
+	if r.validateOnly {
+		return nil, err
+	}
 	return obj, err
 }
 
@@ -265,7 +307,7 @@ func (r *reader) properties(obj *object, depth int) error {
 		if err != nil {
 			return err
 		}
-		if tail == nil {
+		if tail == nil && !r.validateOnly {
 			obj.fields = append(obj.fields, property{index, v})
 		}
 		prev = index
