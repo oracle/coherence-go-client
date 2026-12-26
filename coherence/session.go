@@ -32,7 +32,8 @@ import (
 )
 
 var (
-	errPOFMessaging = errors.New("POF is not supported for queues, deques or topics")
+	errPOFMessaging = fmt.Errorf("%w: queues, deques and topics", pof.ErrUnsupported)
+	errPOFNearCache = fmt.Errorf("%w: near-cache listener filters", pof.ErrUnsupported)
 	// ErrInvalidFormat indicates an unsupported session serialization format.
 	ErrInvalidFormat             = errors.New("format must be 'json' or 'pof'")
 	ErrInvalidNearCache          = errors.New("you must specify at least one near cache option")
@@ -518,6 +519,21 @@ func (s *Session) GetReadyTimeout() time.Duration {
 	return s.sessOpts.ReadyTimeout
 }
 
+func missingV1Service(err error) bool {
+	st, ok := status.FromError(err)
+	if !ok || st.Code() != codes.Unimplemented {
+		return false
+	}
+	switch st.Message() {
+	case "Method not found: coherence.proxy.v1.ProxyService/subChannel",
+		"unknown service coherence.proxy.v1.ProxyService",
+		"unknown method subChannel for service coherence.proxy.v1.ProxyService",
+		"method SubChannel not implemented":
+		return true
+	}
+	return false
+}
+
 // ensureConnection ensures a session has a valid connection
 func (s *Session) ensureConnection() error {
 	s.connectMutex.Lock()
@@ -582,21 +598,15 @@ func (s *Session) ensureConnection() error {
 		s.v1StreamManagerCache = manager
 		apiMessage = fmt.Sprintf(" %v", manager)
 	} else {
-		// A rejected serializer cannot be treated as a missing v1 service.
-		// Preserve the legacy connection behavior of JSON sessions.
-		if s.sessOpts.Format == "pof" && status.Code(err1) != codes.Unimplemented {
+		// POF may only fall back when the v1 endpoint is absent. A proxy can
+		// also return Unimplemented for an unsupported serializer.
+		// Keep historical fallback behavior for JSON sessions.
+		if s.sessOpts.Format == "pof" && !missingV1Service(err1) {
 			_ = conn.Close()
 			s.closed = true
 			return fmt.Errorf("initialize POF session: %w", err1)
 		}
-		// check if this is a gRPC status error
-		if sts, ok := status.FromError(err1); ok {
-			if sts.Message() == "Method not found: coherence.proxy.v1.ProxyService/subChannel" {
-				s.debug("error connecting to session via v1, falling back to v0: %v", err1)
-			} else {
-				s.debug("received a different gRPC error: %v", err1)
-			}
-		}
+		s.debug("error connecting to session via v1, falling back to v0: %v", err1)
 	}
 
 	logMessage(INFO, "Session [%s] connected to [%s]%s", s.sessionID, s.sessOpts.Address, apiMessage)

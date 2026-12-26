@@ -9,13 +9,16 @@ package pof_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/oracle/coherence-go-client/v2/coherence"
+	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
+	"github.com/oracle/coherence-go-client/v2/coherence/processors"
 	v0 "github.com/oracle/coherence-go-client/v2/proto"
 	pb "github.com/oracle/coherence-go-client/v2/proto/v1"
 	"google.golang.org/grpc"
@@ -39,6 +42,8 @@ func (p *initProxy) SubChannel(stream pb.ProxyService_SubChannelServer) error {
 	switch init.GetScope() {
 	case "reject":
 		return stream.Send(&pb.ProxyResponse{Id: req.Id, Response: &pb.ProxyResponse_Error{Error: &pb.ErrorMessage{Message: "serializer rejected"}}})
+	case "unsupported":
+		return status.Error(codes.Unimplemented, "unsupported serializer pof")
 	case "legacy":
 		return status.Error(codes.Unimplemented, "Method not found: coherence.proxy.v1.ProxyService/subChannel")
 	}
@@ -109,6 +114,10 @@ func TestSessionFormats(t *testing.T) {
 		t.Fatalf("expected rejection to reach caller, got %v", err)
 	}
 	check("pof", "reject")
+	if _, err = connect("unsupported", coherence.WithFormat("pof")); status.Code(err) != codes.Unimplemented {
+		t.Fatalf("unexpected fallback after serializer rejection: %v", err)
+	}
+	check("pof", "unsupported")
 	legacy, err := connect("legacy", coherence.WithFormat("pof"))
 	if err != nil {
 		t.Fatal(err)
@@ -135,6 +144,8 @@ func TestSessionFormats(t *testing.T) {
 		t.Fatalf("v0 put: %v, %v", previous, err)
 	}
 
+	checkUnsupportedStreams(t, ctx, m)
+
 	jsonSession, err := connect("", coherence.WithPOFRegistry(&pof.Registry{}))
 	if err != nil {
 		t.Fatal(err)
@@ -159,5 +170,45 @@ func TestSessionFormats(t *testing.T) {
 	}
 	if _, err = coherence.GetNamedTopic[string](ctx, native, "t"); err == nil {
 		t.Fatal("POF topic enabled")
+	}
+
+	if _, err = coherence.CreatePublisher[string](ctx, native, "topic"); !errors.Is(err, pof.ErrUnsupported) {
+		t.Fatalf("unexpected publisher result: %v", err)
+	}
+	if _, err = coherence.CreateSubscriber[string](ctx, native, "topic"); !errors.Is(err, pof.ErrUnsupported) {
+		t.Fatalf("unexpected subscriber result: %v", err)
+	}
+	near := coherence.WithNearCache(&coherence.NearCacheOptions{HighUnits: 10})
+	if _, err = coherence.GetNamedCache[string, string](native, "near", near); !errors.Is(err, pof.ErrUnsupported) {
+		t.Fatalf("unexpected near-cache result: %v", err)
+	}
+	if _, err = coherence.GetNamedMap[string, string](native, "near", near); !errors.Is(err, pof.ErrUnsupported) {
+		t.Fatalf("unexpected near-map result: %v", err)
+	}
+}
+
+// No control objects should reach the server until their POF forms are supported.
+func checkUnsupportedStreams(t *testing.T, ctx context.Context, m coherence.NamedMap[string, int64]) {
+	t.Helper()
+	done := make(chan error, 4)
+	go func() {
+		keys := m.KeySetFilter(ctx, filters.Always())
+		done <- (<-keys).Err
+		entries := m.EntrySetFilter(ctx, filters.Always())
+		done <- (<-entries).Err
+		values := m.ValuesFilter(ctx, filters.Always())
+		done <- (<-values).Err
+		invokes := coherence.InvokeAll[string, int64, any](ctx, m, processors.Touch())
+		done <- (<-invokes).Err
+	}()
+	for range 4 {
+		select {
+		case err := <-done:
+			if !errors.Is(err, pof.ErrUnsupported) {
+				t.Fatalf("expected unsupported POF control, got %v", err)
+			}
+		case <-ctx.Done():
+			t.Fatal("stream did not return its serialization error")
+		}
 	}
 }

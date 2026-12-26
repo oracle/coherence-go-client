@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2025, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -339,7 +339,7 @@ func newPublisher[V any](session *Session, bt *baseTopicsClient[V], result *publ
 		publisherID:         result.PublisherID,
 		session:             session,
 		options:             options,
-		valueSerializer:     sessionSerializer[V](session),
+		valueSerializer:     NewSerializer[V](session.sessOpts.Format),
 		topicName:           topicName,
 		proxyID:             result.ProxyID,
 		defaultOrderingSeed: -1,
@@ -370,7 +370,7 @@ func newSubscriber[V any](session *Session, bt *baseTopicsClient[V], result *sub
 		UUID:            result.UUID,
 		session:         session,
 		options:         options,
-		valueSerializer: sessionSerializer[V](session),
+		valueSerializer: NewSerializer[V](session.sessOpts.Format),
 		topicName:       topicName,
 		proxyID:         result.ProxyID,
 		disconnected:    true,
@@ -522,7 +522,7 @@ func newBaseTopicsClient[V any](ctx context.Context, session *Session, queueName
 		name:            queueName,
 		topicID:         topicID,
 		session:         session,
-		valueSerializer: sessionSerializer[V](session),
+		valueSerializer: NewSerializer[V](session.sessOpts.Format),
 		mutex:           &sync.RWMutex{},
 		topicOpts:       topicOpts,
 	}
@@ -994,6 +994,10 @@ func (m *streamManagerV1) publishToTopic(ctx context.Context, proxyID int32, pub
 }
 
 func ensureV1StreamManagerTopics(session *Session) error {
+	// The package-level publisher and subscriber functions also open streams.
+	if session.sessOpts.Format == "pof" {
+		return errPOFMessaging
+	}
 	session.connectMutex.Lock()
 	defer session.connectMutex.Unlock()
 	if session.v1StreamManagerTopics == nil {

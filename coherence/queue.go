@@ -199,7 +199,7 @@ func newBaseQueueClient[V any](ctx context.Context, session *Session, queueName 
 		name:            queueName,
 		queueID:         queueID,
 		session:         session,
-		valueSerializer: sessionSerializer[V](session),
+		valueSerializer: NewSerializer[V](session.sessOpts.Format),
 		mutex:           &sync.RWMutex{},
 	}
 

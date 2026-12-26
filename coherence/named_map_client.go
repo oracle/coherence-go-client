@@ -963,6 +963,9 @@ func getNamedMap[K comparable, V any](session *Session, name string, sOpts *Sess
 		f(cacheOptions)
 	}
 
+	if cacheOptions.NearCacheOptions != nil && format == "pof" {
+		return nil, errPOFNearCache
+	}
 	err := ensureNearCacheOptions(cacheOptions.NearCacheOptions)
 	if err != nil {
 		return nil, err

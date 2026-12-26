@@ -7,12 +7,35 @@ Sessions default to JSON. Select native POF with `coherence.WithFormat("pof")`.
 Pass `coherence.WithPOFRegistry(&registry)` to snapshot the application types
 registered with `pof.Register`. See the [Account mapping](driver/main.go).
 
-Go `int` and `int32` represent Java Integer. Out-of-range `int` values fail.
-Use `int64` for Java Long. Registered structs use explicit type IDs, versions
-and property indexes. Missing properties read as their zero value. The client
-rejects newer object versions until future data preservation is implemented.
-Queues, deques, topics and built-in query controls are outside this initial
-map and cache path.
+## Supported subset
+
+The first live path covers map and cache data with `Put` (including the
+previous value), `Get`, `PutAll` and `GetAll`. Keys must be comparable in Go.
+For interoperability, use identical key types and schemas across clients.
+
+* Built-in values include `bool`, `int16`, `int32`, `int64`, `float32`,
+  `float64`, UTF-8 strings, `[]byte`, `[]int32` and `[]any` collections of
+  supported built-ins. Go `int` maps to Java Integer and fails outside the
+  signed 32-bit range. Use `int64` for Java Long.
+* Register top-level structs using application type IDs of at least 1000,
+  nonnegative versions and increasing property indexes. Missing properties
+  read as their zero value. A newer data version is rejected. Applications
+  must agree on property meanings even if the types and versions match.
+* A raw root is limited to 16 MiB, 65,536 items and 64 levels. The transport
+  may impose lower limits. Missing response bytes and POF null both yield
+  a nil result. No general opaque byte forwarding API is exposed.
+* Nested portable registrations, reference graphs, preservation of unknown
+  future fields and general Go map encodings are outside this subset. The
+  wire fixtures include examples such as MapEventFilter that exercise the
+  codec only. Built-in query controls, near caches, queues, deques and topics
+  are unsupported for POF sessions. Use a JSON session for these features.
+
+The [live Java conversion checks](https://github.com/oracle/coherence/issues/217#issuecomment-8088339056)
+exercised Go gRPC v1 on CE 26.10 and 27.01-20261224.140646-50 (proxy and JSON
+27.01-20261224.140933-50). The Account sequence below preserved the application
+bytes with zero application codec calls on matching POF storage. Java storage
+required proxy conversion. Those measurements exclude keys, control objects
+and protocol envelopes. Go v0 fallback has scripted coverage only.
 
 ## Offline and scripted tests
 
