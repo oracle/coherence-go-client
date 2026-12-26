@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -151,10 +151,6 @@ func (m *streamManagerV1) newGenericNamedCacheRequest(cache string, requestType 
 
 func (m *streamManagerV1) newGenericNamedQueueRequest(cache string, requestType pb1.NamedQueueRequestType) (*pb1.ProxyRequest, error) {
 	return m.newWrapperProxyQueueRequest(cache, requestType, nil)
-}
-
-func (m *streamManagerV1) newGenericNamedTopicRequest(topicName string, requestType pb1topics.TopicServiceRequestType) (*pb1.ProxyRequest, error) {
-	return m.newWrapperProxyTopicsRequest(topicName, requestType, nil)
 }
 
 func (m *streamManagerV1) newGetRequest(cache string, key []byte) (*pb1.ProxyRequest, error) {

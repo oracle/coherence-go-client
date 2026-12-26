@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2025, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -7,15 +7,14 @@
 package coherence
 
 import (
-	"context"
 	"fmt"
 )
 
 const (
-	// TopicDestroyed raised when a queue is destroyed usually as a result of a call to NamedTopic.Destroy().
+	// TopicDestroyed raised when a topic is destroyed usually as a result of a call to NamedTopic.Destroy().
 	TopicDestroyed TopicLifecycleEventType = "topic_destroyed"
 
-	// TopicReleased raised when a topic is released but the session.
+	// TopicReleased raised when a topic is released by the session.
 	TopicReleased TopicLifecycleEventType = "topic_released"
 )
 
@@ -99,7 +98,9 @@ func (t *topicLifecycleListener[V]) on(event TopicLifecycleEventType, callback f
 }
 
 func (bt *baseTopicsClient[V]) AddLifecycleListener(listener TopicLifecycleListener[V]) error {
-	if bt.isTopicDestroyed() || bt.isTopicReleased() {
+	bt.session.clientMutex.Lock()
+	defer bt.session.clientMutex.Unlock()
+	if bt.currentTopic() == nil || bt.destroying {
 		return ErrTopicDestroyedOrReleased
 	}
 
@@ -108,7 +109,9 @@ func (bt *baseTopicsClient[V]) AddLifecycleListener(listener TopicLifecycleListe
 }
 
 func (bt *baseTopicsClient[V]) RemoveLifecycleListener(listener TopicLifecycleListener[V]) error {
-	if bt.isTopicDestroyed() || bt.isTopicReleased() {
+	bt.session.clientMutex.Lock()
+	defer bt.session.clientMutex.Unlock()
+	if bt.currentTopic() == nil || bt.destroying {
 		return ErrTopicDestroyedOrReleased
 	}
 
@@ -118,9 +121,6 @@ func (bt *baseTopicsClient[V]) RemoveLifecycleListener(listener TopicLifecycleLi
 
 // addLifecycleListener adds the specified [TopicLifecycleListener].
 func (bt *baseTopicsClient[V]) addLifecycleListener(listener TopicLifecycleListener[V]) {
-	bt.mutex.Lock()
-	defer bt.mutex.Unlock()
-
 	for _, e := range bt.lifecycleListenersV1 {
 		if *e == listener {
 			return
@@ -131,9 +131,6 @@ func (bt *baseTopicsClient[V]) addLifecycleListener(listener TopicLifecycleListe
 
 // removeLifecycleListener removes the specified [TopicLifecycleListener].
 func (bt *baseTopicsClient[V]) removeLifecycleListener(listener TopicLifecycleListener[V]) {
-	bt.mutex.Lock()
-	defer bt.mutex.Unlock()
-
 	idx := -1
 	listeners := bt.lifecycleListenersV1
 	for i, c := range listeners {
@@ -152,21 +149,43 @@ func newTopicLifecycleEvent[V any](nt NamedTopic[V], eventType TopicLifecycleEve
 	return &topicLifecycleEvent[V]{source: nt, eventType: eventType}
 }
 
-// generateTopicLifecycleEvent emits the topic lifecycle events.
-func (bt *baseTopicsClient[V]) generateTopicLifecycleEvent(client interface{}, eventType TopicLifecycleEventType) {
+// detach retires exactly one handle. Once detached, its listener list is
+// immutable and can be notified without holding the session lock.
+func (bt *baseTopicsClient[V]) detach(eventType TopicLifecycleEventType) error {
+	s := bt.session
+	s.clientMutex.Lock()
+	source := bt.currentTopic()
+	if source == nil || (bt.destroying && eventType == TopicReleased) {
+		s.clientMutex.Unlock()
+		return ErrTopicDestroyedOrReleased
+	}
+	delete(s.topics, bt.name)
+	s.topicIDMap.Remove(bt.name)
 	listeners := bt.lifecycleListenersV1
+	bt.lifecycleListenersV1 = nil
+	s.clientMutex.Unlock()
 
-	if namedT, ok := client.(NamedTopic[V]); ok || client == nil {
-		event := newTopicLifecycleEvent[V](namedT, eventType)
+	if len(listeners) == 0 {
+		return nil
+	}
+	notify := func() {
+		event := newTopicLifecycleEvent[V](source, eventType)
 		for _, l := range listeners {
-			e := *l
-			e.getEmitter().emit(eventType, event)
-		}
-
-		if eventType == TopicDestroyed {
-			_ = releaseTopicInternal[V](context.Background(), bt, false)
+			(*l).getEmitter().emit(eventType, event)
 		}
 	}
+	// A destroy listener may use the same stream, so the receiver must
+	// remain free to deliver Complete while the listener runs.
+	if eventType == TopicDestroyed {
+		go notify()
+	} else {
+		notify()
+	}
+	return nil
+}
+
+func (bt *baseTopicsClient[V]) generateTopicLifecycleEvent(_ interface{}, eventType TopicLifecycleEventType) {
+	_ = bt.detach(eventType)
 }
 
 type TopicEventSubmitter interface {

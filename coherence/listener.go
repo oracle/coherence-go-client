@@ -391,13 +391,13 @@ func newListenerStream() listenerStream {
 }
 
 // A successful send transfers ownership of the response route to the waiter.
-type listenerRequest struct {
+type pendingAck struct {
 	stream  *listenerStream
 	ack     <-chan error
 	cleanup func()
 }
 
-func (op *listenerRequest) wait(ctx context.Context) error {
+func (op *pendingAck) wait(ctx context.Context) error {
 	defer op.cleanup()
 	select {
 	case err := <-op.ack:
@@ -414,7 +414,7 @@ func (op *listenerRequest) wait(ctx context.Context) error {
 	}
 }
 
-func (bc *baseClient[K, V]) sendListener(group *listenerGroup[K, V], listener MapListener[K, V], subscribe, lite bool) (*listenerRequest, error) {
+func (bc *baseClient[K, V]) sendListener(group *listenerGroup[K, V], listener MapListener[K, V], subscribe, lite bool) (*pendingAck, error) {
 	if bc.getProtocolVersion() == 0 {
 		return bc.eventManager.sendListener(group, subscribe, lite)
 	}
