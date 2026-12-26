@@ -142,28 +142,40 @@ func (w *writer) value(v any, depth int) error {
 			}
 		}
 	case object:
-		if x.typeID < 0 || x.version < 0 {
-			return errInvalid
-		}
-		w.packed(int64(x.typeID))
-		w.packed(int64(x.version))
-		prev := int32(-1)
-		for _, field := range x.fields {
-			if field.index <= prev {
-				return fmt.Errorf("%w: unordered property", errInvalid)
-			}
-			w.packed(int64(field.index))
-			if err := w.value(field.value, depth+1); err != nil {
-				return err
-			}
-			prev = field.index
-		}
-		w.packed(-1)
+		return w.object(x, depth)
 	default:
 		return fmt.Errorf("%w: %T", ErrUnsupported, v)
 	}
 	if len(w.data) > maxBytes {
 		return errLimit
 	}
+	return nil
+}
+
+func (w *writer) object(x object, depth int) error {
+	if x.typeID < 0 || x.version < 0 {
+		return errInvalid
+	}
+	w.packed(int64(x.typeID))
+	w.packed(int64(x.version))
+	prev := int32(-1)
+	for _, field := range x.fields {
+		if field.index <= prev {
+			return fmt.Errorf("%w: unordered property", errInvalid)
+		}
+		w.packed(int64(field.index))
+		if err := w.value(field.value, depth+1); err != nil {
+			return err
+		}
+		prev = field.index
+	}
+	if err := w.consume(x.evolution.items); err != nil {
+		return err
+	}
+	if len(x.evolution.raw) >= maxBytes-len(w.data) {
+		return errLimit
+	}
+	w.data = append(w.data, x.evolution.raw...)
+	w.packed(-1)
 	return nil
 }

@@ -64,6 +64,7 @@ type property struct {
 type object struct {
 	typeID, version int32
 	fields          []property
+	evolution       Evolution
 }
 
 // Only properties written as primitive booleans request the compact form.
@@ -86,11 +87,15 @@ func marshalFramed(value any) ([]byte, error) {
 }
 
 func unmarshalFramed(data []byte) (any, error) {
+	return decodeFramed(data, nil)
+}
+
+func decodeFramed(data []byte, codec *Codec) (any, error) {
 	if len(data) == 0 || data[0] != fmtExt {
 		return nil, errFraming
 	}
 	root := data[1:]
-	value, err := unmarshalRaw(root)
+	value, err := decodeRaw(root, codec)
 	// 0x15 is also the valid type ID of BigDecimalMax. Only diagnose an
 	// extra envelope after the complete root has failed structural validation.
 	if err != nil && len(root) > 1 && root[0] == fmtExt && len(root) <= maxBytes {

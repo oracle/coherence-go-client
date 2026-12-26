@@ -1,11 +1,11 @@
 # Go POF conformance checks
 
 The native codec tests use the [shared Java fixture pack](https://github.com/oracle/coherence/issues/216).
-The pinned S1 revision is 1.0.0 from
-[the Java source revision](https://github.com/oracle/coherence/commit/89656f317bf7121324f815edb1d4494afb2fc365).
+The pinned S1 revision is 1.1.0.
 Sessions default to JSON. Select native POF with `coherence.WithFormat("pof")`.
 Pass `coherence.WithPOFRegistry(&registry)` to snapshot the application types
-registered with `pof.Register`. See the [Account mapping](driver/main.go).
+registered with `pof.Register` or `pof.RegisterEvolvable`. See the
+[fixed Account mapping](driver/main.go) and [two-session evolution test](evolution_test.go).
 
 ## Supported subset
 
@@ -19,15 +19,16 @@ For interoperability, use identical key types and schemas across clients.
   signed 32-bit range. Use `int64` for Java Long.
 * Register top-level structs using application type IDs of at least 1000,
   nonnegative versions and increasing property indexes. Missing properties
-  read as their zero value. A newer data version is rejected. Applications
-  must agree on property meanings even if the types and versions match.
+  read as their zero value. Ordinary registrations reject newer data versions.
+  Keep property indexes and wire types stable across Go renames and reordering.
+  Map decimal, time and application-specific types explicitly to supported
+  property types agreed with the Java reader.
 * A raw root is limited to 16 MiB, 65,536 items and 64 levels. The transport
   may impose lower limits. Missing response bytes and POF null both yield
   a nil result. No general opaque byte forwarding API is exposed.
-* Nested portable registrations, reference graphs, preservation of unknown
-  future fields and general Go map encodings are outside this subset. The
-  wire fixtures include examples such as MapEventFilter that exercise the
-  codec only. Built-in query controls, near caches, queues, deques and topics
+* Nested portable registrations, reference graphs and general Go map
+  encodings are outside this subset. Wire fixtures such as MapEventFilter
+  exercise the codec only. Built-in query controls, near caches, queues, deques and topics
   are unsupported for POF sessions. Use a JSON session for these features.
 
 The [live Java conversion checks](https://github.com/oracle/coherence/issues/217#issuecomment-8088339056)
@@ -36,6 +37,61 @@ exercised Go gRPC v1 on CE 26.10 and 27.01-20261224.140646-50 (proxy and JSON
 bytes with zero application codec calls on matching POF storage. Java storage
 required proxy conversion. Those measurements exclude keys, control objects
 and protocol envelopes. Go v0 fallback has scripted coverage only.
+
+## Evolving a value schema
+
+Use `pof.RegisterEvolvable` for classic append-only POF values. For example,
+the v1 mapping below knows properties 0 and 1. The last index stays 1 even
+when the writer omits a zero balance. The state accessor must return the
+address of the record's own `pof.Evolution` field.
+
+```go
+type Account struct {
+    Owner   string
+    Balance int64
+    State   pof.Evolution `json:"-"`
+}
+
+var registry pof.Registry
+err := pof.RegisterEvolvable(&registry, 10002, 1, 1,
+    func(w *pof.Writer, a Account) {
+        w.Write(0, a.Owner)
+        w.Write(1, a.Balance)
+    },
+    func(r *pof.Reader) Account {
+        return Account{Owner: pof.Read[string](r, 0), Balance: pof.Read[int64](r, 1)}
+    },
+    func(a *Account) *pof.Evolution { return &a.State },
+)
+```
+
+Check the registration error before creating a session. Each session snapshots
+its registry. Make the callbacks safe to share across goroutines.
+
+When v1 reads a v2 Account, `State.DataVersion()` returns 2. Edit the value
+in place or copy it with its state intact. Writing it back retains property 2
+(currency) byte for byte and writes the higher of the data and implementation
+versions. A record constructed from scratch has no future properties. Use a
+fixed schema for keys, since schema evolution can change key bytes.
+
+Declare the highest known index explicitly and append new properties above it.
+The reader validates the future suffix using the codec's supported wire forms,
+including nested portable records. The same byte, item and depth limits apply.
+Unsupported forms, references, out-of-order properties and incompatible state
+fail the operation. Unread properties inside the known range are discarded.
+Use `pof.ReadOptional[string]` to distinguish an empty string from a null or
+absent value. On write, pass a `*string` to match Java `writeString`. A nil
+string pointer writes null at the first property and omits it at later indexes.
+Passing an untyped `nil` matches `writeObject(index, null)` and always writes a
+null marker. The first primitive property is explicit. Later typed writes
+omit integer zero and false, and compact true and small integers.
+
+These Java encoding rules apply to both registration methods. They can change
+the bytes of a portable key written by the initial Go POF implementation,
+particularly with a small first Long or a later Integer or Boolean. If you
+used that implementation for keys, compare serialized key bytes and migrate
+affected entries before mixing client versions. Root primitives and the S1
+composite key retain their existing encodings.
 
 ## Offline and scripted tests
 
@@ -50,13 +106,17 @@ go -C test test -race ./pof/...
 ```
 
 To supply a Java peer with independently generated frames, choose an output file
-and disable test caching. The file contains a JSON object mapping each vector ID
-to its lowercase hexadecimal gRPC value.
+and disable test caching. The file maps each of the 49 root vector IDs to its
+lowercase hexadecimal gRPC value.
 
 ```sh
 COHERENCE_POF_VECTOR_OUTPUT="$PWD/go-pof-frames.json" \
   go test -count=1 -run '^TestJavaVectors$' ./coherence/pof
 ```
+
+The SHA-256 pin covers all 49 root vectors, five invalid cases and seven
+classic portable property vectors in the same manifest. The property tests
+replay Java writes with the declared integer widths, including signed bounds.
 
 The writer takes logical inputs from the manifest. The tests compare the result
 with the Java bytes for canonical examples and check decoded values for every
@@ -73,10 +133,12 @@ specific class in the test JVM. Keep production policy unchanged.
 
 Set `HOST` and `PORT` to the fixture endpoint. The live test creates unique
 cache names for primitive round trips, bulk requests, invalid keys and an
-intentionally mismatched Account reader.
+intentionally mismatched Account reader. The evolution test also opens two
+sessions for the same cache. The v1 client edits a v2 Account from 42 to 43
+and the v2 client verifies the currency and data version on both storage types.
 
 ```sh
-GO_POF_TEST_ADDRESS="$HOST:$PORT" go -C test test -race -count=1 -v ./pof -run '^TestLivePOF$'
+GO_POF_TEST_ADDRESS="$HOST:$PORT" go -C test test -race -count=1 -v ./pof -run '^TestLivePOF(Evolution)?$'
 ```
 
 The separate driver takes `HOST PORT CACHE OP`. Build it once from the

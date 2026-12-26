@@ -42,12 +42,12 @@ func (s Serializer[T]) Serialize(value T) ([]byte, error) {
 }
 
 // Deserialize treats a missing gRPC field as absent. Unknown portable types
-// and newer data versions fail explicitly to avoid silently losing fields.
+// and newer versions of non-evolvable types fail to avoid silent data loss.
 func (s Serializer[T]) Deserialize(data []byte) (*T, error) {
 	if len(data) == 0 {
 		return nil, nil
 	}
-	v, err := unmarshalFramed(data)
+	v, err := decodeFramed(data, s.codec)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +65,7 @@ func (s Serializer[T]) Deserialize(data []byte) (*T, error) {
 		if !reg.typ.AssignableTo(reflect.TypeFor[T]()) {
 			return nil, fmt.Errorf("%w: type %d is %v, expected %v", errInvalid, obj.typeID, reg.typ, reflect.TypeFor[T]())
 		}
-		if obj.version > reg.version {
+		if obj.version > reg.version && reg.lastIndex < 0 {
 			return nil, fmt.Errorf("%w: type %d version %d exceeds registered version %d", ErrUnsupported, obj.typeID, obj.version, reg.version)
 		}
 		r := Reader{obj: obj}
