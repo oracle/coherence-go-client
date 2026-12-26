@@ -54,7 +54,9 @@ var (
 //
 // The type parameter is V = type of the value.
 type NamedTopic[V any] interface {
-	// Destroy destroys this topic on the server and releases all resources. After this operation it is no longer usable on the client or server.
+	// Destroy waits for the server to confirm destruction. After success the
+	// handle is unusable and the name can be reused immediately. Cancellation
+	// after sending the request does not guarantee the topic still exists.
 	Destroy(ctx context.Context) error
 
 	// Close closes a topic and releases the resources associated with it on the client only.
@@ -137,56 +139,47 @@ func GetNamedTopic[V any](ctx context.Context, session *Session, topicName strin
 	if session.sessOpts.Format == "pof" {
 		return nil, errPOFMessaging
 	}
-	var (
-		existingTopic interface{}
-		ok            bool
-		err           error
-	)
-
 	topicOptions := &topic.Options{
 		ChannelCount: defaultChannelCount,
 	}
 
-	// apply any cache options
+	// apply any topic options
 	for _, f := range options {
 		f(topicOptions)
 	}
 
-	// protect updates to maps
-	session.mapMutex.Lock()
-
-	// check to see if we already have an entry for the queue
-	if existingTopic, ok = session.topics[topicName]; ok {
-		defer session.mapMutex.Unlock()
-
-		existing, ok2 := existingTopic.(NamedTopic[V])
-		if !ok2 {
-			// the casting failed so return an error indicating the queue exists with different type mappings
+	session.clientMutex.Lock()
+	if existing, ok := session.topics[topicName]; ok {
+		defer session.clientMutex.Unlock()
+		t, ok := existing.(*namedTopic[V])
+		if !ok {
 			return nil, getExistingError("NamedTopic", topicName)
 		}
-
-		session.debug("using existing NamedTopic: %v", existing)
-		return existing, nil
+		if t.destroying {
+			return nil, ErrTopicDestroyedOrReleased
+		}
+		return t, nil
 	}
 
 	session.topics[topicName] = nil
-	session.mapMutex.Unlock()
+	session.clientMutex.Unlock()
 
 	bt, err := ensureTopicInternal[V](ctx, session, topicName, topicOptions)
+	session.clientMutex.Lock()
+	defer session.clientMutex.Unlock()
 	if err != nil {
+		delete(session.topics, topicName)
+		session.topicIDMap.Remove(topicName)
 		return nil, err
 	}
 
 	newTopic := &namedTopic[V]{baseTopicsClient: bt}
-
 	session.topics[topicName] = newTopic
-
 	return newTopic, nil
 }
 
 type topicPublisher[V any] struct {
 	session              *Session
-	isClosed             bool
 	namedTopic           *baseTopicsClient[V] // may be nil if created outside topic
 	topicName            string
 	proxyID              int32
@@ -212,7 +205,7 @@ func (tp *topicPublisher[V]) GetChannelCount() int32 {
 }
 
 func (tp *topicPublisher[V]) Publish(ctx context.Context, value V) (*publisher.PublishStatus, error) {
-	if tp.isClosed {
+	if tp.isClosed() {
 		return nil, ErrPublisherClosed
 	}
 
@@ -231,29 +224,36 @@ func (tp *topicPublisher[V]) Publish(ctx context.Context, value V) (*publisher.P
 	return tp.session.v1StreamManagerTopics.publishToTopic(ctx, tp.proxyID, publishChannel, binValue)
 }
 
-func (tp *topicPublisher[V]) Close(ctx context.Context) error {
-	return closePublisher[V](ctx, tp)
+func (tp *topicPublisher[V]) isClosed() bool {
+	s := tp.session
+	s.clientMutex.RLock()
+	defer s.clientMutex.RUnlock()
+	return s.publishers[tp.publisherID] != tp
 }
 
-func closePublisher[V any](ctx context.Context, tp *topicPublisher[V]) error {
-	if tp.isClosed {
+func (tp *topicPublisher[V]) detach() bool {
+	s := tp.session
+	s.clientMutex.Lock()
+	defer s.clientMutex.Unlock()
+	if s.publishers[tp.publisherID] != tp {
+		return false
+	}
+	delete(s.publishers, tp.publisherID)
+	s.publisherIDMap.Remove(tp.publisherID)
+	return true
+}
+
+func (tp *topicPublisher[V]) Close(ctx context.Context) error {
+	if !tp.detach() {
 		return ErrPublisherClosed
 	}
-	tp.isClosed = true
-	tp.session.publisherIDMap.Remove(tp.publisherID)
-
-	tp.session.mapMutex.Lock()
-	delete(tp.session.publishers, tp.publisherID)
-
-	tp.session.mapMutex.Unlock()
 	tp.generatePublisherLifecycleEvent(tp, PublisherReleased)
-
 	return tp.session.v1StreamManagerTopics.destroyPublisherOrSubscriber(ctx, tp.proxyID, pb1topics.TopicServiceRequestType_DestroyPublisher)
 }
 
 func (tp *topicPublisher[V]) String() string {
 	return fmt.Sprintf("publisher{publisherID=%d, topicName=%s, proxyID=%d, channelCount=%d, %v, destroyed=%v}",
-		tp.publisherID, tp.topicName, tp.proxyID, tp.channelCount, tp.options, tp.isClosed)
+		tp.publisherID, tp.topicName, tp.proxyID, tp.channelCount, tp.options, tp.isClosed())
 }
 
 // ensureTopicChannel returns the channel to publish to based upon the [publisher.Options].
@@ -267,9 +267,7 @@ type baseTopicsClient[V any] struct {
 	name                 string
 	ctx                  context.Context
 	topicID              int32
-	isDestroyed          bool
-	isReleased           bool
-	mutex                *sync.RWMutex
+	destroying           bool // guarded by session.clientMutex
 	topicOpts            *topic.Options
 	lifecycleListenersV1 []*TopicLifecycleListener[V]
 }
@@ -279,7 +277,26 @@ type namedTopic[V any] struct {
 }
 
 func (bt *baseTopicsClient[V]) Destroy(ctx context.Context) error {
-	return releaseTopicInternal[V](ctx, bt, true)
+	s := bt.session
+	s.clientMutex.Lock()
+	if bt.currentTopic() == nil || bt.destroying {
+		s.clientMutex.Unlock()
+		return ErrTopicDestroyedOrReleased
+	}
+	bt.destroying = true
+	s.clientMutex.Unlock()
+
+	// TopicDestroyed can arrive on the response stream before Complete.
+	// Neither the handle table nor a lifecycle callback may block that stream.
+	if err := s.v1StreamManagerTopics.destroyTopic(ctx, bt.name); err != nil {
+		s.clientMutex.Lock()
+		bt.destroying = false
+		s.clientMutex.Unlock()
+		return err
+	}
+	// An earlier event may already have detached this handle.
+	_ = bt.detach(TopicDestroyed)
+	return nil
 }
 
 func (bt *baseTopicsClient[V]) GetName() string {
@@ -287,50 +304,59 @@ func (bt *baseTopicsClient[V]) GetName() string {
 }
 
 func (bt *baseTopicsClient[V]) Close(ctx context.Context) error {
-	return releaseTopicInternal[V](ctx, bt, false)
+	return bt.detach(TopicReleased)
 }
 
 func (bt *baseTopicsClient[V]) String() string {
-	return fmt.Sprintf("topic{name=%s, topicID=%d, isReleased=%v, %v}", bt.name, bt.topicID, bt.isReleased, bt.topicOpts)
+	bt.session.clientMutex.RLock()
+	released := bt.currentTopic() == nil
+	bt.session.clientMutex.RUnlock()
+	return fmt.Sprintf("topic{name=%s, topicID=%d, isReleased=%v, %v}", bt.name, bt.topicID, released, bt.topicOpts)
+}
+
+// Operations that delegate by name must not target a new handle after reuse.
+func (bt *baseTopicsClient[V]) active() bool {
+	bt.session.clientMutex.RLock()
+	defer bt.session.clientMutex.RUnlock()
+	return bt.currentTopic() != nil && !bt.destroying
 }
 
 func (bt *baseTopicsClient[V]) CreatePublisher(ctx context.Context, options ...func(cache *publisher.Options)) (Publisher[V], error) {
+	if !bt.active() {
+		return nil, ErrTopicDestroyedOrReleased
+	}
 	return CreatePublisher[V](ctx, bt.session, bt.name, options...)
 }
 
 func (bt *baseTopicsClient[V]) CreateSubscriber(ctx context.Context, options ...func(cache *subscriber.Options)) (Subscriber[V], error) {
+	if !bt.active() {
+		return nil, ErrTopicDestroyedOrReleased
+	}
 	return CreateSubscriber[V](ctx, bt.session, bt.name, options...)
 }
 
 func (bt *baseTopicsClient[V]) CreateSubscriberGroup(ctx context.Context, subscriberGroup string, options ...func(o *subscribergroup.Options)) error {
+	if !bt.active() {
+		return ErrTopicDestroyedOrReleased
+	}
 	return CreateSubscriberGroup(ctx, bt.session, bt.name, subscriberGroup, options...)
 }
 
 func (bt *baseTopicsClient[V]) DestroySubscriberGroup(ctx context.Context, subscriberGroup string) error {
+	if !bt.active() {
+		return ErrTopicDestroyedOrReleased
+	}
 	return DestroySubscriberGroup(ctx, bt.session, bt.topicID, subscriberGroup)
 }
 
-func (bt *baseTopicsClient[V]) isTopicDestroyed() bool {
-	bt.mutex.RLock()
-	defer bt.mutex.RUnlock()
-	return bt.isDestroyed
-}
-
-func (bt *baseTopicsClient[V]) setDestroyed() {
-	bt.mutex.Lock()
-	defer bt.mutex.Unlock()
-	bt.isDestroyed = true
-}
-func (bt *baseTopicsClient[V]) isTopicReleased() bool {
-	bt.mutex.RLock()
-	defer bt.mutex.RUnlock()
-	return bt.isReleased
-}
-
-func (bt *baseTopicsClient[V]) setReleased() {
-	bt.mutex.Lock()
-	defer bt.mutex.Unlock()
-	bt.isReleased = true
+// currentTopic requires session.clientMutex. Check handle identity, not just
+// the name, because an event can precede its destroy request's completion.
+func (bt *baseTopicsClient[V]) currentTopic() *namedTopic[V] {
+	t, ok := bt.session.topics[bt.name].(*namedTopic[V])
+	if !ok || t.baseTopicsClient != bt {
+		return nil
+	}
+	return t
 }
 
 func newPublisher[V any](session *Session, bt *baseTopicsClient[V], result *publisher.EnsurePublisherResult, topicName string, options *publisher.Options) (Publisher[V], error) {
@@ -344,7 +370,6 @@ func newPublisher[V any](session *Session, bt *baseTopicsClient[V], result *publ
 		proxyID:             result.ProxyID,
 		defaultOrderingSeed: -1,
 		channelCount:        result.ChannelCount,
-		isClosed:            false,
 	}
 
 	ordering := options.GetOrdering()
@@ -355,8 +380,8 @@ func newPublisher[V any](session *Session, bt *baseTopicsClient[V], result *publ
 		tp.defaultOrderingSeed = rand.Int32() % tp.channelCount
 	}
 
-	session.mapMutex.Lock()
-	defer session.mapMutex.Unlock()
+	session.clientMutex.Lock()
+	defer session.clientMutex.Unlock()
 	session.publishers[result.PublisherID] = tp
 
 	session.publisherIDMap.Add(tp.publisherID, tp.proxyID)
@@ -374,11 +399,10 @@ func newSubscriber[V any](session *Session, bt *baseTopicsClient[V], result *sub
 		topicName:       topicName,
 		proxyID:         result.ProxyID,
 		disconnected:    true,
-		isClosed:        false,
 	}
 
-	session.mapMutex.Lock()
-	defer session.mapMutex.Unlock()
+	session.clientMutex.Lock()
+	defer session.clientMutex.Unlock()
 	session.subscribers[result.SubscriberID] = ts
 
 	session.subscriberIDMap.Add(ts.SubscriberID, ts.proxyID)
@@ -399,7 +423,6 @@ type topicSubscriber[V any] struct {
 	UUID                 string
 	mutex                sync.RWMutex
 	disconnected         bool
-	isClosed             bool
 	lifecycleListenersV1 []*SubscriberLifecycleListener[V]
 }
 
@@ -408,29 +431,35 @@ func (ts *topicSubscriber[V]) String() string {
 		ts.topicName, ts.channelCount, ts.options)
 }
 
-func (ts *topicSubscriber[V]) Close(ctx context.Context) error {
-	return closeSubscriber[V](ctx, ts)
+func (ts *topicSubscriber[V]) isClosed() bool {
+	s := ts.session
+	s.clientMutex.RLock()
+	defer s.clientMutex.RUnlock()
+	return s.subscribers[ts.SubscriberID] != ts
 }
 
-func closeSubscriber[V any](ctx context.Context, ts *topicSubscriber[V]) error {
-	if ts.isClosed {
+func (ts *topicSubscriber[V]) detach() bool {
+	s := ts.session
+	s.clientMutex.Lock()
+	defer s.clientMutex.Unlock()
+	if s.subscribers[ts.SubscriberID] != ts {
+		return false
+	}
+	delete(s.subscribers, ts.SubscriberID)
+	s.subscriberIDMap.Remove(ts.SubscriberID)
+	return true
+}
+
+func (ts *topicSubscriber[V]) Close(ctx context.Context) error {
+	if !ts.detach() {
 		return ErrSubscriberClosed
 	}
-
-	ts.isClosed = true
-	ts.session.subscriberIDMap.Remove(ts.SubscriberID)
-
-	ts.session.mapMutex.Lock()
-	delete(ts.session.publishers, ts.SubscriberID)
-	ts.session.mapMutex.Unlock()
-
 	ts.generateSubscriberLifecycleEvent(ts, SubscriberReleased)
-
 	return ts.session.v1StreamManagerTopics.destroyPublisherOrSubscriber(ctx, ts.proxyID, pb1topics.TopicServiceRequestType_DestroySubscriber)
 }
 
 func peekOrReceiveInternal[V any](ctx context.Context, ts *topicSubscriber[V], maxMessages *int32, isReceive bool) ([]*pb1topics.TopicElement, error) {
-	if ts.isClosed {
+	if ts.isClosed() {
 		return nil, ErrSubscriberClosed
 	}
 
@@ -438,7 +467,7 @@ func peekOrReceiveInternal[V any](ctx context.Context, ts *topicSubscriber[V], m
 }
 
 func commitInternal[V any](ctx context.Context, ts *topicSubscriber[V], channel int32, position *pb1topics.TopicPosition) (*subscriber.CommitResponse, error) {
-	if ts.isClosed {
+	if ts.isClosed() {
 		return nil, ErrSubscriberClosed
 	}
 
@@ -446,6 +475,9 @@ func commitInternal[V any](ctx context.Context, ts *topicSubscriber[V], channel 
 }
 
 func (ts *topicSubscriber[V]) DestroySubscriberGroup(ctx context.Context, subscriberGroup string) error {
+	if ts.isClosed() {
+		return ErrSubscriberClosed
+	}
 	return ts.session.v1StreamManagerTopics.destroySubscriberGroup(ctx, ts.proxyID, subscriberGroup)
 }
 
@@ -523,7 +555,6 @@ func newBaseTopicsClient[V any](ctx context.Context, session *Session, queueName
 		topicID:         topicID,
 		session:         session,
 		valueSerializer: NewSerializer[V](session.sessOpts.Format),
-		mutex:           &sync.RWMutex{},
 		topicOpts:       topicOpts,
 	}
 
@@ -1014,39 +1045,6 @@ func ensureV1StreamManagerTopics(session *Session) error {
 	return nil
 }
 
-func releaseTopicInternal[V any](ctx context.Context, bt *baseTopicsClient[V], destroy bool) error {
-	if bt.isTopicDestroyed() || bt.isTopicReleased() {
-		return ErrTopicDestroyedOrReleased
-	}
-
-	bt.session.mapMutex.Lock()
-	defer bt.session.mapMutex.Unlock()
-
-	if destroy {
-		newCtx, cancel := bt.session.ensureContext(ctx)
-		if cancel != nil {
-			defer cancel()
-		}
-
-		err := bt.session.v1StreamManagerTopics.genericTopicRequest(newCtx, pb1topics.TopicServiceRequestType_DestroyTopic, bt.name)
-		if err != nil {
-			return err
-		}
-		bt.setDestroyed()
-		bt.generateTopicLifecycleEvent(nil, TopicDestroyed)
-	} else {
-		if existingTopic, ok := bt.session.topics[bt.name]; ok {
-			bt.generateTopicLifecycleEvent(existingTopic, TopicReleased)
-			bt.setReleased()
-		}
-	}
-
-	delete(bt.session.topics, bt.name)
-	bt.session.topicIDMap.Remove(bt.name)
-
-	return nil
-}
-
 func (m *streamManagerV1) newEnsurePublisherRequest(topicName string, channelCount int32) (*pb1.ProxyRequest, error) {
 	req := &pb1topics.EnsurePublisherRequest{
 		Topic:        topicName,
@@ -1162,58 +1160,28 @@ func (m *streamManagerV1) newDestroySubscriberGroupRequest(proxyID int32, subscr
 	return m.newWrapperProxyPublisherRequest(proxyID, pb1topics.TopicServiceRequestType_DestroySubscriberGroup, anyReq)
 }
 
-// genericTopicRequest issues a generic topic request that is further defined by the reqType.
-func (m *streamManagerV1) genericTopicRequest(ctx context.Context, reqType pb1topics.TopicServiceRequestType, topic string) error {
-	var (
-		err       error
-		req       *pb1.ProxyRequest
-		isDestroy = false
-		value     *anypb.Any
-	)
-
-	if reqType == pb1topics.TopicServiceRequestType_DestroyTopic {
-		isDestroy = true
-	}
-
-	if isDestroy {
-		// destroy requires sending of the topic name in the message
-		value, err = stringToAny(topic)
-		if err != nil {
-			return err
-		}
-		req, err = m.newWrapperProxyTopicsRequest(topic, reqType, value)
-	} else {
-		req, err = m.newGenericNamedTopicRequest(topic, reqType)
-	}
-	if err != nil {
-		return err
-	}
-
-	requestType, err := m.submitTopicRequest(req, reqType)
-	if err != nil {
-		return err
-	}
-
-	// we must now wait for a response
-	newCtx, cancel := m.session.ensureContext(ctx)
+func (m *streamManagerV1) destroyTopic(ctx context.Context, name string) error {
+	ctx, cancel := m.session.ensureContext(ctx)
 	if cancel != nil {
 		defer cancel()
 	}
-
-	// remove the entry from the channel
-	defer m.cleanupRequest(req.Id)
-
-	if isDestroy {
-		// special case for destroy
-		return nil
+	if err := context.Cause(ctx); err != nil {
+		return err
 	}
-
-	_, err1 := waitForResponse(newCtx, requestType.ch)
-	if err1 != nil {
-		return err1
+	value, err := stringToAny(name)
+	if err != nil {
+		return err
 	}
-
-	return nil
+	req, err := m.newWrapperProxyTopicsRequest(name, pb1topics.TopicServiceRequestType_DestroyTopic, value)
+	if err != nil {
+		return err
+	}
+	m.session.debugConnection("id: %v submit topic request: DestroyTopic %v", req.Id, req)
+	op, err := m.sendForAck(req)
+	if err != nil {
+		return err
+	}
+	return op.wait(ctx)
 }
 
 func (m *streamManagerV1) newWrapperProxyTopicsRequest(topicName string, requestType pb1topics.TopicServiceRequestType, message *anypb.Any) (*pb1.ProxyRequest, error) {

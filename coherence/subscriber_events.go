@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2025, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -7,8 +7,8 @@
 package coherence
 
 import (
-	"context"
 	"fmt"
+	"slices"
 )
 
 const (
@@ -162,7 +162,9 @@ func (t *subscriberLifecycleListener[V]) on(event SubscriberLifecycleEventType, 
 }
 
 func (ts *topicSubscriber[V]) AddLifecycleListener(listener SubscriberLifecycleListener[V]) error {
-	if ts.isClosed {
+	ts.mutex.Lock()
+	defer ts.mutex.Unlock()
+	if ts.isClosed() {
 		return ErrSubscriberClosed
 	}
 
@@ -171,7 +173,9 @@ func (ts *topicSubscriber[V]) AddLifecycleListener(listener SubscriberLifecycleL
 }
 
 func (ts *topicSubscriber[V]) RemoveLifecycleListener(listener SubscriberLifecycleListener[V]) error {
-	if ts.isClosed {
+	ts.mutex.Lock()
+	defer ts.mutex.Unlock()
+	if ts.isClosed() {
 		return ErrSubscriberClosed
 	}
 
@@ -181,9 +185,6 @@ func (ts *topicSubscriber[V]) RemoveLifecycleListener(listener SubscriberLifecyc
 
 // addLifecycleListener adds the specified [SubscriberLifecycleListener].
 func (ts *topicSubscriber[V]) addLifecycleListener(listener SubscriberLifecycleListener[V]) {
-	ts.mutex.Lock()
-	defer ts.mutex.Unlock()
-
 	for _, e := range ts.lifecycleListenersV1 {
 		if *e == listener {
 			return
@@ -194,9 +195,6 @@ func (ts *topicSubscriber[V]) addLifecycleListener(listener SubscriberLifecycleL
 
 // removeLifecycleListener removes the specified [TopicLifecycleListener].
 func (ts *topicSubscriber[V]) removeLifecycleListener(listener SubscriberLifecycleListener[V]) {
-	ts.mutex.Lock()
-	defer ts.mutex.Unlock()
-
 	idx := -1
 	listeners := ts.lifecycleListenersV1
 	for i, c := range listeners {
@@ -216,18 +214,28 @@ func newSubscriberLifecycleEvent[V any](nt Subscriber[V], eventType SubscriberLi
 }
 
 // generateSubscriberLifecycleEvent emits the subscriber lifecycle events.
-func (ts *topicSubscriber[V]) generateSubscriberLifecycleEvent(client interface{}, eventType SubscriberLifecycleEventType) {
-	listeners := ts.lifecycleListenersV1
-
-	if sub, ok := client.(Subscriber[V]); ok || client == nil {
-		event := newSubscriberLifecycleEvent[V](sub, eventType)
+func (ts *topicSubscriber[V]) generateSubscriberLifecycleEvent(_ interface{}, eventType SubscriberLifecycleEventType) {
+	// Server destruction is already terminal. Calling Close here would
+	// wait for another RPC on the very stream delivering DestroyTopic.
+	if eventType == SubscriberDestroyed && !ts.detach() {
+		return
+	}
+	ts.mutex.RLock()
+	listeners := slices.Clone(ts.lifecycleListenersV1)
+	ts.mutex.RUnlock()
+	if len(listeners) == 0 {
+		return
+	}
+	notify := func() {
+		event := newSubscriberLifecycleEvent[V](ts, eventType)
 		for _, l := range listeners {
-			e := *l
-			e.getEmitter().emit(eventType, event)
+			(*l).getEmitter().emit(eventType, event)
 		}
-		if eventType == SubscriberDestroyed || eventType == SubscriberReleased {
-			_ = closeSubscriber[V](context.Background(), ts)
-		}
+	}
+	if eventType == SubscriberDestroyed {
+		go notify()
+	} else {
+		notify()
 	}
 }
 

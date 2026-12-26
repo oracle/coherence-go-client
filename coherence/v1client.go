@@ -81,8 +81,8 @@ func (rm responseMessage) String() string {
 
 // proxyRequestChannel holds response messages channel.
 type proxyRequestChannel struct {
-	listenerAck chan error
-	ch          chan responseMessage
+	ack chan error
+	ch  chan responseMessage
 }
 
 // streamManagerV1 holds the data for a gRPC V1 connection.
@@ -385,8 +385,8 @@ func (m *streamManagerV1) processResponse(reqID int64, resp *responseMessage) {
 	defer m.mutex.Unlock()
 
 	if e, ok := m.requests[reqID]; ok {
-		if e.listenerAck != nil {
-			// Intermediate messages do not acknowledge a subscription. Only
+		if e.ack != nil {
+			// Intermediate messages do not acknowledge the request. Only
 			// deliver the first terminal response, even if the waiter left.
 			if resp.err != nil || resp.complete {
 				delete(m.requests, reqID)
@@ -394,7 +394,7 @@ func (m *streamManagerV1) processResponse(reqID int64, resp *responseMessage) {
 				if resp.err != nil {
 					err = errors.New(*resp.err)
 				}
-				e.listenerAck <- err
+				e.ack <- err
 			}
 			return
 		}
@@ -406,26 +406,22 @@ func (m *streamManagerV1) processResponse(reqID int64, resp *responseMessage) {
 
 // processTopicEvent processes a topic event.
 func processTopicEvent(m *streamManagerV1, resp *responseMessage) {
-	// find the topicName from the ProxyID, this could bte the topicID, publisherID or SubscriberID
+	// Resolve the proxy ID and handle together so a late event cannot
+	// accidentally target a replacement with the same name.
+	m.session.clientMutex.RLock()
 	topicName := m.session.topicIDMap.KeyFromValue(resp.namedTopicResponse.ProxyId)
-
 	if topicName != nil {
-		// must be a topic
-		if existingTopic, ok := m.session.topics[*topicName]; ok {
-			if topicEventSubmitter, ok2 := existingTopic.(TopicEventSubmitter); ok2 {
-				switch resp.namedTopicResponse.Type {
-				case pb1topics.ResponseType_Event:
-					var eventType = &pb1topics.NamedTopicEvent{}
-					if err := resp.namedTopicResponse.Message.UnmarshalTo(eventType); err != nil {
-						err = getUnmarshallError("processTopicEvent response", err)
-						m.session.debugConnection("cannot unmarshal topic response topic for topic %v: %v", topicName, err)
-					} else {
-						if eventType.Type == pb1topics.TopicEventType_TopicDestroyed {
-							topicEventSubmitter.generateTopicLifecycleEvent(existingTopic, TopicDestroyed)
-						}
-					}
-				}
-			}
+		client := m.session.topics[*topicName]
+		m.session.clientMutex.RUnlock()
+		submitter, ok := client.(TopicEventSubmitter)
+		if !ok || resp.namedTopicResponse.Type != pb1topics.ResponseType_Event {
+			return
+		}
+		event := &pb1topics.NamedTopicEvent{}
+		if err := resp.namedTopicResponse.Message.UnmarshalTo(event); err != nil {
+			m.session.debugConnection("cannot unmarshal topic event for %v: %v", *topicName, err)
+		} else if event.Type == pb1topics.TopicEventType_TopicDestroyed {
+			submitter.generateTopicLifecycleEvent(client, TopicDestroyed)
 		}
 		return
 	}
@@ -433,79 +429,79 @@ func processTopicEvent(m *streamManagerV1, resp *responseMessage) {
 	// search for publisher ID via ProxyID
 	publisherID := m.session.publisherIDMap.KeyFromValue(resp.namedTopicResponse.ProxyId)
 	if publisherID != nil {
-		processPublisherEvent(m, resp, publisherID)
+		client := m.session.publishers[*publisherID]
+		m.session.clientMutex.RUnlock()
+		processPublisherEvent(m, resp, publisherID, client)
 		return
 	}
 
 	// search for subscriber ID for ProxyID
 	subscriberID := m.session.subscriberIDMap.KeyFromValue(resp.namedTopicResponse.ProxyId)
 	if subscriberID != nil {
-		processSubscriberEvent(m, resp, subscriberID)
+		client := m.session.subscribers[*subscriberID]
+		m.session.clientMutex.RUnlock()
+		processSubscriberEvent(m, resp, subscriberID, client)
 		return
 	}
 
+	m.session.clientMutex.RUnlock()
 	m.session.debugConnection("cannot find topic, subscriber or publisher for message ID %v and type %v",
 		resp.namedTopicResponse.ProxyId, resp.namedTopicResponse.Type)
 }
 
-func processPublisherEvent(m *streamManagerV1, resp *responseMessage, publisherID *int64) {
+func processPublisherEvent(m *streamManagerV1, resp *responseMessage, publisherID *int64, client any) {
 	m.session.debugConnection("Received message type %v for publisher id %v", resp.namedTopicResponse.Type, *publisherID)
-	if existingPublisher, ok := m.session.publishers[*publisherID]; ok {
-		if publisherEventSubmitter, ok2 := existingPublisher.(PublisherEventSubmitter); ok2 {
-			switch resp.namedTopicResponse.Type {
-			case pb1topics.ResponseType_Event:
-				var eventType = &pb1topics.PublisherEvent{}
-				if err := resp.namedTopicResponse.Message.UnmarshalTo(eventType); err != nil {
-					err = getUnmarshallError("processPublisherEvent response", err)
-					m.session.debugConnection("cannot unmarshal topic response topic for publisher %v: %v", publisherID, err)
-					return
-				}
-				switch eventType.Type {
-				case pb1topics.PublisherEventType_PublisherDestroyed:
-					publisherEventSubmitter.generatePublisherLifecycleEvent(existingPublisher, PublisherDestroyed)
-				case pb1topics.PublisherEventType_PublisherConnected:
-					publisherEventSubmitter.generatePublisherLifecycleEvent(existingPublisher, PublisherConnected)
-				case pb1topics.PublisherEventType_PublisherDisconnected:
-					publisherEventSubmitter.generatePublisherLifecycleEvent(existingPublisher, PublisherDisconnected)
-				case pb1topics.PublisherEventType_PublisherChannelsFreed:
-					publisherEventSubmitter.generatePublisherLifecycleEvent(existingPublisher, PublisherChannelsFreed)
-				}
-			}
-		}
+	submitter, ok := client.(PublisherEventSubmitter)
+	if !ok || resp.namedTopicResponse.Type != pb1topics.ResponseType_Event {
+		return
+	}
+	var eventType = &pb1topics.PublisherEvent{}
+	if err := resp.namedTopicResponse.Message.UnmarshalTo(eventType); err != nil {
+		err = getUnmarshallError("processPublisherEvent response", err)
+		m.session.debugConnection("cannot unmarshal topic event for publisher %v: %v", *publisherID, err)
+		return
+	}
+	switch eventType.Type {
+	case pb1topics.PublisherEventType_PublisherDestroyed:
+		submitter.generatePublisherLifecycleEvent(client, PublisherDestroyed)
+	case pb1topics.PublisherEventType_PublisherConnected:
+		submitter.generatePublisherLifecycleEvent(client, PublisherConnected)
+	case pb1topics.PublisherEventType_PublisherDisconnected:
+		submitter.generatePublisherLifecycleEvent(client, PublisherDisconnected)
+	case pb1topics.PublisherEventType_PublisherChannelsFreed:
+		submitter.generatePublisherLifecycleEvent(client, PublisherChannelsFreed)
 	}
 }
-func processSubscriberEvent(m *streamManagerV1, resp *responseMessage, subscriberID *int64) {
+
+func processSubscriberEvent(m *streamManagerV1, resp *responseMessage, subscriberID *int64, client any) {
 	m.session.debugConnection("Received message type %v for subscriber id %v", resp.namedTopicResponse.Type, *subscriberID)
-	if existingSubscriber, ok := m.session.subscribers[*subscriberID]; ok {
-		if subscriberEventSubmitter, ok2 := existingSubscriber.(SubscriberEventSubmitter); ok2 {
-			switch resp.namedTopicResponse.Type {
-			case pb1topics.ResponseType_Event:
-				var eventType = &pb1topics.SubscriberEvent{}
-				if err := resp.namedTopicResponse.Message.UnmarshalTo(eventType); err != nil {
-					err = getUnmarshallError("processSubscriberEvent response", err)
-					m.session.debugConnection("cannot unmarshal topic response topic for subscriber %v: %v", subscriberID, err)
-					return
-				}
-				switch eventType.Type {
-				case pb1topics.SubscriberEventType_SubscriberChannelAllocation:
-					subscriberEventSubmitter.generateSubscriberLifecycleEvent(existingSubscriber, SubscriberChannelAllocation)
-				case pb1topics.SubscriberEventType_SubscriberChannelHead:
-					subscriberEventSubmitter.generateSubscriberLifecycleEvent(existingSubscriber, SubscriberChannelHead)
-				case pb1topics.SubscriberEventType_SubscriberChannelPopulated:
-					subscriberEventSubmitter.generateSubscriberLifecycleEvent(existingSubscriber, SubscriberChannelPopulated)
-				case pb1topics.SubscriberEventType_SubscriberChannelsLost:
-					subscriberEventSubmitter.generateSubscriberLifecycleEvent(existingSubscriber, SubscriberChannelsLost)
-				case pb1topics.SubscriberEventType_SubscriberDestroyed:
-					subscriberEventSubmitter.generateSubscriberLifecycleEvent(existingSubscriber, SubscriberDestroyed)
-				case pb1topics.SubscriberEventType_SubscriberDisconnected:
-					subscriberEventSubmitter.generateSubscriberLifecycleEvent(existingSubscriber, SubscriberDisconnected)
-				case pb1topics.SubscriberEventType_SubscriberGroupDestroyed:
-					subscriberEventSubmitter.generateSubscriberLifecycleEvent(existingSubscriber, SubscriberGroupDestroyed)
-				case pb1topics.SubscriberEventType_SubscriberUnsubscribed:
-					subscriberEventSubmitter.generateSubscriberLifecycleEvent(existingSubscriber, SubscriberUnsubscribed)
-				}
-			}
-		}
+	submitter, ok := client.(SubscriberEventSubmitter)
+	if !ok || resp.namedTopicResponse.Type != pb1topics.ResponseType_Event {
+		return
+	}
+	var eventType = &pb1topics.SubscriberEvent{}
+	if err := resp.namedTopicResponse.Message.UnmarshalTo(eventType); err != nil {
+		err = getUnmarshallError("processSubscriberEvent response", err)
+		m.session.debugConnection("cannot unmarshal topic event for subscriber %v: %v", *subscriberID, err)
+		return
+	}
+	switch eventType.Type {
+	case pb1topics.SubscriberEventType_SubscriberChannelAllocation:
+		submitter.generateSubscriberLifecycleEvent(client, SubscriberChannelAllocation)
+	case pb1topics.SubscriberEventType_SubscriberChannelHead:
+		submitter.generateSubscriberLifecycleEvent(client, SubscriberChannelHead)
+	case pb1topics.SubscriberEventType_SubscriberChannelPopulated:
+		submitter.generateSubscriberLifecycleEvent(client, SubscriberChannelPopulated)
+	case pb1topics.SubscriberEventType_SubscriberChannelsLost:
+		submitter.generateSubscriberLifecycleEvent(client, SubscriberChannelsLost)
+	case pb1topics.SubscriberEventType_SubscriberDestroyed:
+		submitter.generateSubscriberLifecycleEvent(client, SubscriberDestroyed)
+	case pb1topics.SubscriberEventType_SubscriberDisconnected:
+		submitter.generateSubscriberLifecycleEvent(client, SubscriberDisconnected)
+	case pb1topics.SubscriberEventType_SubscriberGroupDestroyed:
+		submitter.generateSubscriberLifecycleEvent(client, SubscriberGroupDestroyed)
+	case pb1topics.SubscriberEventType_SubscriberUnsubscribed:
+		submitter.generateSubscriberLifecycleEvent(client, SubscriberUnsubscribed)
 	}
 }
 
@@ -755,23 +751,28 @@ func (m *streamManagerV1) get(ctx context.Context, cache string, key []byte) (*[
 
 // sendListener registers a response route before sending the request.
 func (m *streamManagerV1) sendListener(cache string, subscribe bool, keyOrFilter *pb1.KeyOrFilter,
-	lite, synchronous, priming bool, filterID int64) (*listenerRequest, error) {
+	lite, synchronous, priming bool, filterID int64) (*pendingAck, error) {
 	req, err := m.newMapListenerRequest(cache, subscribe, keyOrFilter, filterID, lite, synchronous, priming, nil)
 	if err != nil {
 		return nil, err
 	}
 
+	return m.sendForAck(req)
+}
+
+// sendForAck routes requests that require only a matching Complete or Error.
+func (m *streamManagerV1) sendForAck(req *pb1.ProxyRequest) (*pendingAck, error) {
 	// A buffered result lets the receiver progress even if cancellation
 	// races a terminal response while the caller is removing its route.
 	ack := make(chan error, 1)
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
-	m.requests[req.Id] = proxyRequestChannel{listenerAck: ack}
-	if err = m.eventStream.grpcStream.Send(req); err != nil {
+	m.requests[req.Id] = proxyRequestChannel{ack: ack}
+	if err := m.eventStream.grpcStream.Send(req); err != nil {
 		delete(m.requests, req.Id)
 		return nil, err
 	}
-	return &listenerRequest{
+	return &pendingAck{
 		stream: &m.eventStream.listenerStream,
 		ack:    ack,
 		cleanup: func() {

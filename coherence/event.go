@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2024 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -653,7 +653,7 @@ func (m *mapEventManager[K, V]) removeLifecycleListener(listener MapLifecycleLis
 	}
 }
 
-func (m *mapEventManager[K, V]) sendListener(group *listenerGroup[K, V], subscribe, lite bool) (*listenerRequest, error) {
+func (m *mapEventManager[K, V]) sendListener(group *listenerGroup[K, V], subscribe, lite bool) (*pendingAck, error) {
 	req := m.newSubscribeRequest("listener")
 	req.Subscribe, req.Lite = subscribe, lite
 	if group.filterID != 0 {
@@ -674,7 +674,7 @@ func (m *mapEventManager[K, V]) sendListener(group *listenerGroup[K, V], subscri
 		cleanup()
 		return nil, err
 	}
-	return &listenerRequest{stream: &m.eventStream.listenerStream, ack: op.ack, cleanup: cleanup}, nil
+	return &pendingAck{stream: &m.eventStream.listenerStream, ack: op.ack, cleanup: cleanup}, nil
 }
 
 func (m *mapEventManager[K, V]) acknowledge(uid string, subscribe bool, err error) {

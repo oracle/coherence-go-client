@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2025, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -7,8 +7,8 @@
 package coherence
 
 import (
-	"context"
 	"fmt"
+	"slices"
 )
 
 const (
@@ -124,7 +124,9 @@ func (t *publisherLifecycleListener[V]) on(event PublisherLifecycleEventType, ca
 }
 
 func (tp *topicPublisher[V]) AddLifecycleListener(listener PublisherLifecycleListener[V]) error {
-	if tp.isClosed {
+	tp.mutex.Lock()
+	defer tp.mutex.Unlock()
+	if tp.isClosed() {
 		return ErrPublisherClosed
 	}
 
@@ -133,7 +135,9 @@ func (tp *topicPublisher[V]) AddLifecycleListener(listener PublisherLifecycleLis
 }
 
 func (tp *topicPublisher[V]) RemoveLifecycleListener(listener PublisherLifecycleListener[V]) error {
-	if tp.isClosed {
+	tp.mutex.Lock()
+	defer tp.mutex.Unlock()
+	if tp.isClosed() {
 		return ErrPublisherClosed
 	}
 
@@ -143,9 +147,6 @@ func (tp *topicPublisher[V]) RemoveLifecycleListener(listener PublisherLifecycle
 
 // addLifecycleListener adds the specified [PublisherLifecycleListener].
 func (tp *topicPublisher[V]) addLifecycleListener(listener PublisherLifecycleListener[V]) {
-	tp.mutex.Lock()
-	defer tp.mutex.Unlock()
-
 	for _, e := range tp.lifecycleListenersV1 {
 		if *e == listener {
 			return
@@ -156,9 +157,6 @@ func (tp *topicPublisher[V]) addLifecycleListener(listener PublisherLifecycleLis
 
 // removeLifecycleListener removes the specified [TopicLifecycleListener].
 func (tp *topicPublisher[V]) removeLifecycleListener(listener PublisherLifecycleListener[V]) {
-	tp.mutex.Lock()
-	defer tp.mutex.Unlock()
-
 	idx := -1
 	listeners := tp.lifecycleListenersV1
 	for i, c := range listeners {
@@ -178,18 +176,28 @@ func newPublisherLifecycleEvent[V any](nt Publisher[V], eventType PublisherLifec
 }
 
 // generatePublisherLifecycleEvent emits the publisher lifecycle events.
-func (tp *topicPublisher[V]) generatePublisherLifecycleEvent(client interface{}, eventType PublisherLifecycleEventType) {
-	listeners := tp.lifecycleListenersV1
-
-	if pub, ok := client.(Publisher[V]); ok || client == nil {
-		event := newPublisherLifecycleEvent[V](pub, eventType)
+func (tp *topicPublisher[V]) generatePublisherLifecycleEvent(_ interface{}, eventType PublisherLifecycleEventType) {
+	// Server destruction is already terminal. Calling Close here would
+	// wait for another RPC on the very stream delivering DestroyTopic.
+	if eventType == PublisherDestroyed && !tp.detach() {
+		return
+	}
+	tp.mutex.RLock()
+	listeners := slices.Clone(tp.lifecycleListenersV1)
+	tp.mutex.RUnlock()
+	if len(listeners) == 0 {
+		return
+	}
+	notify := func() {
+		event := newPublisherLifecycleEvent[V](tp, eventType)
 		for _, l := range listeners {
-			e := *l
-			e.getEmitter().emit(eventType, event)
+			(*l).getEmitter().emit(eventType, event)
 		}
-		if eventType == PublisherDestroyed || eventType == PublisherReleased {
-			_ = closePublisher[V](context.Background(), tp)
-		}
+	}
+	if eventType == PublisherDestroyed {
+		go notify()
+	} else {
+		notify()
 	}
 }
 
