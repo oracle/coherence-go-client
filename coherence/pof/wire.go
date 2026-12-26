@@ -1,0 +1,115 @@
+/*
+ * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+// Package pof implements the native Coherence Portable Object Format wire
+// primitives. No session serializer is installed by this package.
+package pof
+
+import (
+	"errors"
+	"fmt"
+)
+
+// PofConstants uses packed signed type identifiers. Non-negative identifiers
+// introduce a versioned object with indexed properties and a -1 terminator.
+const (
+	tInt16           = -1
+	tInt32           = -2
+	tInt64           = -3
+	tFloat32         = -5
+	tFloat64         = -6
+	tBoolean         = -11
+	tOctet           = -12
+	tOctetString     = -13
+	tString          = -15
+	tCollection      = -22
+	tUniformArray    = -25
+	tMap             = -28
+	vFalse           = -33
+	vTrue            = -34
+	vEmptyString     = -35
+	vEmptyCollection = -36
+	vNull            = -37
+	vNegOne          = -41
+	vZero            = -42
+	vTwentyTwo       = -64
+
+	fmtExt   = 0x15
+	maxBytes = 16 << 20
+	maxItems = 1 << 16
+	maxDepth = 64
+)
+
+var (
+	errFraming     = errors.New("invalid external POF framing")
+	errTruncated   = errors.New("truncated POF value")
+	errInvalid     = errors.New("malformed POF value")
+	errLimit       = errors.New("POF limit exceeded")
+	errUnsupported = errors.New("unsupported POF form")
+)
+
+// The wire model preserves arbitrary map keys, entry order and the distinction
+// between a Java byte array and a Binary. No Go type is instantiated by ID.
+type binaryValue []byte
+type entry struct{ key, value any }
+type orderedMap []entry
+type property struct {
+	index int32
+	value any
+}
+type object struct {
+	typeID, version int32
+	fields          []property
+}
+
+// Only properties written as primitive booleans request the compact form.
+// Boolean objects at the root retain their explicit type tag.
+type compactBool bool
+
+func marshalFramed(value any) ([]byte, error) {
+	root, err := marshalRaw(value)
+	if err != nil {
+		return nil, err
+	}
+	framed := make([]byte, len(root)+1)
+	framed[0] = fmtExt
+	copy(framed[1:], root)
+	return framed, nil
+}
+
+func unmarshalFramed(data []byte) (any, error) {
+	if len(data) == 0 || data[0] != fmtExt {
+		return nil, errFraming
+	}
+	root := data[1:]
+	value, err := unmarshalRaw(root)
+	// 0x15 is also the valid type ID of BigDecimalMax. Only diagnose an
+	// extra envelope after the complete root has failed structural validation.
+	if err != nil && len(root) > 1 && root[0] == fmtExt && len(root) <= maxBytes {
+		if _, again := unmarshalRaw(root[1:]); again == nil {
+			return nil, errFraming
+		}
+	}
+	return value, err
+}
+
+type budget struct{ remaining int }
+
+func (b *budget) consume(n int) error {
+	if n < 0 {
+		return errInvalid
+	}
+	if n > b.remaining {
+		return errLimit
+	}
+	b.remaining -= n
+	return nil
+}
+
+type unsupportedType struct{ id int32 }
+
+func (e *unsupportedType) Error() string { return fmt.Sprintf("unsupported POF type %d", e.id) }
+func (e *unsupportedType) Unwrap() error { return errUnsupported }

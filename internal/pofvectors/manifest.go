@@ -1,0 +1,80 @@
+/*
+ * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+// Package pofvectors supplies the pinned, offline Java POF fixtures to the
+// client unit tests and the separate test module. Production code must not
+// import this package.
+package pofvectors
+
+import (
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+)
+
+// Source: oracle/coherence#216, prj/test/functional/grpc-client-tck/fixtures/pof.
+// Copy the unmodified manifest from the shared Java project when updating both pins.
+const (
+	Revision = "1.0.0"
+	Digest   = "e34da3f1a87982cd6c6d6d7353791baed09fe8e7cf2709a1e7b6e715157bdc07"
+)
+
+//go:embed testdata/manifest.json
+var manifest []byte
+
+// Vector keeps the Java writer input separate from its expected bytes.
+// Decode Value according to Type to retain Int32 / Int64 distinctions.
+type Vector struct {
+	ID, Type          string
+	TypeID, Version   int32
+	Canonical         bool
+	Value             json.RawMessage
+	RawHex, FramedHex string
+}
+
+// Pack contains the shared identity and schema information needed by the
+// offline codec suite and future live compatibility checks.
+type Pack struct {
+	Artifacts []struct{ Version, SHA256 string }
+	Types     []struct {
+		ID, Version int32
+		Name        string
+		Properties  []struct {
+			Index      int32
+			Name, Type string
+		}
+	}
+	FormatVersion int
+	Revision      string
+	Vectors       []Vector
+	Invalid       []struct{ ID, Error, FramedHex string }
+	Presence      []struct {
+		Present           bool
+		Vector, FramedHex string
+	}
+}
+
+// Load checks the artifact before exposing its typed inputs and wire data.
+func Load() (*Pack, error) {
+	return parse(manifest)
+}
+
+func parse(data []byte) (*Pack, error) {
+	sum := sha256.Sum256(data)
+	if actual := hex.EncodeToString(sum[:]); actual != Digest {
+		return nil, fmt.Errorf("unexpected Java POF manifest digest %s, require %s", actual, Digest)
+	}
+	var pack Pack
+	if err := json.Unmarshal(data, &pack); err != nil {
+		return nil, err
+	}
+	if pack.FormatVersion != 1 || pack.Revision != Revision {
+		return nil, fmt.Errorf("unsupported Java POF manifest format %d revision %q", pack.FormatVersion, pack.Revision)
+	}
+	return &pack, nil
+}
