@@ -12,8 +12,16 @@ registered with `pof.Register` or `pof.RegisterEvolvable`. See the
 
 ## Supported subset
 
-The first live path covers map and cache data with `Put` (including the
-previous value), `Get`, `PutAll` and `GetAll`. Keys must be comparable in Go.
+Both v0 and v1 support map and cache CRUD, conditional and bulk operations,
+unfiltered paged iteration and key listeners with old and new values.
+Session creation negotiates v1 and uses v0 only when the v1 service or method
+is missing. A rejected format, malformed handshake or unavailable endpoint
+returns an error for either format. Set `WithReadyTimeout` to wait for the
+channel before initialization. Changing the copy returned by `GetOptions`
+cannot change the format. Reconnect uses the original protocol, format and
+registry. A failed v1 cache stream restore closes the session.
+
+Keys must be comparable in Go.
 For interoperability, use identical key types and schemas across clients.
 
 * Built-in values include `bool`, `int16`, `int32`, `int64`, `float32`,
@@ -39,7 +47,8 @@ exercised Go gRPC v1 on CE 26.10 and 27.01-20261224.140646-50 (proxy and JSON
 27.01-20261224.140933-50). The Account sequence below preserved the application
 bytes with zero application codec calls on matching POF storage. Java storage
 required proxy conversion. Those measurements exclude keys, control objects
-and protocol envelopes. Go v0 fallback has scripted coverage only.
+and protocol envelopes. The live routing tests below cover both protocols.
+They check returned values and events independently of the conversion counters.
 
 ## Evolving a value schema
 
@@ -99,7 +108,8 @@ composite key retain their existing encodings.
 ## Offline and scripted tests
 
 The tests use the pinned data and a loopback gRPC server for v1 negotiation,
-serializer rejection and v0 fallback. No external server or JVM is required.
+serializer rejection, v0 fallback, reconnection with new cache IDs, and
+page decoding failures. No external server or JVM is required.
 
 Run both suites from the repository root.
 
@@ -129,20 +139,29 @@ can itself start with `0x15`, as in the BigDecimalMax example.
 ## Live tests
 
 Use an isolated [Java S2 fixture](https://github.com/oracle/coherence/issues/217)
-with a plaintext v1 endpoint in the default scope. The fixture must map
+with a plaintext endpoint in the default scope. The fixture must map
 `pof-*` to ConfigurablePofContext storage and `java-*` to DefaultSerializer
 storage. Type 10002 is the fixture's Account v2. Java storage must allow that
-specific class in the test JVM. Keep production policy unchanged.
+specific class in the test JVM. Include the JSON serializer and conversion
+fixture resources for both sessions. Keep production policy unchanged.
 
 Set `HOST` and `PORT` to the fixture endpoint. The live test creates unique
 cache names for primitive round trips, bulk requests, invalid keys and an
 intentionally mismatched Account reader. The evolution test also opens two
 sessions for the same cache. The v1 client edits a v2 Account from 42 to 43
 and the v2 client verifies the currency and data version on both storage types.
+The routing test runs JSON and POF sessions concurrently on distinct caches
+and maps, checks conditional updates, previous values, key events, presence,
+bulk reads and unfiltered iteration, and verifies the negotiated protocol.
 
 ```sh
-GO_POF_TEST_ADDRESS="$HOST:$PORT" go -C test test -race -count=1 -v ./pof -run '^TestLivePOF(Evolution)?$'
+GO_POF_TEST_ADDRESS="$HOST:$PORT" go -C test test -race -count=1 -v ./pof -run '^TestLive'
 ```
+
+The default expected protocol is v1. For v0, start a fresh fixture with
+`-Dcom.oracle.coherence.grpc.services.proxy.v1.ProxyServiceGrpc.enabled=false`
+on the proxy JVM, and run the same command with `GO_POF_TEST_PROTOCOL=0`.
+The client must detect the missing v1 service itself.
 
 The separate driver takes `HOST PORT CACHE OP`. Build it once from the
 repository root. Each invocation uses a fresh client session, performs one

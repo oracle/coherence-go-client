@@ -91,7 +91,6 @@ type streamManagerV1 struct {
 	mutex                 sync.RWMutex
 	eventStream           *eventStreamV1
 	proxyProtocol         V1ProxyProtocol
-	serializer            Serializer[any]
 	requests              map[int64]proxyRequestChannel
 	serverVersion         string
 	serverProtocolVersion int32
@@ -104,126 +103,103 @@ type eventStreamV1 struct {
 	cancel     func()
 }
 
-func newStreamManagerV1(session *Session, proxyProtocol V1ProxyProtocol) (*streamManagerV1, error) {
-	manager := streamManagerV1{
+func newStreamManagerV1(session *Session, protocol V1ProxyProtocol) (*streamManagerV1, error) {
+	ctx, cancel := session.ensureContext(context.Background())
+	if cancel != nil {
+		defer cancel()
+	}
+	return openStreamManager(ctx, session, protocol)
+}
+
+func openStreamManager(ctx context.Context, session *Session, protocol V1ProxyProtocol) (*streamManagerV1, error) {
+	manager := &streamManagerV1{
 		session:       session,
-		proxyProtocol: proxyProtocol,
-		requests:      make(map[int64]proxyRequestChannel, 0),
-		serializer:    sessionSerializer[any](session),
+		proxyProtocol: protocol,
+		requests:      make(map[int64]proxyRequestChannel),
+	}
+	if err := manager.openStream(ctx); err != nil {
+		return nil, err
+	}
+	return manager, nil
+}
+
+// Only the handshake belongs to the caller's context. An established
+// stream must survive cancellation of the original NewSession call.
+func (m *streamManagerV1) openStream(ctx context.Context) error {
+	streamCtx, cancel := context.WithCancel(context.Background())
+	stop := context.AfterFunc(ctx, cancel)
+	client, err := pb1.NewProxyServiceClient(m.session.conn).SubChannel(streamCtx)
+	var init *pb1.InitResponse
+	if err == nil {
+		init, err = m.initialize(client)
+	}
+	if !stop() || ctx.Err() != nil {
+		cancel()
+		return context.Cause(ctx)
+	}
+	if err != nil {
+		cancel()
+		return err
 	}
 
-	_, err := manager.ensureStream()
+	stream := &eventStreamV1{grpcStream: client, cancel: cancel, listenerStream: newListenerStream()}
+	m.mutex.Lock()
+	old := m.eventStream
+	if old == nil {
+		m.setServerInfo(init)
+	} else {
+		old.cancel()
+	}
+	m.eventStream = stream
+	m.mutex.Unlock()
+	m.session.debugConnection("%s", getInitDescription(init))
+	go m.receive(stream)
+	return nil
+}
+
+func (m *streamManagerV1) initialize(stream pb1.ProxyService_SubChannelClient) (*pb1.InitResponse, error) {
+	request := m.newInitRequest()
+	m.session.debugConnection("initRequest: %v", request)
+	// Send can return EOF before Recv supplies the actual gRPC status.
+	if err := stream.Send(request); err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	response, err := stream.Recv()
 	if err != nil {
 		return nil, err
 	}
-	session.firstConnectAttempted = true
-	session.hasConnected = true
-
-	return &manager, nil
+	if failure := response.GetError(); failure != nil {
+		return nil, fmt.Errorf("proxy initialization failed: %s", failure.Message)
+	}
+	init := response.GetInit()
+	if init == nil || init.GetProtocolVersion() != protocolVersion {
+		return nil, errors.New("did not receive a supported InitResponse")
+	}
+	return init, nil
 }
 
-func (m *streamManagerV1) ensureStream() (*eventStreamV1, error) {
-	if m.eventStream == nil {
-		m.mutex.Lock()
-		defer m.mutex.Unlock()
-
-		ctx, cancel := context.WithCancel(context.Background())
-
-		proxyClient := pb1.NewProxyServiceClient(m.session.conn)
-		grpcStream, err := proxyClient.SubChannel(ctx)
-
+func (m *streamManagerV1) receive(stream *eventStreamV1) {
+	defer close(stream.done)
+	defer stream.cancel()
+	for {
+		response, err := stream.grpcStream.Recv()
 		if err != nil {
-			m.session.debugConnection("error getting SubChannel: %v", err)
-			cancel()
-			return nil, err
-		}
-
-		v1EventsStream := eventStreamV1{grpcStream: grpcStream, cancel: cancel, listenerStream: newListenerStream()}
-		m.eventStream = &v1EventsStream
-
-		// generate and send init request
-		initRequest := m.newInitRequest()
-		m.session.debugConnection("initRequest: %v", initRequest)
-
-		err = m.eventStream.grpcStream.Send(initRequest)
-		if err != nil {
-			m.session.debugConnection("error sending initRequest: %v", err)
-			cancel()
-			return nil, err
-		}
-
-		// we must receive a proxy response
-		proxyResponse, err := m.eventStream.grpcStream.Recv()
-		if err != nil || proxyResponse == nil {
-			m.session.debugConnection("error receiving init response: %v", err)
-			cancel()
-			return nil, err
-		}
-
-		if failure := proxyResponse.GetError(); failure != nil {
-			cancel()
-			return nil, fmt.Errorf("proxy initialization failed: %s", failure.Message)
-		}
-
-		// check that we received an InitResponse
-		response := proxyResponse.GetInit()
-		if response == nil {
-			cancel()
-			return nil, errors.New("did not receive an InitResponse")
-		}
-
-		// save the server information received
-		m.setServerInfo(response)
-		m.session.debugConnection("%s", getInitDescription(response))
-
-		// goroutine to handle MapEventResponse instances returned
-		// from event stream
-		go func(m *streamManagerV1) {
-			defer close(v1EventsStream.done)
-			for {
-				response1, err1 := v1EventsStream.grpcStream.Recv()
-				if err1 != nil {
-					v1EventsStream.err = err1
-				}
-				if err1 == io.EOF {
-					m.session.debugConnection("received EOF, closing")
-					cancel()
-					return
-				}
-				if err1 != nil {
-					statusLocal := status.Code(err1)
-					m.session.debugConnection("closing connection: %v", statusLocal)
-					if statusLocal != codes.Canceled {
-						// only log if it's not a cancelled error as this is just the client closing
-						logMessage(WARNING, "event stream recv failed: %s", err1)
-					}
-					cancel()
-					return
-				}
-
-				id := response1.GetId()
-				if h := response1.GetHeartbeat(); h != nil {
-					m.session.debugConnection("received heartbeat: %v", h)
-				} else {
-					var resp responseMessage
-
-					if c := response1.GetComplete(); c != nil {
-						resp.complete = true
-					}
-					if e := response1.GetError(); e != nil {
-						resp.err = &e.Message
-					}
-					if msg := response1.GetMessage(); msg != nil {
-						resp.message = msg
-					}
-
-					m.processResponseMessage(id, &resp)
-				}
+			stream.err = err
+			if !errors.Is(err, io.EOF) && status.Code(err) != codes.Canceled {
+				logMessage(WARNING, "event stream recv failed: %s", err)
 			}
-		}(m)
+			return
+		}
+		if h := response.GetHeartbeat(); h != nil {
+			m.session.debugConnection("received heartbeat: %v", h)
+			continue
+		}
+		resp := responseMessage{complete: response.GetComplete() != nil, message: response.GetMessage()}
+		if failure := response.GetError(); failure != nil {
+			resp.err = &failure.Message
+		}
+		m.processResponseMessage(response.GetId(), &resp)
 	}
-
-	return m.eventStream, nil
 }
 
 func (m *streamManagerV1) processResponseMessage(id int64, resp *responseMessage) {
@@ -520,7 +496,11 @@ func (m *streamManagerV1) submitRequest(req *pb1.ProxyRequest, requestType pb1.N
 
 	m.session.debugConnection("id: %v submit request: %v %v", req.Id, requestType, req)
 
-	return r, m.eventStream.grpcStream.Send(req)
+	if err := m.eventStream.grpcStream.Send(req); err != nil {
+		delete(m.requests, req.Id)
+		return proxyRequestChannel{}, err
+	}
+	return r, nil
 }
 
 // ensureCache issues the ensure cache request. This must be done before any requests to access caches can be issued.

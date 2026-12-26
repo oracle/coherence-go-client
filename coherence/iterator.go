@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2024 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -64,7 +64,7 @@ func (it *streamedKeyIterator[K, V]) Next() (*K, error) {
 	defer it.Unlock()
 
 	// attempt to get next page of data if we have none
-	if it.dataList.Len() == 0 && !it.exhausted {
+	for it.dataList.Len() == 0 && !it.exhausted {
 		if err := it.getNextPage(); err != nil {
 			// could not get next page of data
 			return nil, err
@@ -102,9 +102,11 @@ func (it *streamedKeyIterator[K, V]) getNextPage() error {
 	}
 
 	newCtx, cancel := it.bc.session.ensureContext(it.ctx)
-	if cancel != nil {
-		defer cancel()
+	if cancel == nil {
+		// Decode failures can leave unread messages even with a caller deadline.
+		newCtx, cancel = context.WithCancel(newCtx)
 	}
+	defer cancel()
 
 	request := &pb.PageRequest{Scope: it.bc.sessionOpts.Scope, Cache: it.bc.name, Format: it.bc.format, Cookie: it.cookie}
 
@@ -127,13 +129,13 @@ func (it *streamedKeyIterator[K, V]) getNextPage() error {
 		if first {
 			// first entry will always be the cookie so store back in 'it.cookie' to be sent with next request
 			it.cookie = m.Value
-			if it.cookie == nil {
+			if len(it.cookie) == 0 {
 				it.exhausted = true
 			}
 			first = false
 		} else {
 			// no error so deserialize the key
-			if response, err = it.bc.keySerializer.Deserialize(m.Value); err != nil {
+			if response, err = decodePageKey(it.bc.keySerializer, m.Value); err != nil {
 				return err
 			}
 
@@ -141,11 +143,19 @@ func (it *streamedKeyIterator[K, V]) getNextPage() error {
 		}
 	}
 
-	if it.dataList.Len() == 0 {
+	if first {
 		it.exhausted = true
 	}
 
 	return nil
+}
+
+func decodePageKey[K comparable](serializer Serializer[K], data []byte) (*K, error) {
+	key, err := serializer.Deserialize(data)
+	if err == nil && key == nil {
+		return nil, errors.New("missing key in page response")
+	}
+	return key, err
 }
 
 // entryPageIterator defines an iterator of type Entry which is used to return
@@ -158,7 +168,7 @@ func (it *streamedKeyIterator[K, V]) getNextPage() error {
 type entryPageIterator[K comparable, V any] interface {
 	// Next returns the next entry and error, if error is ErrDone then this means
 	// there are no more entries, otherwise it means an actual error.
-	Next() (*Entry[K, V], error)
+	Next() (*Entry[K, *V], error)
 }
 
 func newEntryPageIterator[K comparable, V any](ctx context.Context, bc *baseClient[K, V]) entryPageIterator[K, V] {
@@ -182,12 +192,12 @@ type streamedEntryIterator[K comparable, V any] struct {
 	sync.RWMutex
 }
 
-func (it *streamedEntryIterator[K, V]) Next() (*Entry[K, V], error) {
+func (it *streamedEntryIterator[K, V]) Next() (*Entry[K, *V], error) {
 	it.Lock()
 	defer it.Unlock()
 
 	// attempt to get next page of data if we have none
-	if it.dataList.Len() == 0 && !it.exhausted {
+	for it.dataList.Len() == 0 && !it.exhausted {
 		if err := it.getNextPage(); err != nil {
 			// could not get next page of data
 			return nil, err
@@ -202,7 +212,7 @@ func (it *streamedEntryIterator[K, V]) Next() (*Entry[K, V], error) {
 	// we have at least 1 entry in dataList
 	first := it.dataList.Front()
 	entry := first.Value
-	entryValue := entry.(Entry[K, V])
+	entryValue := entry.(Entry[K, *V])
 
 	// remove the first entry
 	it.dataList.Remove(first)
@@ -227,9 +237,11 @@ func (it *streamedEntryIterator[K, V]) getNextPage() error {
 	}
 
 	newCtx, cancel := it.bc.session.ensureContext(it.ctx)
-	if cancel != nil {
-		defer cancel()
+	if cancel == nil {
+		// Decode failures can leave unread messages even with a caller deadline.
+		newCtx, cancel = context.WithCancel(newCtx)
 	}
+	defer cancel()
 
 	request := &pb.PageRequest{Scope: it.bc.sessionOpts.Scope, Cache: it.bc.name, Format: it.bc.format, Cookie: it.cookie}
 
@@ -252,13 +264,13 @@ func (it *streamedEntryIterator[K, V]) getNextPage() error {
 		if first {
 			// first entry will always be the cookie so store back in 'it.cookie' to be sent with next request
 			it.cookie = m.Cookie
-			if it.cookie == nil {
+			if len(it.cookie) == 0 {
 				it.exhausted = true
 			}
 			first = false
 		} else {
 			// no error so deserialize the key
-			if key, err = it.bc.keySerializer.Deserialize(m.Key); err != nil {
+			if key, err = decodePageKey(it.bc.keySerializer, m.Key); err != nil {
 				return err
 			}
 
@@ -266,11 +278,11 @@ func (it *streamedEntryIterator[K, V]) getNextPage() error {
 				return err
 			}
 
-			it.dataList.PushBack(Entry[K, V]{Key: *key, Value: *value})
+			it.dataList.PushBack(Entry[K, *V]{Key: *key, Value: value})
 		}
 	}
 
-	if it.dataList.Len() == 0 {
+	if first {
 		it.exhausted = true
 	}
 
@@ -313,9 +325,8 @@ func (it *streamedValueIterator[K, V]) Next() (*V, error) {
 	// call the entry iterator but only return the value
 	entry, err := it.entryIterator.Next()
 
-	if err == ErrDone {
-		return nil, ErrDone
+	if err != nil {
+		return nil, err
 	}
-
-	return &entry.Value, nil
+	return entry.Value, nil
 }

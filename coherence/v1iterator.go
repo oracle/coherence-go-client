@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024 Oracle and/or its affiliates.
+ * Copyright (c) 2024, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -44,7 +44,7 @@ func (it *streamedKeyIteratorV1[K, V]) Next() (*K, error) {
 	defer it.Unlock()
 
 	// attempt to get next page of data if we have none
-	if it.dataList.Len() == 0 && !it.exhausted {
+	for it.dataList.Len() == 0 && !it.exhausted {
 		if err := it.getNextPage(); err != nil {
 			// could not get next page of data
 			return nil, err
@@ -89,11 +89,15 @@ func (it *streamedKeyIteratorV1[K, V]) getNextPage() error {
 		return err
 	}
 
+	defer drainResponses(ch)
 	for v := range ch {
+		if v.Err != nil {
+			return v.Err
+		}
 		if first {
 			// first entry will always be the cookie so store back in 'it.cookie' to be sent with next request
 			it.cookie = v.Cookie
-			if it.cookie == nil {
+			if len(it.cookie) == 0 {
 				it.exhausted = true
 			}
 			first = false
@@ -101,14 +105,14 @@ func (it *streamedKeyIteratorV1[K, V]) getNextPage() error {
 		}
 
 		// no error so deserialize the key and value
-		if key, err = it.bc.keySerializer.Deserialize(v.Key); err != nil {
+		if key, err = decodePageKey(it.bc.keySerializer, v.Key); err != nil {
 			return err
 		}
 
 		it.dataList.PushBack(*key)
 	}
 
-	if it.dataList.Len() == 0 {
+	if first {
 		it.exhausted = true
 	}
 
@@ -136,12 +140,12 @@ type streamedEntryIteratorV1[K comparable, V any] struct {
 	sync.RWMutex
 }
 
-func (it *streamedEntryIteratorV1[K, V]) Next() (*Entry[K, V], error) {
+func (it *streamedEntryIteratorV1[K, V]) Next() (*Entry[K, *V], error) {
 	it.Lock()
 	defer it.Unlock()
 
 	// attempt to get next page of data if we have none
-	if it.dataList.Len() == 0 && !it.exhausted {
+	for it.dataList.Len() == 0 && !it.exhausted {
 		if err := it.getNextPage(); err != nil {
 			// could not get next page of data
 			return nil, err
@@ -156,7 +160,7 @@ func (it *streamedEntryIteratorV1[K, V]) Next() (*Entry[K, V], error) {
 	// we have at least 1 entry in dataList
 	first := it.dataList.Front()
 	entry := first.Value
-	entryValue := entry.(Entry[K, V])
+	entryValue := entry.(Entry[K, *V])
 
 	// remove the first entry
 	it.dataList.Remove(first)
@@ -191,11 +195,15 @@ func (it *streamedEntryIteratorV1[K, V]) getNextPage() error {
 		return err
 	}
 
+	defer drainResponses(ch)
 	for v := range ch {
+		if v.Err != nil {
+			return v.Err
+		}
 		if first {
 			// first entry will always be the cookie so store back in 'it.cookie' to be sent with next request
 			it.cookie = v.Cookie
-			if it.cookie == nil {
+			if len(it.cookie) == 0 {
 				it.exhausted = true
 			}
 			first = false
@@ -203,7 +211,7 @@ func (it *streamedEntryIteratorV1[K, V]) getNextPage() error {
 		}
 
 		// no error so deserialize the key and value
-		if key, err = it.bc.keySerializer.Deserialize(v.Key); err != nil {
+		if key, err = decodePageKey(it.bc.keySerializer, v.Key); err != nil {
 			return err
 		}
 
@@ -211,10 +219,10 @@ func (it *streamedEntryIteratorV1[K, V]) getNextPage() error {
 			return err
 		}
 
-		it.dataList.PushBack(Entry[K, V]{Key: *key, Value: *value})
+		it.dataList.PushBack(Entry[K, *V]{Key: *key, Value: value})
 	}
 
-	if it.dataList.Len() == 0 {
+	if first {
 		it.exhausted = true
 	}
 
@@ -244,9 +252,8 @@ func (it *streamedValueIteratorV1[K, V]) Next() (*V, error) {
 	// call the entry iterator but only return the value
 	entry, err := it.entryIterator.Next()
 
-	if err == ErrDone {
-		return nil, ErrDone
+	if err != nil {
+		return nil, err
 	}
-
-	return &entry.Value, nil
+	return entry.Value, nil
 }

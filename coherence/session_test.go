@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2022, 2025 Oracle and/or its affiliates.
+* Copyright (c) 2022, 2026 Oracle and/or its affiliates.
 * Licensed under the Universal Permissive License v 1.0 as shown at
 * https://oss.oracle.com/licenses/upl.
  */
@@ -27,7 +27,7 @@ func TestSessionValidation(t *testing.T) {
 		t.Fatalf("failed to parse default request timeout: %v", err)
 	}
 
-	s, err := NewSession(ctx)
+	s, err := configuredSession(ctx)
 	if err != nil {
 		t.Fatalf("unexpected error creating default session: %v", err)
 	}
@@ -36,7 +36,7 @@ func TestSessionValidation(t *testing.T) {
 	}
 
 	// test setting a request timeout
-	s, err = NewSession(ctx, WithRequestTimeout(33*time.Millisecond))
+	s, err = configuredSession(ctx, WithRequestTimeout(33*time.Millisecond))
 	if err != nil {
 		t.Fatalf("unexpected error setting request timeout: %v", err)
 	}
@@ -45,7 +45,7 @@ func TestSessionValidation(t *testing.T) {
 	}
 
 	// test setting a disconnected timeout
-	s, err = NewSession(ctx, WithDisconnectTimeout(34*time.Millisecond))
+	s, err = configuredSession(ctx, WithDisconnectTimeout(34*time.Millisecond))
 	if err != nil {
 		t.Fatalf("unexpected error setting disconnect timeout: %v", err)
 	}
@@ -54,7 +54,7 @@ func TestSessionValidation(t *testing.T) {
 	}
 
 	// test setting a ready timeout
-	s, err = NewSession(ctx, WithReadyTimeout(35*time.Millisecond))
+	s, err = configuredSession(ctx, WithReadyTimeout(35*time.Millisecond))
 	if err != nil {
 		t.Fatalf("unexpected error setting ready timeout: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestSessionEnvValidation(t *testing.T) {
 	ctx := context.Background()
 
 	t.Setenv("COHERENCE_CLIENT_REQUEST_TIMEOUT", "5000")
-	s, err := NewSession(ctx)
+	s, err := configuredSession(ctx)
 	if err != nil {
 		t.Fatalf("unexpected error creating session: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestSessionEnvValidation(t *testing.T) {
 	}
 
 	t.Setenv("COHERENCE_SESSION_DISCONNECT_TIMEOUT", "6000")
-	s, err = NewSession(ctx)
+	s, err = configuredSession(ctx)
 	if err != nil {
 		t.Fatalf("unexpected error creating session with disconnect timeout: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestSessionEnvValidation(t *testing.T) {
 	}
 
 	t.Setenv("COHERENCE_READY_TIMEOUT", "7000")
-	s, err = NewSession(ctx)
+	s, err = configuredSession(ctx)
 	if err != nil {
 		t.Fatalf("unexpected error creating session with ready timeout: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestSessionEnvDebug(t *testing.T) {
 	ctx := context.Background()
 	t.Setenv(envSessionDebug, "true")
 
-	_, err := NewSession(ctx)
+	_, err := configuredSession(ctx)
 	if err != nil {
 		t.Fatalf("expected no error creating session with debug env, got: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestConnectionOverride(t *testing.T) {
 	ctx := context.Background()
 	t.Setenv(envHostName, "localhost:12345")
 
-	s, err := NewSession(ctx)
+	s, err := configuredSession(ctx)
 	if err != nil {
 		t.Fatalf("expected no error creating session, got: %v", err)
 	}
@@ -134,5 +134,22 @@ func TestSessionTimeout(t *testing.T) {
 	_, err := NewSession(ctx)
 	if err == nil {
 		t.Fatal("expected error due to invalid request timeout, got nil")
+	}
+}
+
+func TestDefaultSessionSerializer(t *testing.T) {
+	s, err := configuredSession(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.genericSerializer.Format() != "json" || NewSerializer[string]("legacy").Format() != "json" {
+		t.Fatal("expected JSON as the default session and public factory fallback")
+	}
+	for alias, value := range map[string]string{"math.BigInt": "9007199254740993", "math.BigDec": "19.50000000"} {
+		data := []byte("\x15" + `{"@class":"` + alias + `","value":"` + value + `"}`)
+		got, err := sessionSerializer[string](s).Deserialize(data)
+		if err != nil || got == nil || *got != value {
+			t.Fatalf("%s returned %v, %v", alias, got, err)
+		}
 	}
 }

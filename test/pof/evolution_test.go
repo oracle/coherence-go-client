@@ -59,9 +59,7 @@ func accountSession(t *testing.T, ctx context.Context, address string, version i
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	if s.GetProtocolVersion() != 1 || s.GetOptions().Format != "pof" {
-		t.Fatalf("unexpected negotiation v%d, %q", s.GetProtocolVersion(), s.GetOptions().Format)
-	}
+	checkNegotiated(t, s, "pof")
 	return s
 }
 

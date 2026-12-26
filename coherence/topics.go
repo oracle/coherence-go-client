@@ -365,7 +365,7 @@ func newPublisher[V any](session *Session, bt *baseTopicsClient[V], result *publ
 		publisherID:         result.PublisherID,
 		session:             session,
 		options:             options,
-		valueSerializer:     NewSerializer[V](session.sessOpts.Format),
+		valueSerializer:     sessionSerializer[V](session),
 		topicName:           topicName,
 		proxyID:             result.ProxyID,
 		defaultOrderingSeed: -1,
@@ -395,7 +395,7 @@ func newSubscriber[V any](session *Session, bt *baseTopicsClient[V], result *sub
 		UUID:            result.UUID,
 		session:         session,
 		options:         options,
-		valueSerializer: NewSerializer[V](session.sessOpts.Format),
+		valueSerializer: sessionSerializer[V](session),
 		topicName:       topicName,
 		proxyID:         result.ProxyID,
 		disconnected:    true,
@@ -545,7 +545,7 @@ func (ts *topicSubscriber[V]) decodeAll(response []*pb1topics.TopicElement) ([]*
 }
 
 func newBaseTopicsClient[V any](ctx context.Context, session *Session, queueName string, topicID int32, topicOpts *topic.Options) (*baseTopicsClient[V], error) {
-	if session.closed {
+	if session.IsClosed() {
 		return nil, ErrClosed
 	}
 
@@ -554,7 +554,7 @@ func newBaseTopicsClient[V any](ctx context.Context, session *Session, queueName
 		name:            queueName,
 		topicID:         topicID,
 		session:         session,
-		valueSerializer: NewSerializer[V](session.sessOpts.Format),
+		valueSerializer: sessionSerializer[V](session),
 		topicOpts:       topicOpts,
 	}
 

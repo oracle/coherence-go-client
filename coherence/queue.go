@@ -189,7 +189,7 @@ func ensureV1StreamManagerQueue(session *Session) error {
 }
 
 func newBaseQueueClient[V any](ctx context.Context, session *Session, queueName string, queueType NamedQueueType, queueID int32) (*baseQueueClient[V], error) {
-	if session.closed {
+	if session.IsClosed() {
 		return nil, ErrClosed
 	}
 
@@ -199,7 +199,7 @@ func newBaseQueueClient[V any](ctx context.Context, session *Session, queueName 
 		name:            queueName,
 		queueID:         queueID,
 		session:         session,
-		valueSerializer: NewSerializer[V](session.sessOpts.Format),
+		valueSerializer: sessionSerializer[V](session),
 		mutex:           &sync.RWMutex{},
 	}
 

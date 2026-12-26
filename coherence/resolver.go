@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -24,13 +24,11 @@ const (
 	defaultResolverDelay = 1000 // ms
 )
 
-var (
-	emptyAddresses = make([]string, 0)
-	resolverDebug  = func(_ string, _ ...any) {
-		// noop as default debug mode
-	}
-	randomizeAddresses bool
-)
+var emptyAddresses = make([]string, 0)
+
+func resolverDebug(format string, args ...any) {
+	logMessage(DEBUG, format, args...)
+}
 
 type nsLookupResolverBuilder struct {
 }
@@ -43,7 +41,6 @@ func (b *nsLookupResolverBuilder) Build(target resolver.Target, cc resolver.Clie
 			nsLookupScheme: generateNSAddresses(target.Endpoint()),
 		},
 	}
-	checkResolverDebug()
 
 	// set the number of resolver retried
 	retries := getStringValueFromEnvVarOrDefault(envResolverRetries, "20")
@@ -97,6 +94,7 @@ func (r *nsLookupResolver) resolve() {
 		addresses[i] = resolver.Address{Addr: s}
 	}
 
+	randomizeAddresses := getBoolValueFromEnvVarOrDefault(envResolverRandomize, true)
 	if randomizeAddresses {
 		// randomize the address list
 		rand.NewSource(time.Now().UnixNano())
@@ -216,16 +214,4 @@ func parseNsLookupString(addresses string) ([]string, error) {
 	}
 
 	return results, nil
-}
-
-func checkResolverDebug() {
-	if getBoolValueFromEnvVarOrDefault(envResolverDebug, false) || currentLogLevel >= int(DEBUG) {
-		// enable session debugging
-		resolverDebug = func(s string, v ...any) {
-			logMessage(DEBUG, s, v...)
-		}
-		if currentLogLevel <= int(DEBUG) {
-			currentLogLevel = int(DEBUG)
-		}
-	}
 }
