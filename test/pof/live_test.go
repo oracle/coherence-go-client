@@ -65,6 +65,26 @@ func TestLivePOF(t *testing.T) {
 			if _, err = m.Get(ctx, "a"); err == nil || !strings.Contains(err.Error(), "POF property 1") {
 				t.Fatalf("expected schema mismatch, got %v", err)
 			}
+			// A failed decode must still consume the remaining responses. Otherwise
+			// the shared receiver cannot dispatch the next request on this session.
+			keys := []string{"a", "b", "c", "d", "e", "f"}
+			accounts := make(map[string]wrongSchema, len(keys))
+			for _, key := range keys {
+				accounts[key] = wrongSchema{}
+			}
+			if err = m.PutAll(ctx, accounts); err != nil {
+				t.Fatal(err)
+			}
+			entries := m.GetAll(ctx, keys)
+			if e, ok := <-entries; !ok || e.Err == nil || !strings.Contains(e.Err.Error(), "POF property 1") {
+				t.Fatalf("expected bulk schema mismatch, got %v", e)
+			}
+			if _, ok := <-entries; ok {
+				t.Fatal("expected end of stream after schema mismatch")
+			}
+			if size, err := m.Size(ctx); err != nil || int(size) != len(keys) {
+				t.Fatalf("request after failed bulk decode: size %d, error %v", size, err)
+			}
 			if err = m.Destroy(ctx); err != nil {
 				t.Fatal(err)
 			}

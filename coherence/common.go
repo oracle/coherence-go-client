@@ -732,6 +732,14 @@ func executeGetAllV1[K comparable, V any](ctx context.Context, bc *baseClient[K,
 		return
 	}
 
+	// A schema mismatch can stop decoding before the final entry. Keep
+	// receiving until the RPC finishes so the shared v1 receiver can
+	// deliver responses to subsequent requests on the same session.
+	defer func() {
+		for range chGetAll {
+		}
+	}()
+
 	var (
 		key   *K
 		value *V
