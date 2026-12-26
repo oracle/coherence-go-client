@@ -91,6 +91,9 @@ func (s *listenerServer) Events(stream pb.NamedCacheService_EventsServer) error 
 
 func scriptEvent(id int64, value string) *pb1.MapEventMessage {
 	key, _ := NewSerializer[int](defaultFormat).Serialize(0)
+	if value == "string-key" {
+		key, _ = NewSerializer[string](defaultFormat).Serialize("k")
+	}
 	data, _ := NewSerializer[string](defaultFormat).Serialize(value)
 	event := &pb1.MapEventMessage{Id: 1, Key: key, NewValue: data}
 	if id != 0 {
@@ -614,5 +617,35 @@ func TestListenerCallbackBurst(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Exercise the string/string instantiation used by the standalone event
+// suite, including the conversion to MapEvent inside the callback worker.
+func TestListenerStringMapCallback(t *testing.T) {
+	for _, protocol := range []string{"v0", "v1"} {
+		t.Run(protocol, func(t *testing.T) {
+			session, calls := newListenerSession(t, protocol, false)
+			m, err := GetNamedMap[string, string](session, "strings")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := make(chan MapEvent[string, string], 1)
+			l := NewMapListener[string, string]().OnInserted(func(e MapEvent[string, string]) { got <- e })
+			result := runListenerOp(func() error { return m.AddListener(t.Context(), l) })
+			call := receiveListener(t, calls)
+			call.send(t, "ack")
+			requireListenerSuccess(t, result)
+			call.send(t, "string-key")
+			event := receiveListener(t, got)
+			key, err := event.Key()
+			if err != nil || key == nil || *key != "k" {
+				t.Fatalf("unexpected key %v, %v", key, err)
+			}
+			value, err := event.NewValue()
+			if err != nil || value == nil || *value != "string-key" {
+				t.Fatalf("unexpected value %v, %v", value, err)
+			}
+		})
 	}
 }

@@ -35,7 +35,7 @@ type listenerRegistry[K comparable, V any] struct {
 	filters    map[filters.Filter]*listenerGroup[K, V]
 	byID       map[int64]*listenerGroup[K, V]
 	flow       *listenerFlow
-	deliveries []func() // protected by flow.mu
+	deliveries []listenerDelivery[K, V] // protected by flow.mu
 }
 
 // All handles on a v1 stream share a receiver. A callback on one handle
@@ -230,20 +230,16 @@ func (bc *baseClient[K, V]) finishListener(ctx context.Context, group *listenerG
 	if cause := context.Cause(ctx); cause != nil {
 		err = cause
 	}
-	var deliverEarly func()
+	var early *listenerDelivery[K, V]
 	if err == nil {
 		if subscribe {
 			group.listeners[listener] = struct{}{}
 			group.lite = lite
 			if pending != nil && len(pending.events) > 0 {
-				deliverEarly = func() {
-					for i := range pending.events {
-						listener.dispatch(&pending.events[i])
-					}
-				}
+				early = &listenerDelivery[K, V]{listeners: []MapListener[K, V]{listener}, events: pending.events}
 				if !bc.isNearCacheListener(listener) {
-					r.enqueue(deliverEarly)
-					deliverEarly = nil
+					r.enqueue(*early)
+					early = nil
 				}
 			}
 		} else {
@@ -262,8 +258,8 @@ func (bc *baseClient[K, V]) finishListener(ctx context.Context, group *listenerG
 	r.mu.Unlock()
 
 	// Finish internal near-cache initialization before publishing the handle.
-	if deliverEarly != nil {
-		deliverEarly()
+	if early != nil {
+		early.dispatch()
 	}
 	return empty, err
 }
@@ -292,33 +288,51 @@ func (bc *baseClient[K, V]) isNearCacheListener(listener MapListener[K, V]) bool
 	return bc.nearCacheListener != nil && listener == bc.nearCacheListener.listener
 }
 
-// Queue ordinary callbacks in arrival order so a callback can issue a
-// listener request on the same stream. Only run a worker while there is work.
-// The caller holds mu. The worker never calls user code under that lock.
-func (r *listenerRegistry[K, V]) enqueue(deliver func()) {
+// A delivery owns the listener snapshot taken by the receiver. Keep typed
+// event data in the queue and perform the interface conversion in the worker.
+type listenerDelivery[K comparable, V any] struct {
+	listeners []MapListener[K, V]
+	events    []mapEvent[K, V]
+}
+
+func (d listenerDelivery[K, V]) dispatch() {
+	for i := range d.events {
+		for _, listener := range d.listeners {
+			// Values are lazily deserialized. Give each callback its own view.
+			event := d.events[i]
+			listener.dispatch(&event)
+		}
+	}
+}
+
+// Queue callbacks in arrival order so a callback can issue a listener
+// request on the same stream. Only run a worker while there is work.
+func (r *listenerRegistry[K, V]) enqueue(delivery listenerDelivery[K, V]) {
 	f := r.flow
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	r.deliveries = append(r.deliveries, deliver)
-	if len(r.deliveries) > 1 {
-		return
+	r.deliveries = append(r.deliveries, delivery)
+	if len(r.deliveries) == 1 {
+		go r.drain()
 	}
-	go func() {
-		f.mu.Lock()
-		for len(r.deliveries) != 0 {
-			next := r.deliveries[0]
-			f.mu.Unlock()
-			next()
-			f.mu.Lock()
-			r.deliveries[0] = nil
-			r.deliveries = r.deliveries[1:]
-			if f.space != nil && len(r.deliveries) == maxPendingEvents-1 {
-				f.space.Broadcast()
-			}
-		}
-		r.deliveries = nil
+}
+
+func (r *listenerRegistry[K, V]) drain() {
+	f := r.flow
+	f.mu.Lock()
+	for len(r.deliveries) != 0 {
+		next := r.deliveries[0]
 		f.mu.Unlock()
-	}()
+		next.dispatch()
+		f.mu.Lock()
+		r.deliveries[0] = listenerDelivery[K, V]{}
+		r.deliveries = r.deliveries[1:]
+		if f.space != nil && len(r.deliveries) == maxPendingEvents-1 {
+			f.space.Broadcast()
+		}
+	}
+	r.deliveries = nil
+	f.mu.Unlock()
 }
 
 func (bc *baseClient[K, V]) dispatchMapEvent(event *mapEvent[K, V], ids []int64) {
@@ -357,14 +371,7 @@ func (bc *baseClient[K, V]) dispatchMapEvent(event *mapEvent[K, V], ids []int64)
 		collect(r.byID[id])
 	}
 	if len(async) != 0 {
-		// Values are lazily deserialized. Give each callback its own view.
-		asyncEvent := *event
-		r.enqueue(func() {
-			for _, listener := range async {
-				copyEvent := asyncEvent
-				listener.dispatch(&copyEvent)
-			}
-		})
+		r.enqueue(listenerDelivery[K, V]{listeners: async, events: []mapEvent[K, V]{*event}})
 	}
 	r.mu.Unlock()
 	if nearCache != nil {
