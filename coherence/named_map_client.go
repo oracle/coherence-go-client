@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -937,6 +937,9 @@ func getNamedMap[K comparable, V any](session *Session, name string, sOpts *Sess
 		f(cacheOptions)
 	}
 
+	if cacheOptions.NearCacheOptions != nil && format == "pof" {
+		return nil, errPOFNearCache
+	}
 	err := ensureNearCacheOptions(cacheOptions.NearCacheOptions)
 	if err != nil {
 		return nil, err
@@ -1048,8 +1051,8 @@ func newBaseClient[K comparable, V any](session *Session, name string, format st
 		name:                 name,
 		sessionOpts:          sOpts,
 		format:               format,
-		keySerializer:        NewSerializer[K](format),
-		valueSerializer:      NewSerializer[V](format),
+		keySerializer:        sessionSerializer[K](session),
+		valueSerializer:      sessionSerializer[V](session),
 		mutex:                &sync.RWMutex{},
 		cacheOpts:            cOpts,
 		listeners:            newListenerRegistry[K, V](session),

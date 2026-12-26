@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2025, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -134,6 +134,9 @@ type Subscriber[V any] interface {
 // GetNamedTopic gets a [NamedTopic] of the generic type specified or if a topic already exists with the
 // same type parameters, it will return it otherwise it will create a new one.
 func GetNamedTopic[V any](ctx context.Context, session *Session, topicName string, options ...func(cache *topic.Options)) (NamedTopic[V], error) {
+	if session.sessOpts.Format == "pof" {
+		return nil, errPOFMessaging
+	}
 	var (
 		existingTopic interface{}
 		ok            bool
@@ -991,6 +994,10 @@ func (m *streamManagerV1) publishToTopic(ctx context.Context, proxyID int32, pub
 }
 
 func ensureV1StreamManagerTopics(session *Session) error {
+	// The package-level publisher and subscriber functions also open streams.
+	if session.sessOpts.Format == "pof" {
+		return errPOFMessaging
+	}
 	session.connectMutex.Lock()
 	defer session.connectMutex.Unlock()
 	if session.v1StreamManagerTopics == nil {

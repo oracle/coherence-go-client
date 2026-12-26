@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024 Oracle and/or its affiliates.
+ * Copyright (c) 2024, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -118,6 +118,9 @@ type namedQueue[V any] struct {
 
 // GetNamedQueue returns a new [NamedQueue].
 func GetNamedQueue[V any](ctx context.Context, session *Session, queueName string, queueType NamedQueueType) (NamedQueue[V], error) {
+	if session.sessOpts.Format == "pof" {
+		return nil, errPOFMessaging
+	}
 	var (
 		existingQueue interface{}
 		ok            bool

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -13,8 +13,10 @@ import (
 	"errors"
 	"fmt"
 	"github.com/google/uuid"
+	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
@@ -29,9 +31,11 @@ import (
 	"time"
 )
 
-// ErrInvalidFormat indicates that the serialization format can only be JSON.
 var (
-	ErrInvalidFormat             = errors.New("format can only be 'json'")
+	errPOFMessaging = fmt.Errorf("%w: queues, deques and topics", pof.ErrUnsupported)
+	errPOFNearCache = fmt.Errorf("%w: near-cache listener filters", pof.ErrUnsupported)
+	// ErrInvalidFormat indicates an unsupported session serialization format.
+	ErrInvalidFormat             = errors.New("format must be 'json' or 'pof'")
 	ErrInvalidNearCache          = errors.New("you must specify at least one near cache option")
 	ErrInvalidNearCacheWithTTL   = errors.New("when using TTL for near cache you can only specify highUnits or highUnitsMemory")
 	ErrInvalidNearCacheTTL       = errors.New("minimum near cache TTL is 1/4 of a second")
@@ -60,6 +64,7 @@ type Session struct {
 	dialOptions       []grpc.DialOption
 	closed            bool
 	genericSerializer Serializer[any]
+	pofCodec          *pof.Codec
 	// mapMutex serializes handle creation and release. The event receiver
 	// uses only clientMutex so it can run while a constructor awaits an ack.
 	mapMutex              sync.RWMutex
@@ -96,6 +101,7 @@ type SessionOptions struct {
 	Address            string
 	Scope              string
 	Format             string
+	POFRegistry        *pof.Registry
 	ClientCertPath     string
 	ClientKeyPath      string
 	CaCertPath         string
@@ -235,11 +241,13 @@ func NewSession(ctx context.Context, options ...func(session *SessionOptions)) (
 		f(session.sessOpts)
 	}
 
-	if session.sessOpts.Format != defaultFormat {
+	if session.sessOpts.Format == "pof" {
+		session.pofCodec = pof.NewCodec(session.sessOpts.POFRegistry)
+	} else if session.sessOpts.Format != defaultFormat {
 		return nil, ErrInvalidFormat
 	}
 
-	session.genericSerializer = NewSerializer[any](session.sessOpts.Format)
+	session.genericSerializer = sessionSerializer[any](session)
 
 	// if no address option sent in then use the env or defaults
 	if session.sessOpts.Address == "" {
@@ -326,7 +334,13 @@ func WithAddress(host string) func(sessionOptions *SessionOptions) {
 	}
 }
 
-// WithFormat returns a function to set the format for a session. Currently, only "json" is supported.
+// WithPOFRegistry sets the application types for a POF session. Use it
+// alongside WithFormat("pof"). NewSession snapshots the registry.
+func WithPOFRegistry(registry *pof.Registry) func(*SessionOptions) {
+	return func(s *SessionOptions) { s.POFRegistry = registry }
+}
+
+// WithFormat selects the session serializer, "json" (default) or "pof".
 func WithFormat(format string) func(sessionOptions *SessionOptions) {
 	return func(s *SessionOptions) {
 		s.Format = format
@@ -513,6 +527,21 @@ func (s *Session) GetReadyTimeout() time.Duration {
 	return s.sessOpts.ReadyTimeout
 }
 
+func missingV1Service(err error) bool {
+	st, ok := status.FromError(err)
+	if !ok || st.Code() != codes.Unimplemented {
+		return false
+	}
+	switch st.Message() {
+	case "Method not found: coherence.proxy.v1.ProxyService/subChannel",
+		"unknown service coherence.proxy.v1.ProxyService",
+		"unknown method subChannel for service coherence.proxy.v1.ProxyService",
+		"method SubChannel not implemented":
+		return true
+	}
+	return false
+}
+
 // ensureConnection ensures a session has a valid connection
 func (s *Session) ensureConnection() error {
 	s.connectMutex.Lock()
@@ -577,14 +606,15 @@ func (s *Session) ensureConnection() error {
 		s.v1StreamManagerCache = manager
 		apiMessage = fmt.Sprintf(" %v", manager)
 	} else {
-		// check if this is a gRPC status error
-		if sts, ok := status.FromError(err1); ok {
-			if sts.Message() == "Method not found: coherence.proxy.v1.ProxyService/subChannel" {
-				s.debug("error connecting to session via v1, falling back to v0: %v", err1)
-			} else {
-				s.debug("received a different gRPC error: %v", err1)
-			}
+		// POF may only fall back when the v1 endpoint is absent. A proxy can
+		// also return Unimplemented for an unsupported serializer.
+		// Keep historical fallback behavior for JSON sessions.
+		if s.sessOpts.Format == "pof" && !missingV1Service(err1) {
+			_ = conn.Close()
+			s.closed = true
+			return fmt.Errorf("initialize POF session: %w", err1)
 		}
+		s.debug("error connecting to session via v1, falling back to v0: %v", err1)
 	}
 
 	logMessage(INFO, "Session [%s] connected to [%s]%s", s.sessionID, s.sessOpts.Address, apiMessage)

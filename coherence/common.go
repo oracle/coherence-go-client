@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -582,23 +582,28 @@ func executeGet[K comparable, V any](ctx context.Context, bc *baseClient[K, V], 
 	return nil, nil
 }
 
-// executeGet executes the GetAll operation against a baseClient.
+// A serializer can reject a key or control object before a streaming RPC
+// starts. Queue its sole error so the caller can receive it after we return.
+func failedStream[T any](failure T) <-chan T {
+	ch := make(chan T, 1)
+	ch <- failure
+	close(ch)
+	return ch
+}
+
+// executeGetAll retrieves entries for the supplied keys.
 func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V], keys []K) <-chan *StreamedEntry[K, V] {
 	var (
 		err              = bc.ensureClientConnection()
 		binKeys          = make([][]byte, 0)
-		ch               = make(chan *StreamedEntry[K, V])
 		nearCache        = bc.nearCache
 		nearCacheEntries = make(map[K]*V) // entries found in near cache
 		finalKeys        []K
 	)
 
 	if err != nil {
-		ch <- &StreamedEntry[K, V]{Err: err}
-		return ch
+		return failedStream(&StreamedEntry[K, V]{Err: err})
 	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
 
 	// if we have a near cache and size > 0 then check to see if we can get any of
 	// the keys and values from the near cache
@@ -629,10 +634,11 @@ func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 	// serialize the array of keys
 	binKeys, err = serializeKeys[K](bc.keySerializer, finalKeys)
 	if err != nil {
-		ch <- &StreamedEntry[K, V]{Err: err}
-		return ch
+		return failedStream(&StreamedEntry[K, V]{Err: err})
 	}
 
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	ch := make(chan *StreamedEntry[K, V])
 	go func() {
 		defer func() {
 			// catch panic of closed channel read in rare circumstances
@@ -658,7 +664,7 @@ func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 		}
 
 		if bc.session.GetProtocolVersion() > 0 {
-			executeGetAllV1(ctx, bc, binKeys, ch)
+			executeGetAllV1(newCtx, bc, binKeys, ch)
 			close(ch)
 			return
 		}
@@ -721,8 +727,16 @@ func executeGetAllV1[K comparable, V any](ctx context.Context, bc *baseClient[K,
 	chGetAll, err := bc.session.v1StreamManagerCache.getAll(ctx, bc.name, binKeys)
 	if err != nil {
 		ch <- &StreamedEntry[K, V]{Err: err}
-		close(ch)
+		return
 	}
+
+	// A schema mismatch can stop decoding before the final entry. Keep
+	// receiving until the RPC finishes so the shared v1 receiver can
+	// deliver responses to subsequent requests on the same session.
+	defer func() {
+		for range chGetAll {
+		}
+	}()
 
 	var (
 		key   *K
@@ -732,19 +746,16 @@ func executeGetAllV1[K comparable, V any](ctx context.Context, bc *baseClient[K,
 	for v := range chGetAll {
 		if v.Err != nil {
 			ch <- &StreamedEntry[K, V]{Err: v.Err}
-			close(ch)
 			return
 		}
 
 		// deserialize key and value
 		if key, err = bc.keySerializer.Deserialize(v.Key); err != nil {
 			ch <- &StreamedEntry[K, V]{Err: err}
-			close(ch)
 			return
 		}
 		if value, err = bc.valueSerializer.Deserialize(v.Value); err != nil {
 			ch <- &StreamedEntry[K, V]{Err: err}
-			close(ch)
 			return
 		}
 
@@ -882,7 +893,7 @@ func getStreamedEntry[K comparable, V any, R any](bc *baseClient[K, V], chRespon
 		}
 
 		// deserialize key and value
-		resultSerializer := NewSerializer[R](bc.format)
+		resultSerializer := sessionSerializer[R](bc.session)
 		if value, err = resultSerializer.Deserialize(v.Value); err != nil {
 			chResponse <- &StreamedEntry[K, R]{Err: err}
 			return
@@ -921,7 +932,7 @@ func getStreamedValuesWithEntry[K comparable, V any, R any](bc *baseClient[K, V]
 		}
 
 		// deserialize the result only
-		resultSerializer := NewSerializer[R](bc.format)
+		resultSerializer := sessionSerializer[R](bc.session)
 		if value, err = resultSerializer.Deserialize(v.Value); err != nil {
 			chResponse <- &StreamedValue[R]{Err: err}
 			return
@@ -948,7 +959,7 @@ func getStreamedValuesWithValue[K comparable, V any, R any](bc *baseClient[K, V]
 		}
 
 		// deserialize the result only
-		resultSerializer := NewSerializer[R](bc.format)
+		resultSerializer := sessionSerializer[R](bc.session)
 		if value, err = resultSerializer.Deserialize(v.Value); err != nil {
 			chResponse <- &StreamedValue[R]{Err: err}
 			return
@@ -989,7 +1000,7 @@ func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClien
 		binFilter        = make([]byte, 0)
 		binAggregator    []byte
 		result           *wrapperspb.BytesValue
-		resultSerializer = NewSerializer[R](bc.format)
+		resultSerializer = sessionSerializer[R](bc.session)
 		zeroValue        *R
 		keysLen          = len(keys)
 	)
@@ -1080,7 +1091,7 @@ func executeInvoke[K comparable, V any, R any](ctx context.Context, bc *baseClie
 		binKey           []byte
 		binProcessor     []byte
 		result           *wrapperspb.BytesValue
-		resultSerializer = NewSerializer[R](bc.format)
+		resultSerializer = sessionSerializer[R](bc.session)
 		zeroValue        *R
 	)
 	if err != nil {
@@ -1148,35 +1159,30 @@ func executeInvokeAllFilterOrKeys[K comparable, V any, R any](ctx context.Contex
 		binFilter    = make([]byte, 0)
 		binProcessor = make([]byte, 0)
 		binKeys      = make([][]byte, 0)
-		ch           = make(chan *StreamedEntry[K, R])
 	)
 
 	if err != nil {
-		ch <- &StreamedEntry[K, R]{Err: err}
-		return ch
+		return failedStream(&StreamedEntry[K, R]{Err: err})
 	}
 
-	newCtx, cancel := bc.session.ensureContext(ctx)
-
 	if binProcessor, err = bc.session.genericSerializer.Serialize(proc); err != nil {
-		ch <- &StreamedEntry[K, R]{Err: err}
-		return ch
+		return failedStream(&StreamedEntry[K, R]{Err: err})
 	}
 
 	if fltr != nil {
 		if binFilter, err = bc.session.genericSerializer.Serialize(fltr); err != nil {
-			ch <- &StreamedEntry[K, R]{Err: err}
-			return ch
+			return failedStream(&StreamedEntry[K, R]{Err: err})
 		}
 	}
 	if len(keys) > 0 {
 		// serialize the array of keys
 		if binKeys, err = serializeKeys[K](bc.keySerializer, keys); err != nil {
-			ch <- &StreamedEntry[K, R]{Err: err}
-			return ch
+			return failedStream(&StreamedEntry[K, R]{Err: err})
 		}
 	}
 
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	ch := make(chan *StreamedEntry[K, R])
 	go func() {
 		defer func() {
 			// catch panic of closed channel read in rare circumstances
@@ -1199,7 +1205,7 @@ func executeInvokeAllFilterOrKeys[K comparable, V any, R any](ctx context.Contex
 		request := pb.InvokeAllRequest{Cache: bc.name, Filter: binFilter, Keys: binKeys,
 			Processor: binProcessor, Format: bc.format, Scope: bc.sessionOpts.Scope}
 		valuesClient, err1 := bc.client.InvokeAll(newCtx, &request)
-		resultSerializer := NewSerializer[R](bc.format)
+		resultSerializer := sessionSerializer[R](bc.session)
 
 		if err1 != nil {
 			ch <- &StreamedEntry[K, R]{Err: err1}
@@ -1296,25 +1302,22 @@ func executeKeySetFilter[K comparable, V any](ctx context.Context, bc *baseClien
 	var (
 		err       = bc.ensureClientConnection()
 		binFilter = make([]byte, 0)
-		ch        = make(chan *StreamedKey[K])
 	)
 
 	if err != nil {
-		ch <- &StreamedKey[K]{Err: err}
-		return ch
+		return failedStream(&StreamedKey[K]{Err: err})
 	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
 
 	if fltr == nil {
 		fltr = filters.Always()
 	}
 	binFilter, err = bc.session.genericSerializer.Serialize(fltr)
 	if err != nil {
-		ch <- &StreamedKey[K]{Err: err}
-		return ch
+		return failedStream(&StreamedKey[K]{Err: err})
 	}
 
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	ch := make(chan *StreamedKey[K])
 	go func() {
 		defer func() {
 			// catch panic of closed channel read in rare circumstances
@@ -1888,33 +1891,29 @@ func executeEntrySetFilter[K comparable, V any, E any](ctx context.Context, bc *
 		err           = bc.ensureClientConnection()
 		binFilter     = make([]byte, 0)
 		binComparator = make([]byte, 0)
-		ch            = make(chan *StreamedEntry[K, V])
 	)
 
 	if err != nil {
-		ch <- &StreamedEntry[K, V]{Err: err}
-		return ch
+		return failedStream(&StreamedEntry[K, V]{Err: err})
 	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
 
 	if fltr == nil {
 		fltr = filters.Always()
 	}
 	binFilter, err = bc.session.genericSerializer.Serialize(fltr)
 	if err != nil {
-		ch <- &StreamedEntry[K, V]{Err: err}
-		return ch
+		return failedStream(&StreamedEntry[K, V]{Err: err})
 	}
 
 	if comparator != nil {
 		binComparator, err = bc.session.genericSerializer.Serialize(comparator)
 		if err != nil {
-			ch <- &StreamedEntry[K, V]{Err: err}
-			return ch
+			return failedStream(&StreamedEntry[K, V]{Err: err})
 		}
 	}
 
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	ch := make(chan *StreamedEntry[K, V])
 	go func() {
 		defer func() {
 			// catch panic of closed channel read in rare circumstances
@@ -1989,33 +1988,29 @@ func executeValues[K comparable, V any, E any](ctx context.Context, bc *baseClie
 		err           = bc.ensureClientConnection()
 		binFilter     = make([]byte, 0)
 		binComparator = make([]byte, 0)
-		ch            = make(chan *StreamedValue[V])
 	)
 
 	if err != nil {
-		ch <- &StreamedValue[V]{Err: err}
-		return ch
+		return failedStream(&StreamedValue[V]{Err: err})
 	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
 
 	if fltr == nil {
 		fltr = filters.Always()
 	}
 	binFilter, err = bc.session.genericSerializer.Serialize(fltr)
 	if err != nil {
-		ch <- &StreamedValue[V]{Err: err}
-		return ch
+		return failedStream(&StreamedValue[V]{Err: err})
 	}
 
 	if comparator != nil {
 		binComparator, err = bc.session.genericSerializer.Serialize(comparator)
 		if err != nil {
-			ch <- &StreamedValue[V]{Err: err}
-			return ch
+			return failedStream(&StreamedValue[V]{Err: err})
 		}
 	}
 
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	ch := make(chan *StreamedValue[V])
 	go func() {
 		defer func() {
 			// catch panic of closed channel read in rare circumstances

@@ -19,6 +19,26 @@ jobs:
   releases:
     uses: ./.github/workflows/coherence-releases.yaml
 
+  native-pof:
+    name: Native POF / Go ${{ matrix.go-version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        go-version: [1.26.x, 1.27.x]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
+        with:
+          go-version: ${{ matrix.go-version }}
+          cache-dependency-path: |
+            go.sum
+            test/go.sum
+      - name: Verify Java wire vectors and session negotiation
+        run: |
+          go test -race ./internal/pofvectors ./coherence/pof
+          go -C test test -race ./pof/...
+
   startup:
     name: Server startup ${{ matrix.release.version }}
     needs: releases
