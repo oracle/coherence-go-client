@@ -18,6 +18,7 @@ type reader struct {
 	data         []byte
 	codec        *Codec
 	validateOnly bool
+	aggregate    bool
 	budget
 }
 
@@ -32,10 +33,15 @@ func decodeRaw(data []byte, codec *Codec) (any, error) {
 // Validation walks lengths, tags, properties and nested values without
 // allocating the application data structures or copying opaque payloads.
 func readRoot(data []byte, codec *Codec, validateOnly bool) (any, error) {
-	if len(data) > maxBytes {
+	r := reader{data: data, codec: codec, validateOnly: validateOnly}
+	return r.root()
+}
+
+func (r *reader) root() (any, error) {
+	if len(r.data) > maxBytes {
 		return nil, errLimit
 	}
-	r := reader{data: data, codec: codec, validateOnly: validateOnly, budget: budget{remaining: maxItems - 1}}
+	r.remaining = maxItems - 1
 	result, err := r.value(0)
 	if err != nil {
 		return nil, err
@@ -107,6 +113,11 @@ func (r *reader) value(depth int) (any, error) {
 		return "", nil
 	case vEmptyCollection:
 		return []any{}, nil
+	case tDecimal32, tDecimal64, tDecimal128:
+		if !r.aggregate {
+			return nil, &UnsupportedTypeError{id}
+		}
+		return r.decimal(id)
 	case tBoolean:
 		v, err := r.int32()
 		if err != nil {
@@ -174,7 +185,7 @@ func (r *reader) value(depth int) (any, error) {
 	case tUniformArray:
 		return r.array()
 	case tCollection, tArray:
-		if id == tArray && !r.validateOnly {
+		if id == tArray && !r.validateOnly && !r.aggregate {
 			return nil, &UnsupportedTypeError{id}
 		}
 		n, err := r.count(1)
@@ -190,6 +201,9 @@ func (r *reader) value(depth int) (any, error) {
 			if err != nil {
 				return nil, err
 			}
+		}
+		if id == tArray {
+			return ResultArray(values), nil
 		}
 		return values, nil
 	case tMap:
@@ -281,7 +295,7 @@ func (r *reader) object(id int32, depth int) (any, error) {
 		return nil, errInvalid
 	}
 	obj := object{typeID: id, version: version}
-	if depth == 0 && r.codec != nil {
+	if (depth == 0 || r.aggregate) && r.codec != nil {
 		if reg, ok := r.codec.byID[id]; ok && reg.lastIndex >= 0 {
 			obj.evolution = Evolution{typeID: id, version: reg.version, lastIndex: reg.lastIndex, dataVersion: version}
 		}

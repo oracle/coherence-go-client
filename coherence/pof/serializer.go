@@ -70,23 +70,9 @@ func (s Serializer[T]) Deserialize(data []byte) (*T, error) {
 		return nil, nil
 	}
 	if obj, ok := v.(object); ok {
-		if s.codec == nil {
-			return nil, &UnsupportedTypeError{obj.typeID}
-		}
-		reg, found := s.codec.byID[obj.typeID]
-		if !found {
-			return nil, &UnsupportedTypeError{obj.typeID}
-		}
-		if !reg.typ.AssignableTo(reflect.TypeFor[T]()) {
-			return nil, fmt.Errorf("%w: type %d is %v, expected %v", errInvalid, obj.typeID, reg.typ, reflect.TypeFor[T]())
-		}
-		if obj.version > reg.version && reg.lastIndex < 0 {
-			return nil, fmt.Errorf("%w: type %d version %d exceeds registered version %d", ErrUnsupported, obj.typeID, obj.version, reg.version)
-		}
-		r := Reader{obj: obj}
-		v = reg.read(&r)
-		if r.err != nil {
-			return nil, r.err
+		v, err = s.codec.readObject(obj, reflect.TypeFor[T]())
+		if err != nil {
+			return nil, err
 		}
 	}
 	result, err := as[T](v)
@@ -94,6 +80,28 @@ func (s Serializer[T]) Deserialize(data []byte) (*T, error) {
 		return nil, err
 	}
 	return &result, nil
+}
+
+func (c *Codec) readObject(obj object, want reflect.Type) (any, error) {
+	if c == nil {
+		return nil, &UnsupportedTypeError{obj.typeID}
+	}
+	reg, found := c.byID[obj.typeID]
+	if !found {
+		return nil, &UnsupportedTypeError{obj.typeID}
+	}
+	if !reg.typ.AssignableTo(want) {
+		return nil, fmt.Errorf("%w: type %d is %v, expected %v", errInvalid, obj.typeID, reg.typ, want)
+	}
+	if obj.version > reg.version && reg.lastIndex < 0 {
+		return nil, fmt.Errorf("%w: type %d version %d exceeds registered version %d", ErrUnsupported, obj.typeID, obj.version, reg.version)
+	}
+	r := Reader{obj: obj}
+	v := reg.read(&r)
+	if r.err != nil {
+		return nil, r.err
+	}
+	return v, nil
 }
 
 func as[T any](v any) (T, error) {

@@ -34,6 +34,11 @@ type Keys []any
 // These primitive properties omit defaults, unlike boxed writeObject operands.
 type PrimitiveBool bool
 type PrimitiveChar rune
+type PrimitiveInt int32
+type PrimitiveLong int64
+
+// Omit reserves an unused property index. A nil field is a boxed null.
+type Omit struct{}
 
 // Children preserves constructor order and defers recursive encoding.
 func Children[T any](children []T) Array {

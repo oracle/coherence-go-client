@@ -21,6 +21,9 @@ const (
 	tInt64           = -3
 	tFloat32         = -5
 	tFloat64         = -6
+	tDecimal32       = -8
+	tDecimal64       = -9
+	tDecimal128      = -10
 	tBoolean         = -11
 	tOctet           = -12
 	tOctetString     = -13

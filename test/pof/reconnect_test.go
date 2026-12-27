@@ -27,12 +27,13 @@ import (
 type restartProxy struct {
 	v0.UnimplementedNamedCacheServiceServer
 	v1.UnimplementedProxyServiceServer
-	baseID   int32
-	streams  atomic.Int32
-	pages    atomic.Int32
-	queries  chan scriptedQuery
-	invokes  chan scriptedInvoke
-	controls chan []byte
+	baseID     int32
+	streams    atomic.Int32
+	pages      atomic.Int32
+	queries    chan scriptedQuery
+	invokes    chan scriptedInvoke
+	controls   chan []byte
+	aggregates chan []byte
 }
 
 func updateFor(scope string) *v1.MapEventMessage {
@@ -112,6 +113,8 @@ func (p *restartProxy) SubChannel(stream v1.ProxyService_SubChannelServer) error
 			err = sendCacheResponse(stream, req.Id, &v1.NamedCacheResponse{CacheId: nextID})
 		case v1.NamedCacheRequestType_MapListener:
 			err = p.sendUpdate(stream, init.Scope, op)
+		case v1.NamedCacheRequestType_Aggregate:
+			err = p.aggregateV1(stream, req.Id, op)
 		case v1.NamedCacheRequestType_Invoke:
 			if err = p.invokeV1(stream, req.Id, init.Scope, op); err != nil {
 				return err
@@ -172,7 +175,7 @@ func startProxy(t *testing.T, address string, protocol int32, baseID int32) (str
 		t.Fatal(err)
 	}
 	server := grpc.NewServer()
-	proxy := &restartProxy{baseID: baseID, queries: make(chan scriptedQuery, 8), invokes: make(chan scriptedInvoke, 1), controls: make(chan []byte, 1)}
+	proxy := &restartProxy{baseID: baseID, queries: make(chan scriptedQuery, 8), invokes: make(chan scriptedInvoke, 1), controls: make(chan []byte, 1), aggregates: make(chan []byte, 1)}
 	v0.RegisterNamedCacheServiceServer(server, proxy)
 	if protocol == 1 {
 		v1.RegisterProxyServiceServer(server, proxy)
