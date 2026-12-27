@@ -142,8 +142,8 @@ class alias cannot register a POF control. Use `errors.Is` to check the error.
 
 | Package | Supported constructors | Remaining constructors and compositions |
 | --- | --- | --- |
-| Filters | `Always`, `Never`, `Present`, `Equal`, `NotEqual`, `Greater`, `GreaterEqual`, `Less`, `LessEqual`, `Between` (inclusive), `BetweenExclusive`, `IsNil`, `IsNotNil`, `In`, `All`, `Any`, `And`, `Or`, `Xor`, `Not`, `InKeySet` (outermost query only), `NewEventFilter`, `NewEventFilterFromFilter`, `NewEventFilterFromMask` | `Contains`, `ContainsAll`, `ContainsAny`, `Like`, `Regex`, `AssociatedWith` |
-| Extractors | `Identity`, `Universal`, `Chained`, `Extract` | `Multi` |
+| Filters | `Always`, `Never`, `Present`, `Equal`, `NotEqual`, `Greater`, `GreaterEqual`, `Less`, `LessEqual`, `Between` (inclusive), `BetweenExclusive`, `IsNil`, `IsNotNil`, `In`, `Contains`, `ContainsAll`, `ContainsAny`, `Like`, `LikeWithEscape`, `Regex`, `All`, `Any`, `And`, `Or`, `Xor`, `Not`, `InKeySet` (outermost query only), `NewEventFilter`, `NewEventFilterFromFilter`, `NewEventFilterFromMask` | `AssociatedWith` |
+| Extractors | `Identity`, `Universal`, `Chained`, `Extract`, `Multi` | Parameterized extractors |
 | Comparators | `Safe` (natural order), `ExtractorComparator`, `NewSafeComparator` | Custom comparators |
 | Processors | `Extractor`, `ExtractWith` | `ConditionalPut`, `ConditionalPutAll`, `ConditionalRemove`, `Increment`, `Multiply`, `Preload`, `Touch`, `Update`, `InvokeAccessor`, `InvokeMutator`, `VersionedPut`, `VersionedPutAll`, `When`, `AndThen` |
 | Aggregators | `Count` | `Average`, `Distinct`, `GroupBy`, `Max`, `Min`, `Priority`, `QueryRecorder`, `Reducer`, `Sum`, `TopN`, `AndThen` |
@@ -156,6 +156,33 @@ API's `int64`. For example, the S2 Account balance is a Java Long.
 balance := extractors.Extract[int64]("balance")
 n, err := coherence.AggregateFilter(ctx, cache, filters.Greater(balance, 60), aggregators.Count())
 ```
+
+The same `Contains`, `ContainsAll` and `ContainsAny` builders query Java
+collections and object arrays. Pass the individual comparison values as
+arguments. For example, `filters.ContainsAny[any](extractors.Identity[any](),
+int32(0), int64(1))` matches a Java Integer zero or a Long one. An empty
+operand list matches every collection for `ContainsAll` and none for
+`ContainsAny`.
+
+`Like` uses no escape character. `LikeWithEscape` takes a single Go rune that
+fits in a non-surrogate Java char. Zero disables escaping and `'0'` means the
+literal digit. `Regex` takes a Java pattern string. The server evaluates
+patterns. Arbitrary Go callbacks, Java PredicateFilter and UniversalExtractor
+arguments have no POF binding.
+
+```go
+owner := extractors.Extract[string]("owner")
+match := filters.LikeWithEscape(owner, "Ada!_%", '!', true) // literal underscore
+fields := extractors.Multi("owner,balance")
+query := match.And(filters.Contains[any](fields, int64(42)))
+keys := cache.KeySetFilter(ctx, query)
+```
+
+Use `processors.ExtractWith(fields)` with a `[]any` result to project the
+properties in order. The wire extractor contains an array of child controls.
+The result is a collection that preserves each value's numeric width and
+nulls. A missing key returns a nil element per property. An unknown property
+on an existing Account returns a server error.
 
 Use `extractors.ExtractorComparator(balance, true)` for ascending order and
 `false` for descending order. [Java proxy issue #228](https://github.com/oracle/coherence/issues/228)
@@ -171,6 +198,15 @@ JDK 21, use `java -cp "$(cat "$work/cp")" ControlFixtures.java > controls.hex`
 with the CE classpath below. [The offline test](controls_test.go) verifies
 SHA-256 `5c47e24004e43becf5e939018888e98d4de5cf07ca5077c0f5da436244115be9`
 and compares every frame with the Go constructors.
+
+The [18 query frames](testdata/query.hex) come from
+[QueryFixtures.java](https://github.com/oracle/coherence-py-client/blob/42dd7883e53234c5b60bf84bddb325009a31e0de/tests/fixtures/pof/QueryFixtures.java).
+Reproduce them with `java -cp "$(cat "$work/cp")" QueryFixtures.java > query.hex`.
+[Request checks](query_controls_test.go) verify SHA-256
+`ec1006fe5dc1425f7457ea040085799e07d99cdbef852485fd765926b442f746`,
+compare v0 and v1 query, index and processor fields, and decode a Java projection.
+[Live checks](query_controls_live_test.go) use Go collections and arrays
+inserted by the Java storage member on both storage formats.
 
 ## Cache keys
 

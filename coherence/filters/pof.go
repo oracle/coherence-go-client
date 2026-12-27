@@ -31,12 +31,35 @@ func (f *lessEqualsFilter[V]) POFControl() ctl.Object {
 }
 func (f *isNilFilter[V]) POFControl() ctl.Object    { return ctl.New(74, ctl.Nested(f.Extractor), nil) }
 func (f *isNotNilFilter[V]) POFControl() ctl.Object { return ctl.New(73, ctl.Nested(f.Extractor), nil) }
+func (f *containsFilter[V]) POFControl() ctl.Object {
+	return ctl.New(67, ctl.Nested(f.Extractor), f.Value)
+}
+func (f *containsAllFilter[V]) POFControl() ctl.Object {
+	return f.collectionControl(65)
+}
+func (f *containsAnyFilter[V]) POFControl() ctl.Object {
+	return f.collectionControl(66)
+}
+func (f *likeFilter[V]) POFControl() ctl.Object {
+	if !f.EscapeChar.valid() {
+		return ctl.Object{}
+	}
+	return ctl.New(77, ctl.Nested(f.Extractor), f.Value, ctl.PrimitiveBool(f.IgnoreCase), ctl.PrimitiveChar(f.EscapeChar))
+}
+func (f *regExFilter[T, E]) POFControl() ctl.Object {
+	return ctl.New(201, ctl.Nested(f.Extractor), f.Value)
+}
 func (f *inFilter[V]) POFControl() ctl.Object {
+	return f.collectionControl(71)
+}
+
+// The operands are always a collection, even when matching a Java Object[].
+func (f *comparisonFilterValues[V]) collectionControl(id int32) ctl.Object {
 	values := make([]any, len(f.Value))
 	for i, v := range f.Value {
 		values[i] = v
 	}
-	return ctl.New(71, ctl.Nested(f.Extractor), values)
+	return ctl.New(id, ctl.Nested(f.Extractor), values)
 }
 func (f *inKeySetFilter) POFControl() ctl.Object {
 	return ctl.New(72, ctl.Nested(f.Filter), ctl.Keys(f.Keys))

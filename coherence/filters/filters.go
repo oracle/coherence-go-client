@@ -7,7 +7,9 @@
 package filters
 
 import (
+	"encoding/json"
 	"fmt"
+	"unicode/utf8"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 )
@@ -131,7 +133,7 @@ func In[V any](extractor extractors.ValueExtractor[any, V], values []V) Filter {
 	return newInFilter[V](extractor, values)
 }
 
-// Like creates a filter compares the result of a method invocation based on the provided
+// Like creates a filter that compares the result of a method invocation based on the provided
 // property with a value for pattern match. A pattern can include regular characters
 // and wildcard characters '_' and '%'.
 //
@@ -141,6 +143,15 @@ func In[V any](extractor extractors.ValueExtractor[any, V], values []V) Filter {
 // matched with any string fragment of zero or more characters.
 func Like(extractor extractors.ValueExtractor[any, string], pattern string, ignoreCase bool) Filter {
 	return newLikeFilter(extractor, pattern, ignoreCase)
+}
+
+// LikeWithEscape is Like with an explicit escape character for literal '%' and
+// '_'. Use zero for no escape. A Java char must fit in one non-surrogate UTF-16
+// code unit. Invalid escapes fail during request serialization.
+func LikeWithEscape(extractor extractors.ValueExtractor[any, string], pattern string, escape rune, ignoreCase bool) Filter {
+	f := newLikeFilter(extractor, pattern, ignoreCase)
+	f.EscapeChar = escapeChar(escape)
+	return f
 }
 
 // IsNil creates a Filter which compares the result of a method invocation with nil.
@@ -593,12 +604,23 @@ func newLessFilter[V comparable](extractor extractors.ValueExtractor[any, V], va
 	return lf
 }
 
-type likeFilter[V string] struct {
-	*comparisonFilter[V]
-	IgnoreCase bool `json:"ignoreCase"`
+type escapeChar rune
+
+func (c escapeChar) valid() bool { return c <= 0xffff && utf8.ValidRune(rune(c)) }
+
+func (c escapeChar) MarshalJSON() ([]byte, error) {
+	if !c.valid() {
+		return nil, fmt.Errorf("invalid Like escape character %U", c)
+	}
+	return json.Marshal(string(c))
 }
 
-// newEqualsFilter extracts a value for a Filter.
+type likeFilter[V string] struct {
+	*comparisonFilter[V]
+	IgnoreCase bool       `json:"ignoreCase"`
+	EscapeChar escapeChar `json:"escapeChar,omitempty"`
+}
+
 func newLikeFilter[V string](extractor extractors.ValueExtractor[any, V], pattern V, ignoreCase bool) *likeFilter[V] {
 	ef := &likeFilter[V]{IgnoreCase: ignoreCase}
 	ef.comparisonFilter = newComparisonFilter[V](likeFilterType, extractor, pattern, ef)

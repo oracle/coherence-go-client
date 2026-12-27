@@ -30,6 +30,16 @@ public final class KeyPeer {
         var barrier = new SnapshotBarrier();
         LiveMemberFixture.run((factory, line) -> {
             String[] fields = line.split(" ");
+            if ("arrays".equals(fields[0]) && fields.length == 2
+                    && fields[1].matches("(pof|java)-query-[a-f0-9-]+")) {
+                // Exercise actual Object[] separately from Go's POF collections.
+                NamedCache<String, Object> cache = factory.ensureCache(fields[1], KeyPeer.class.getClassLoader());
+                cache.put("both", new Object[]{0, 1L, null});
+                cache.put("one", new Object[]{1L});
+                cache.put("int", new Object[]{1});
+                cache.put("empty", new Object[0]);
+                return "INTEROP ARRAYS " + cache.size();
+            }
             if ("account".equals(fields[0])) {
                 return accountExample(factory, fields[1], fields[2]);
             }

@@ -135,6 +135,21 @@ func (r *reader) value(depth int) (any, error) {
 			return nil, err
 		}
 		return math.Float64frombits(binary.BigEndian.Uint64(b)), nil
+	case tChar:
+		// Validate embedded control characters in raw and frozen predicates.
+		// A Java Character is not a Go int32 application value.
+		if !r.validateOnly {
+			return nil, &UnsupportedTypeError{id}
+		}
+		if !utf8.FullRune(r.data) {
+			return nil, errTruncated
+		}
+		ch, size := utf8.DecodeRune(r.data)
+		if (ch == utf8.RuneError && size == 1) || ch > 0xffff {
+			return nil, errInvalid
+		}
+		r.data = r.data[size:]
+		return nil, nil
 	case tString:
 		b, err := r.blob()
 		if err != nil {

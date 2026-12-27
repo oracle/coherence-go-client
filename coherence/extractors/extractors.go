@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -115,10 +115,11 @@ type chainedExtractor[T, E any] struct {
 
 type compositeExtractor[T, E any] struct {
 	abstractExtractor
-	Extractors []*ValueExtractor[T, E] `json:"extractors,omitempty"`
+	Extractors []ValueExtractor[T, E] `json:"extractors,omitempty"`
 }
 
-// Multi returns a value extractor that extracts multiple comma separated property values.
+// Multi extracts comma-separated properties in order. Use processors.ExtractWith
+// and a []any result to read a POF projection with mixed types and nulls.
 // Commonly used by aggregators such as the Reducer Aggregator. For example the following will
 // create an aggregator that will return an array of map[K][]any with the key and the name and
 // age attributes in a slice.
@@ -127,12 +128,11 @@ type compositeExtractor[T, E any] struct {
 func Multi(properties string) ValueExtractor[any, any] {
 	var (
 		fields     = strings.Split(properties, ",")
-		extractors = make([]*ValueExtractor[any, any], 0)
+		extractors = make([]ValueExtractor[any, any], 0, len(fields))
 	)
 
 	for _, field := range fields {
-		e := Extract[any](field)
-		extractors = append(extractors, &e)
+		extractors = append(extractors, Extract[any](field))
 	}
 	ue := &compositeExtractor[any, any]{
 		abstractExtractor: abstractExtractor{

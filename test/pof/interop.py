@@ -116,7 +116,7 @@ def main():
                        GO_POF_TEST_PROTOCOL=args.protocol, GO_POF_TEST_PEER="1")
             required = {"TestLivePOF", "TestLiveRawValues", "TestJavaSnapshotBarrier", "TestJavaKeyExchange",
                         "TestJavaAccountExample", "TestLivePOFEvolution", "TestLivePOFExpiry",
-                        "TestLiveSessionRouting", "TestLiveControls", "TestLiveNearPOF",
+                        "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLiveNearPOF",
                         "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
             pattern = "^(" + "|".join(sorted(required)) + ")$" if args.driver else (
                 "^Test(Live|JavaKeyExchange|JavaSnapshotBarrier|JavaAccountExample)"
@@ -132,7 +132,7 @@ def main():
                         if line.startswith("PEER "):
                             command = line.split()[1]
                             kind = {"exchange": "KEY", "snapshot": "SNAPSHOT", "recovery": "RECOVERY",
-                                    "account": "ACCOUNT"}[command]
+                                    "account": "ACCOUNT", "arrays": "ARRAYS"}[command]
                             reply = storage.request(line[5:].strip(), kind)
                             print(reply, file=process.stdin, flush=True)
                     if process.wait(timeout=10):
