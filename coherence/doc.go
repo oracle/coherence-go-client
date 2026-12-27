@@ -200,8 +200,14 @@ Assuming a very trivial [NamedMap] with integer keys and string values.
 	    log.Fatal(err)
 	}
 
-Note: Keys and values are serialized to JSON and stored in Coherence as a com.oracle.coherence.io.json.JsonObject.
-if you wish to store structs as native Java objects, then please see the section further down on "Serializing to Java Objects on the Server".
+The default session uses JSON. For a native POF map or cache, pass
+[WithFormat] with "pof" and [WithPOFRegistry] with your application
+registry when calling [NewSession]. Each session takes a snapshot of its
+registered types. Use the same Java type IDs, property indexes and numeric
+widths on both sides. A POF operation never falls back to JSON.
+
+See the [POF operation matrix] for supported types, controls and limitations,
+including how to roll out an evolvable Account reader before a new writer.
 
 # Working with structs
 
@@ -1012,6 +1018,7 @@ This example sets a 10 KiB budget using the default strategy's estimated sizes.
 	// print the near cache stats via String()
 	fmt.Println(namedMap.GetNearCacheStats())
 
+[POF operation matrix]: https://github.com/oracle/coherence-go-client/blob/main/test/pof/README.md#operation-matrix
 [Coherence Documentation]: https://docs.oracle.com/en/middleware/standalone/coherence/14.1.1.2206/develop-applications/introduction-coherence-caches.html
 [examples]: https://github.com/oracle/coherence-go-client/tree/main/examples
 [gRPC Proxy documentation]: https://docs.oracle.com/en/middleware/standalone/coherence/14.1.1.2206/develop-remote-clients/using-coherence-grpc-server.html

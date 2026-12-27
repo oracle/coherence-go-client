@@ -10,6 +10,95 @@ Pass `coherence.WithPOFRegistry(&registry)` to snapshot the application types
 registered with `pof.Register` or `pof.RegisterEvolvable`. See the
 [fixed Account mapping](driver/main.go) and [two-session evolution test](evolution_test.go).
 
+## Operation matrix
+
+The [split-member checks](#reproducing-the-split-member-checks) cover v0
+and v1 clients on CE 14.1.2-0-10, 15.1.1-0-6, 26.1.0-0-0, 26.10 and
+27.01-SNAPSHOT (local reference build 66). The CI artifacts identify the
+exact image and core JAR for each run. CE 14.1.1 has no gRPC proxy in the
+stock image and receives startup coverage only.
+
+| Operation in a POF session | v0 | v1 | What to expect |
+| --- | --- | --- | --- |
+| Map and cache [CRUD, conditional and bulk writes](routing_test.go) | Yes | Yes | Read previous values and check each streamed row for errors. |
+| [Key, entry and value pages](routing_test.go) | Yes | Yes | Decode keys and values using the session registry. Typed zero is a value. |
+| [Single-entry expiry](expiry_test.go) | Yes | Yes | NamedCache `WithExpiry` sets the default for `Put`. `PutWithExpiry` overrides it. |
+| Bulk expiry | No | No | A nonzero `PutAllWithExpiry` returns `coherence.ErrBulkExpiryUnsupported` or wraps it. Zero uses ordinary `PutAll` semantics. |
+| [External frames](binary_test.go) | Yes | Yes | Use `pof.RawValue` for values with typed keys. CRUD and bulk operations preserve POF frames on compatible storage. |
+| [Portable values](evolution_test.go) | Yes | Yes | Use a fixed or evolvable schema. Use only [stable keys](#cache-keys). |
+| [Queries, indexes and extraction](controls_live_test.go) | Subset | Subset | See [POF controls](#pof-controls). The result type must match Java's boxed width. |
+| Ordered property queries on the reference builds | Excluded | Java storage only | [Proxy sorting](https://github.com/oracle/coherence/issues/228) needs a fixed server for other cases. |
+| [Key and filter events](account_example_test.go) | Yes | Yes | Await registration and the actual event. The server may convert full values. |
+| Near cache, queues, deques, topics, publishers and subscribers | No | No | [Handle creation](negotiation_test.go) returns an error matching `pof.ErrUnsupported`. Use a separate JSON session for supported messaging and near-cache operations. |
+
+The format is session-wide. The client never retries an operation with JSON
+after a POF error. Use `errors.Is` to check unsupported operations. A proxy
+accepting the format does not validate the schema. The [wrong-registry
+test](fixture_test.go) negotiates POF and then fails to read a Java Long as
+a string.
+
+### Sharing an Account across Java and Go
+
+1. Agree on the type ID and property indexes before deploying readers.
+   The fixture uses 10002 for Account. The [Java class][account-class]
+   extends `AbstractEvolvable` and implements `EvolvablePortableObject`.
+   Version 1 has owner (String, index 0) and balance (long, index 1).
+   Version 2 appends currency (String, index 2).
+2. Put the class on each member's classpath and include this mapping in
+   the proxy and storage members' [POF configuration][account-config].
+   Keep the standard `coherence-pof-config.xml` include. The Java
+   storage control also requires a Java-serializable class.
+
+   ```xml
+   <user-type>
+       <type-id>10002</type-id>
+       <class-name>grpc.client.interop.conversion.Account</class-name>
+   </user-type>
+   ```
+
+3. Register the matching [Go reader and writer](evolution_test.go) before
+   creating a session. For v2, call `pof.RegisterEvolvable` with type ID
+   10002, version 2 and last known index 2. Use `int64` for balance and
+   `*string` for currency. After checking the registration error, pass
+   `coherence.WithFormat("pof")` and `coherence.WithPOFRegistry(&registry)`
+   to `coherence.NewSession` with your connection options.
+4. Deploy readers that tolerate missing currency and preserve unknown
+   properties before enabling v2 writers. Replace sessions to pick up a new
+   registry. The [round trip](evolution_test.go) edits balance through a v1
+   reader and verifies v2 still sees EUR. Keep existing property indexes
+   and types unchanged. Switching the client format does not migrate
+   existing cache contents.
+
+Run the [CI command below](#reproducing-the-split-member-checks) to exercise
+[the Go client](account_example_test.go) and [the Java peer](KeyPeer.java).
+Java writes Ada with balance 42 and currency EUR. Go queries balances above
+40, registers a key listener and observes Java's update from 42 to 43. Go
+then writes 44 and Java verifies it with a filtered query. The same test runs
+against POF and Java storage. Java storage requires conversion even when the
+client uses POF.
+
+[account-class]: https://github.com/oracle/coherence/blob/a2163b9e3d960a980196788d77a8d71c0c643625/prj/test/functional/grpc-client-tck/src/main/java/grpc/client/interop/conversion/Account.java
+[account-config]: https://github.com/oracle/coherence/blob/a2163b9e3d960a980196788d77a8d71c0c643625/prj/test/functional/grpc-client-tck/src/main/resources/grpc/client/interop/conversion/pof-config.xml
+
+### Server compatibility notes
+
+* [Bulk expiry](https://github.com/oracle/coherence/issues/234) can store
+  null for every key despite a successful v1 request. This was reproduced
+  on CE 26.10 build 123790 and 27.01 build 66 with JSON and POF clients.
+  The client rejects nonzero bulk TTL before writing. Individual
+  `PutWithExpiry` calls remain available.
+* [Full key listener delivery](https://github.com/oracle/coherence/issues/227)
+  can invoke application codecs on older v0 proxies. Published build 66
+  includes that fix. Its scope excludes filtered predicates and sorting.
+* [JSON array conversion](https://github.com/oracle/coherence/issues/233)
+  affects JSON clients using POF storage. On CE 26.10 build 123790 an
+  array such as `[1,2]` can become a Java `ImmutableArrayList$ListView`.
+  Full events can be lost despite successful registration. Peer checks
+  also found read errors and omitted v0 bulk rows on that build and
+  27.01 build 66. A missed event can leave a stale near-cache entry.
+  The Java storage control worked. Check the server build before relying
+  on this mixed-format path.
+
 ## Supported subset
 
 Both v0 and v1 support map and cache CRUD, conditional and bulk operations,

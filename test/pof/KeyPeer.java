@@ -8,12 +8,15 @@ package grpc.client.interop;
 
 import com.oracle.coherence.grpc.BinaryHelper;
 import com.tangosol.io.Serializer;
+import com.tangosol.net.ConfigurableCacheFactory;
 import com.tangosol.net.NamedCache;
 import com.tangosol.net.PartitionedService;
 import com.tangosol.net.cache.KeyAssociation;
 import com.tangosol.net.partition.KeyPartitioningStrategy.PartitionAwareKey;
 import com.tangosol.util.Binary;
 import com.tangosol.util.ExternalizableHelper;
+import com.tangosol.util.extractor.UniversalExtractor;
+import com.tangosol.util.filter.GreaterFilter;
 import grpc.client.interop.conversion.Account;
 import grpc.client.interop.conversion.LiveMemberFixture;
 import grpc.client.interop.recovery.RecoveryCommands;
@@ -27,6 +30,9 @@ public final class KeyPeer {
         var barrier = new SnapshotBarrier();
         LiveMemberFixture.run((factory, line) -> {
             String[] fields = line.split(" ");
+            if ("account".equals(fields[0])) {
+                return accountExample(factory, fields[1], fields[2]);
+            }
             if ("snapshot".equals(fields[0])) {
                 return barrier.command(factory, fields);
             }
@@ -85,6 +91,36 @@ public final class KeyPeer {
             throw new AssertionError("Unexpected partition decoration");
         }
         return HexFormat.of().formatHex(routed.toByteArray());
+    }
+
+    // Paired with TestJavaAccountExample. The Go listener sees the credit,
+    // then Java verifies the result of a second edit made in Go.
+    private static String accountExample(ConfigurableCacheFactory factory, String name, String operation) {
+        if (!name.startsWith("pof-accounts-") && !name.startsWith("java-accounts-")) {
+            throw new IllegalArgumentException(name);
+        }
+        NamedCache<String, Account> cache = factory.ensureCache(name, KeyPeer.class.getClassLoader());
+        switch (operation) {
+            case "seed" -> {
+                if (cache.put("a", account("42")) != null) {
+                    throw new AssertionError("Expected an empty cache");
+                }
+            }
+            case "credit" -> {
+                if (!account("42").equals(cache.put("a", account("43")))) {
+                    throw new AssertionError("Unexpected previous Account");
+                }
+            }
+            case "verify" -> {
+                var filter = new GreaterFilter<>(new UniversalExtractor<Account, Long>("balance"), 43L);
+                var matches = cache.entrySet(filter);
+                if (matches.size() != 1 || !matches.contains(java.util.Map.entry("a", account("44")))) {
+                    throw new AssertionError("Go edit missing from Java query: " + matches);
+                }
+            }
+            default -> throw new IllegalArgumentException(operation);
+        }
+        return "INTEROP ACCOUNT " + cache.get("a").getBalance();
     }
 
     private static Account account(String value) {
