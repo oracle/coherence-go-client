@@ -18,6 +18,20 @@ import (
 
 func loseListeners(t *testing.T, r *listenerRecovery) {
 	t.Helper()
+	// gRPC publishes its picker before the Ready state. Even an acknowledged
+	// listener can still see Connecting on the in-memory transport. Establish
+	// the ready-channel precondition before dropping just the listener stream.
+	conn := r.session.conn
+	if conn.GetState() == connectivity.Connecting {
+		ctx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+		defer stop()
+		if !conn.WaitForStateChange(ctx, connectivity.Connecting) {
+			t.Fatalf("waiting for listener channel startup: %v", ctx.Err())
+		}
+	}
+	if state := conn.GetState(); state != connectivity.Ready {
+		t.Fatalf("before stream loss: %v", state)
+	}
 	r.mu.Lock()
 	cancel, stream := r.cancel, r.stream
 	r.mu.Unlock()
