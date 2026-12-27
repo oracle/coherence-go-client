@@ -75,6 +75,8 @@ type localCacheImpl[K comparable, V any] struct {
 	activeFills         int
 	disabled            bool
 	inline              bool
+	keySerializer       Serializer[K]
+	valueSerializer     Serializer[V]
 	lru                 list.List
 	expiries            expiryQueue[K, V]
 	cacheHits           atomic.Int64
@@ -143,15 +145,15 @@ func (l *localCacheImpl[K, V]) Put(key K, value V) *V {
 }
 
 // Local callers supply Go values. Remote reads and events already have
-// frames and go directly through putLocked without invoking a JSON encoder.
+// frames and go directly through putLocked without invoking an encoder.
 func (l *localCacheImpl[K, V]) PutWithExpiry(key K, value V, ttl time.Duration) *V {
 	var keyBytes, frame []byte
 	var err error
 	if l.invalidates() {
-		keyBytes, err = JSONSerializer[K]{}.Serialize(key)
+		keyBytes, err = l.keySerializer.Serialize(key)
 	}
 	if err == nil && (!l.inline || l.invalidates()) {
-		frame, err = JSONSerializer[V]{}.Serialize(value)
+		frame, err = l.valueSerializer.Serialize(value)
 	}
 	if err != nil {
 		return l.Remove(key)
@@ -175,7 +177,7 @@ func (l *localCacheImpl[K, V]) putLocked(key K, value *V, frame []byte, keySize 
 
 	// Retire the old mapping even when its replacement cannot fit. Check
 	// the incoming charge before allocating a copy or pruning other keys.
-	if (!l.inline && len(frame) == 0) || string(frame) == "\x15null" || (l.invalidates() && keySize == 0) {
+	if (!l.inline && len(frame) == 0) || (l.valueSerializer.Format() == "json" && string(frame) == "\x15null") || (l.invalidates() && keySize == 0) {
 		return prev
 	}
 	entry := &localCacheEntry[K, V]{key: key}
@@ -222,8 +224,8 @@ func (l *localCacheImpl[K, V]) entryCharge(key K, value *V, frameSize, keySize i
 	return size
 }
 
-// Decode outside both cache and listener locks. JSONSerializer copies
-// the payload before calling any application unmarshaler.
+// Decode each composite hit with the session codec, outside both cache
+// and listener locks. The stored frame is never handed to the caller.
 func (l *localCacheImpl[K, V]) read(e *localCacheEntry[K, V]) *V {
 	if e == nil {
 		return nil
@@ -232,7 +234,7 @@ func (l *localCacheImpl[K, V]) read(e *localCacheEntry[K, V]) *V {
 		v := e.value
 		return &v
 	}
-	v, err := (JSONSerializer[V]{}).Deserialize(e.frame)
+	v, err := l.valueSerializer.Deserialize(e.frame)
 	if err == nil && v != nil {
 		return v
 	}
@@ -384,10 +386,12 @@ func (l *localCacheImpl[K, V]) pruneEntries(incoming int64) {
 
 func newLocalCache[K comparable, V any](name string, options ...func(localCache *localCacheOptions)) *localCacheImpl[K, V] {
 	cache := &localCacheImpl[K, V]{
-		Name:   name,
-		data:   make(map[K]*localCacheEntry[K, V], 0),
-		fills:  make(map[K]*nearFill[V]),
-		inline: inlineNearValue[V](),
+		Name:            name,
+		data:            make(map[K]*localCacheEntry[K, V], 0),
+		fills:           make(map[K]*nearFill[V]),
+		inline:          inlineNearValue[V](),
+		keySerializer:   JSONSerializer[K]{format: defaultFormat},
+		valueSerializer: JSONSerializer[V]{format: defaultFormat},
 		options: &localCacheOptions{
 			TTL:             0,
 			HighUnits:       0,

@@ -116,7 +116,8 @@ def main():
                        GO_POF_TEST_PROTOCOL=args.protocol, GO_POF_TEST_PEER="1")
             required = {"TestLivePOF", "TestLiveRawValues", "TestJavaSnapshotBarrier", "TestJavaKeyExchange",
                         "TestJavaAccountExample", "TestLivePOFEvolution", "TestLivePOFExpiry",
-                        "TestLiveSessionRouting", "TestLiveControls"}
+                        "TestLiveSessionRouting", "TestLiveControls", "TestLiveNearPOF",
+                        "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
             pattern = "^(" + "|".join(sorted(required)) + ")$" if args.driver else (
                 "^Test(Live|JavaKeyExchange|JavaSnapshotBarrier|JavaAccountExample)"
             )

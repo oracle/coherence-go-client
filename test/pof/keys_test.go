@@ -149,7 +149,21 @@ func TestJavaKeyExchange(t *testing.T) {
 	if len(seen) != len(keys) {
 		t.Fatalf("paged keys %v", seen)
 	}
-	checkKeyEvents(t, ctx, cache, keys, java, first, second)
+	// Attach only after the initial exchange, so all four stable keys
+	// are cold and no earlier writes can interfere with the hit counts.
+	near, err := coherence.GetNamedMap[any, pof.RawValue](s, name, coherence.WithNearCache(&coherence.NearCacheOptions{
+		InvalidationStrategy: coherence.ListenAllInvalidate, HighUnits: 4,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(near.GetAll(ctx, all))
+	check(near.GetAll(ctx, all))
+	if stats := near.GetNearCacheStats(); stats.Size() != 4 || stats.GetCacheHits() != 4 {
+		t.Fatal("missing typed-key hits", stats)
+	}
+	checkKeyEvents(t, ctx, near, keys, java, first, second)
+	near.Release()
 	for kind, key := range keys {
 		if ok, err := cache.RemoveMapping(ctx, key, second); err != nil || !ok {
 			t.Fatalf("remove %s: %t %v", kind, ok, err)
@@ -197,6 +211,15 @@ func checkKeyEvents(t *testing.T, ctx context.Context, cache coherence.NamedMap[
 			}
 			if next, err := u.event.NewValue(); err != nil || next == nil || !bytes.Equal(next.Bytes(), second.Bytes()) {
 				t.Fatalf("event new: %v %v", next, err)
+			}
+			stats := cache.GetNearCacheStats()
+			if stats.Size() != len(keys)-1 {
+				t.Fatal("expected eviction of only the Java update", kind, stats)
+			}
+			hits := stats.GetCacheHits()
+			v, err := cache.Get(ctx, key)
+			if err != nil || v == nil || !bytes.Equal(v.Bytes(), second.Bytes()) || stats.GetCacheHits() != hits {
+				t.Fatalf("stale %s key after Java update: %v %v", kind, v, err)
 			}
 			if err := cache.RemoveKeyListener(ctx, listeners[kind], *k); err != nil {
 				t.Fatal(err)

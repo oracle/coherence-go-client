@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/oracle/coherence-go-client/v2/coherence"
+	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/processors"
 )
@@ -23,13 +24,15 @@ func TestLiveNearInvalidate(t *testing.T) {
 	}
 	for _, store := range []string{"pof", "java"} {
 		for _, kind := range []string{"map", "cache"} {
-			t.Run(store+"/"+kind, func(t *testing.T) { liveInvalidate(t, address, store, kind) })
+			for _, format := range []string{"json", "pof"} {
+				t.Run(format+"/"+store+"/"+kind, func(t *testing.T) { liveInvalidate(t, address, store, kind, format) })
+			}
 		}
 	}
 }
 
-func liveInvalidate(t *testing.T, address, store, kind string) {
-	ctx, barrier, reader, m, writer := nearSessions[int32](t, address, store, kind, coherence.ListenAllInvalidate)
+func liveInvalidate(t *testing.T, address, store, kind, format string) {
+	ctx, barrier, reader, m, writer := nearSessions[int32](t, address, store, kind, format, coherence.ListenAllInvalidate)
 	stats := m.GetNearCacheStats()
 	check := func(err error) {
 		t.Helper()
@@ -146,17 +149,27 @@ func liveInvalidate(t *testing.T, address, store, kind string) {
 	read("a", -1, false)
 	put("a", 8)
 	read("a", 8, false)
-	_, err = coherence.Invoke[string, int32, any](ctx, m, "a", processors.ConditionalPut(filters.Always(), int32(9)))
-	check(err)
-	observed("a")
-	read("a", 9, false)
-	check(coherence.InvokeAllKeysBlind(ctx, sibling, []string{"a"}, processors.ConditionalRemove(filters.Always())))
-	observed("a")
-	read("a", -1, false)
-	read("b", 2, true)
+	if format == "pof" {
+		// Only extraction processors are supported with POF. Even a
+		// read-only processor fences its declared mutation scope.
+		_, err = coherence.Invoke[string, int32, int32](ctx, m, "a", processors.ExtractWith(extractors.Identity[int32]()))
+		check(err)
+		read("a", 8, false)
+		read("b", 2, true)
+		check(coherence.InvokeAllFilterBlind(ctx, m, filters.Never(), processors.ExtractWith(extractors.Identity[int32]())))
+	} else {
+		_, err = coherence.Invoke[string, int32, any](ctx, m, "a", processors.ConditionalPut(filters.Always(), int32(9)))
+		check(err)
+		observed("a")
+		read("a", 9, false)
+		check(coherence.InvokeAllKeysBlind(ctx, sibling, []string{"a"}, processors.ConditionalRemove(filters.Always())))
+		observed("a")
+		read("a", -1, false)
+		read("b", 2, true)
 
-	// No result or event can tell the client which keys a filter covered.
-	check(coherence.InvokeAllFilterBlind(ctx, m, filters.Never(), processors.ConditionalRemove(filters.Always())))
+		// No result or event can tell the client which keys a filter covered.
+		check(coherence.InvokeAllFilterBlind(ctx, m, filters.Never(), processors.ConditionalRemove(filters.Always())))
+	}
 	read("b", 2, false)
 	// Request a full payload on the same subscription. The internal
 	// listener must still evict instead of installing the new value.

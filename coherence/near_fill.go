@@ -131,21 +131,30 @@ type nearBatch[K comparable, V any] struct {
 	fills   map[K]*nearFill[V]
 }
 
-func (bc *baseClient[K, V]) prepareNearBatch(stream *listenerStream, keys []K) (nearBatch[K, V], []K) {
+func (bc *baseClient[K, V]) prepareNearBatch(stream *listenerStream, keys []K) (nearBatch[K, V], [][]byte, error) {
 	var batch nearBatch[K, V]
-	if stream == nil {
-		return batch, keys
-	}
-	for _, key := range keys {
-		if !bc.stableNearKey(key) {
-			return batch, keys
+	var frames [][]byte
+	var err error
+	// Validate the entire POF request before any lookup. A hit must not
+	// hide duplicate wire keys or allow an unsupported key to alias a row.
+	if stream == nil || bc.format == "pof" {
+		frames, err = serializeKeys(bc.keySerializer, keys)
+		if stream == nil || err != nil {
+			return batch, frames, err
+		}
+	} else {
+		for _, key := range keys {
+			if !bc.stableNearKey(key) {
+				frames, err = serializeKeys(bc.keySerializer, keys)
+				return batch, frames, err
+			}
 		}
 	}
 	batch.hits = make(map[K]*V)
 	batch.pending = make(map[K]*nearFill[V])
 	batch.fills = make(map[K]*nearFill[V])
-	misses := make([]K, 0, len(keys))
-	for _, key := range keys {
+	misses := make([][]byte, 0, len(keys))
+	for i, key := range keys {
 		if _, seen := batch.pending[key]; seen || batch.hits[key] != nil {
 			continue
 		}
@@ -160,9 +169,17 @@ func (bc *baseClient[K, V]) prepareNearBatch(stream *listenerStream, keys []K) (
 			batch.fills[key] = fill
 		}
 		batch.pending[key] = fill
-		misses = append(misses, key)
+		if frames != nil {
+			misses = append(misses, frames[i])
+		} else {
+			frame, err := bc.keySerializer.Serialize(key)
+			if err != nil {
+				return batch, nil, err
+			}
+			misses = append(misses, frame)
+		}
 	}
-	return batch, misses
+	return batch, misses, nil
 }
 
 func (b nearBatch[K, V]) stage(key K, value *V, frame []byte, keySize int) error {

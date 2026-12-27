@@ -10,11 +10,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
+	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 	"github.com/oracle/coherence-go-client/v2/coherence/processors"
 	pb "github.com/oracle/coherence-go-client/v2/proto"
 	pb1 "github.com/oracle/coherence-go-client/v2/proto/v1"
@@ -367,5 +369,68 @@ func TestNearInvalidateMalformedEnvelope(t *testing.T) {
 	settled(t, &s.cacheRecovery)
 	if bc.nearGeneration() == nil {
 		t.Fatal("missing acknowledged replacement")
+	}
+}
+
+// Even a fully resident request must satisfy the same POF identity and
+// duplicate checks as a request sent to the server.
+func TestNearPOFKeys(t *testing.T) {
+	s, calls := newListenerSession(t, "v0", false)
+	s.sessOpts.Format = "pof"
+	s.pofCodec = pof.NewCodec(nil)
+	var m NamedMap[any, []byte]
+	done := runListenerOp(func() error {
+		var err error
+		m, err = GetNamedMap[any, []byte](s, "typed", WithNearCache(&NearCacheOptions{
+			InvalidationStrategy: ListenAllInvalidate, HighUnits: 8,
+		}))
+		return err
+	})
+	sub := receiveListener(t, calls)
+	if !sub.subscribe || !sub.lite {
+		t.Fatal("expected an all-entry lite subscription")
+	}
+	sub.send(t, "ack")
+	requireListenerSuccess(t, done)
+
+	bc := m.getBaseClient()
+	l := bc.nearCache
+	keys := []any{int32(1), int64(1), true, float64(0)}
+	for i, k := range keys {
+		l.Put(k, []byte{byte(i)})
+	}
+	for _, batch := range [][]any{{true, true}, {int32(1), int(1)}, {true, []byte{1}}, {math.Copysign(0, -1)}} {
+		ch := m.GetAll(t.Context(), batch)
+		if v := <-ch; v == nil || !errors.Is(v.Err, pof.ErrUnsupported) || <-ch != nil {
+			t.Fatal("accepted invalid keys", batch, v)
+		}
+	}
+	if _, err := m.Get(t.Context(), math.Copysign(0, -1)); !errors.Is(err, pof.ErrUnsupported) {
+		t.Fatal("aliased negative zero", err)
+	}
+	if l.GetCacheHits() != 0 || l.GetCacheMisses() != 0 {
+		t.Fatal("invalid request changed hit or miss counters")
+	}
+	for i, key := range keys {
+		v, err := m.Get(t.Context(), key)
+		if err != nil || v == nil || len(*v) != 1 || (*v)[0] != byte(i) {
+			t.Fatal("missing typed key", key, err)
+		}
+	}
+	frame, err := bc.keySerializer.Serialize(int64(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := &mapEvent[any, []byte]{source: m, keyBytes: &frame, eventType: EntryUpdated}
+	bc.dispatchMapEvent(event, []int64{sub.filterID})
+	if l.Size() != 3 || l.Get(int64(1)) != nil || l.Get(int32(1)) == nil {
+		t.Fatal("lost Integer/Long identity")
+	}
+
+	// A compact integer has no boxed width. Guessing would risk a stale hit.
+	bad := []byte{0x15, 0x6a}
+	bc.dispatchMapEvent(&mapEvent[any, []byte]{source: m, keyBytes: &bad, eventType: EntryDeleted}, []int64{sub.filterID})
+	if hit, fill := bc.lookupNear(bc.nearGeneration(), true); hit != nil || fill != nil || l.Size() != 0 {
+		t.Fatal("continued caching after a non-canonical event key")
 	}
 }
