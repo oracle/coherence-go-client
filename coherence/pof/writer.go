@@ -159,8 +159,16 @@ func (w *writer) value(v any, depth int) error {
 				return err
 			}
 		}
-	case ctl.PrimitiveTrue:
-		w.packed(vTrue)
+	case ctl.PrimitiveChar:
+		switch {
+		case x <= 22:
+			w.packed(vZero - int64(x))
+		case x == 0xffff:
+			w.packed(vNegOne)
+		default:
+			w.packed(tChar)
+			w.data = utf8.AppendRune(w.data, rune(x))
+		}
 	case object:
 		return w.object(x, depth)
 	default:

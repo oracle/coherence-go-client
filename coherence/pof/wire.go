@@ -24,6 +24,7 @@ const (
 	tBoolean         = -11
 	tOctet           = -12
 	tOctetString     = -13
+	tChar            = -14
 	tString          = -15
 	tCollection      = -22
 	tArray           = -24

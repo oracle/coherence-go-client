@@ -21,9 +21,10 @@ import (
 )
 
 type scriptedInvoke struct {
-	reject  bool
-	rowSent chan struct{}
-	finish  chan struct{}
+	projection []byte
+	reject     bool
+	rowSent    chan struct{}
+	finish     chan struct{}
 }
 
 func (p *restartProxy) invokeV1(stream v1.ProxyService_SubChannelServer, id int64, format string, op *v1.NamedCacheRequest) error {
@@ -34,6 +35,16 @@ func (p *restartProxy) invokeV1(stream v1.ProxyService_SubChannelServer, id int6
 		return errors.New("unexpected invocation")
 	}
 	event := updateFor(format)
+	if plan.projection != nil {
+		var execute v1.ExecuteRequest
+		if err := op.Message.UnmarshalTo(&execute); err != nil {
+			return err
+		}
+		if err := p.checkControl(execute.Agent); err != nil {
+			return err
+		}
+		event.NewValue = plan.projection
+	}
 	message, err := anypb.New(&v1.BinaryKeyAndValue{Key: event.Key, Value: event.NewValue})
 	if err != nil {
 		return err

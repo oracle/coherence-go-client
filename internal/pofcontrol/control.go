@@ -30,7 +30,10 @@ func Nested(value any) Child { return Child{value} }
 // Array is Java Object[], distinct from a collection of boxed operands.
 type Array []Child
 type Keys []any
-type PrimitiveTrue struct{}
+
+// These primitive properties omit defaults, unlike boxed writeObject operands.
+type PrimitiveBool bool
+type PrimitiveChar rune
 
 // Children preserves constructor order and defers recursive encoding.
 func Children[T any](children []T) Array {

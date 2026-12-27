@@ -246,18 +246,23 @@ func checkUnsupportedMessaging(t *testing.T, ctx context.Context, native *cohere
 // No control objects should reach the server until their POF forms are supported.
 func checkUnsupportedStreams(t *testing.T, ctx context.Context, m coherence.NamedMap[string, int64]) {
 	t.Helper()
-	done := make(chan error, 8)
+	done := make(chan error, 10)
 	go func() {
-		unsupported := filters.Like(extractors.Extract[string]("owner"), "%", false)
+		unsupported := filters.LikeWithEscape(extractors.Extract[string]("owner"), "%", '🥁', false)
 		keys := m.KeySetFilter(ctx, unsupported)
 		done <- (<-keys).Err
+		badOperands := filters.ContainsAny[any](extractors.Identity[any](), int32(0), func() {})
+		done <- (<-m.KeySetFilter(ctx, filters.Not(badOperands))).Err
+		badExtractor := processors.ExtractWith(extractors.Multi("owner,,balance"))
+		_, invokeErr := coherence.Invoke[string, int64, []any](ctx, m, "a", badExtractor)
+		done <- invokeErr
 		entries := m.EntrySetFilter(ctx, filters.All(filters.Always(), unsupported))
 		done <- (<-entries).Err
 		values := m.ValuesFilter(ctx, unsupported)
 		done <- (<-values).Err
 		invokes := coherence.InvokeAll[string, int64, any](ctx, m, processors.Touch())
 		done <- (<-invokes).Err
-		done <- coherence.AddIndex(ctx, m, extractors.Multi("owner,balance"), false)
+		done <- coherence.AddIndex(ctx, m, extractors.Multi("owner,"), false)
 		_, err := coherence.Aggregate(ctx, m, aggregators.Distinct(extractors.Extract[string]("owner")))
 		done <- err
 		_, err = coherence.Invoke[string, int64, any](ctx, m, "a", processors.Touch())

@@ -18,6 +18,12 @@ func (e *universalExtractor[T, E]) POFControl() ctl.Object {
 func (e *chainedExtractor[T, E]) POFControl() ctl.Object {
 	return ctl.New(50, ctl.Children(e.Extractors))
 }
+func (e *compositeExtractor[T, E]) POFControl() ctl.Object {
+	if len(e.Extractors) == 0 {
+		return ctl.Object{}
+	}
+	return ctl.New(54, ctl.Children(e.Extractors))
+}
 func (e *extractorComparator[E]) POFControl() ctl.Object {
 	if e.Extractor == nil {
 		return ctl.Object{}
@@ -30,9 +36,9 @@ func (e *extractorComparator[E]) POFControl() ctl.Object {
 func (c *SafeComparator[E]) POFControl() ctl.Object {
 	switch c.Type {
 	case safeComparatorType:
-		return ctl.New(43, ctl.Nested(c.Comparator), ctl.PrimitiveTrue{})
+		return ctl.New(43, ctl.Nested(c.Comparator), ctl.PrimitiveBool(true))
 	case inverseComparatorType:
-		return ctl.New(42, ctl.Nested(c.Comparator), ctl.PrimitiveTrue{})
+		return ctl.New(42, ctl.Nested(c.Comparator), ctl.PrimitiveBool(true))
 	default:
 		return ctl.Object{}
 	}
@@ -45,10 +51,7 @@ type naturalComparator[E any] struct {
 
 func (*naturalComparator[E]) Compare(E, E) (int, error) { return 0, nil }
 func (c *naturalComparator[E]) POFControl() ctl.Object {
-	if c.NullFirst {
-		return ctl.New(43, nil, ctl.PrimitiveTrue{})
-	}
-	return ctl.New(43, nil)
+	return ctl.New(43, nil, ctl.PrimitiveBool(c.NullFirst))
 }
 
 // Safe compares values in their natural order on the server and controls
