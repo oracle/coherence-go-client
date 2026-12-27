@@ -385,9 +385,13 @@ func executeContainsKey[K comparable, V any](ctx context.Context, bc *baseClient
 
 	// check near cache
 	if generation != nil && bc.stableNearKey(key) {
-		var ncValue *V
-		bc.withNearCache(generation, func() { ncValue = bc.nearCache.Get(key) })
-		if ncValue != nil {
+		var present bool
+		bc.withNearCache(generation, func() {
+			nearCache.Lock()
+			present = nearCache.getLocked(key) != nil
+			nearCache.Unlock()
+		})
+		if present {
 			nearCache.registerHit()
 			return true, nil
 		}
@@ -596,7 +600,8 @@ func executeGet[K comparable, V any](ctx context.Context, bc *baseClient[K, V], 
 
 		if fill != nil {
 			fill.value = v
-			fill.wireBytes = int64(len(binKey) + len(result.Value))
+			fill.frame = result.Value
+			fill.keySize = len(binKey)
 		}
 		return v, nil
 	}
@@ -673,7 +678,7 @@ func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 				return err
 			}
 			if batch.pending != nil {
-				if err = batch.stage(*key, value, int64(len(k)+len(v))); err != nil {
+				if err = batch.stage(*key, value, v, len(k)); err != nil {
 					return err
 				}
 			}
@@ -1218,6 +1223,11 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 		defer cancel()
 	}
 
+	// Associate the actual request frames with their keys for v0 refresh.
+	var refreshKeys []K
+	if generation != nil && bc.session.GetProtocolVersion() == 0 && !nearCache.invalidates() {
+		refreshKeys = make([]K, 0, len(entries))
+	}
 	e := make([]*pb.Entry, len(entries))
 	counterPutAll := 0
 	seen := newKeySet(bc.keySerializer, len(entries))
@@ -1234,6 +1244,9 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 		binValue, err = bc.valueSerializer.Serialize(v)
 		if err != nil {
 			return err
+		}
+		if refreshKeys != nil {
+			refreshKeys = append(refreshKeys, k)
 		}
 		e[counterPutAll] = &pb.Entry{Key: binKey, Value: binValue}
 		counterPutAll++
@@ -1266,10 +1279,9 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 	}
 
 	// if we have near cache and the entry exists then update (gRPC v0)
-	if bc.session.GetProtocolVersion() == 0 && nearCache != nil && !nearCache.invalidates() {
-		for k, v := range entries {
-			bc.withNearCache(generation, func() { nearCache.change(k, &v) })
-		}
+	for i, k := range refreshKeys {
+		v := entries[k]
+		bc.withNearCache(generation, func() { nearCache.change(k, &v, e[i].Value) })
 	}
 
 	return nil
@@ -1382,7 +1394,7 @@ func executePutWithExpiry[K comparable, V any](ctx context.Context, bc *baseClie
 	// if we have near cache and the entry exists then update this as well because we do
 	// not use synchronous listener in gRPC v0
 	if bc.session.GetProtocolVersion() == 0 && nearCache != nil && !nearCache.invalidates() {
-		bc.withNearCache(generation, func() { nearCache.change(key, &value) })
+		bc.withNearCache(generation, func() { nearCache.change(key, &value, binValue) })
 	}
 
 	return bc.valueSerializer.Deserialize(result.Value)
@@ -1450,7 +1462,7 @@ func executeRemove[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 	}
 
 	if bc.session.GetProtocolVersion() == 0 && nearCache != nil && !nearCache.invalidates() {
-		nearCache.Remove(key)
+		nearCache.evict(key)
 	}
 
 	return bc.valueSerializer.Deserialize(oldValue.Value)
@@ -1503,7 +1515,7 @@ func executeRemoveMapping[K comparable, V any](ctx context.Context, bc *baseClie
 	}
 
 	if bc.session.GetProtocolVersion() == 0 && result.Value && nearCache != nil && !nearCache.invalidates() {
-		nearCache.Remove(key)
+		nearCache.evict(key)
 	}
 
 	return result.Value, nil
@@ -1612,7 +1624,7 @@ func executeReplaceMapping[K comparable, V any](ctx context.Context, bc *baseCli
 	}
 
 	if bc.session.GetProtocolVersion() == 0 && nearCache != nil && !nearCache.invalidates() && result.Value {
-		bc.withNearCache(generation, func() { nearCache.change(key, &newValue) })
+		bc.withNearCache(generation, func() { nearCache.change(key, &newValue, binNewValue) })
 	}
 	return result.Value, nil
 }

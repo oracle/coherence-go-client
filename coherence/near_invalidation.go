@@ -73,13 +73,17 @@ func processNearCacheEvent[K comparable, V any](l *localCacheImpl[K, V], e MapEv
 	// A shared subscription can be upgraded to full by a public listener.
 	// Ignore the payload in invalidate mode even when one was supplied.
 	var value *V
+	var frame []byte
 	if !l.invalidates() && (e.Type() == EntryInserted || e.Type() == EntryUpdated) {
 		value, err = e.NewValue()
+		if event, ok := e.(*mapEvent[K, V]); ok && event.newValueBytes != nil {
+			frame = *event.newValueBytes
+		}
 		if err != nil {
 			value = nil
 		}
 	}
-	l.change(*key, value)
+	l.change(*key, value, frame)
 	return err
 }
 
@@ -110,7 +114,7 @@ func (bc *baseClient[K, V]) invalidateNear(keys [][]byte) {
 			l.Clear()
 			return
 		}
-		l.Remove(*key)
+		l.evict(*key)
 	}
 }
 

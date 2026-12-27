@@ -93,9 +93,9 @@ func TestBasicLocalCacheOperations(t *testing.T) {
 		t.Fatalf("expected size 0 after millisecond expiry, got %d", cache.Size())
 	}
 
-	expiryMap := cache.expiryMap
-	if len(expiryMap) != 0 {
-		t.Fatalf("expected expiry map to be empty, got len=%d", len(expiryMap))
+	expiries := cache.expiries
+	if len(expiries) != 0 {
+		t.Fatalf("expected expiry queue to be empty, got len=%d", len(expiries))
 	}
 
 	fmt.Println(cache)
@@ -135,8 +135,8 @@ func TestBasicLocalCacheOperationsWithExpiry(t *testing.T) {
 		t.Fatalf("expected cache size 0 after expiry, got %d", cache.Size())
 	}
 
-	if len(cache.expiryMap) != 0 {
-		t.Fatalf("expected expiry map to be empty, got %d entries", len(cache.expiryMap))
+	if len(cache.expiries) != 0 {
+		t.Fatalf("expected expiry queue to be empty, got %d entries", len(cache.expiries))
 	}
 
 	fmt.Println(cache)
@@ -458,26 +458,6 @@ func TestNearCacheExpiry1(_ *testing.T) {
 	// output results
 	for _, r := range results {
 		fmt.Printf("ttl=%5v, cache expires=%5v, time spent expiring=%10v\n", r.ttl, r.cacheExpires, r.expiryTime)
-	}
-}
-
-func TestNearCacheBuckets(t *testing.T) {
-	tests := []struct {
-		input    time.Duration
-		expected time.Duration
-	}{
-		{254 * time.Millisecond, 0 * time.Millisecond},
-		{257 * time.Millisecond, 256 * time.Millisecond},
-		{511 * time.Millisecond, 256 * time.Millisecond},
-		{513 * time.Millisecond, 512 * time.Millisecond},
-		{800 * time.Millisecond, 768 * time.Millisecond},
-	}
-
-	for _, tt := range tests {
-		actual := getMillisBucket(tt.input)
-		if actual != tt.expected {
-			t.Fatalf("GetMillisBucketForTest(%v): expected %v, got %v", tt.input, tt.expected, actual)
-		}
 	}
 }
 

@@ -17,18 +17,25 @@ import (
 // finished yet. A saturated handle still reads through to the server.
 const maxNearFills = 256
 
-// One token per admitted miss. Only the reader sets value. Events and
+// One token per admitted miss. Keep the original response frame through
+// completion so a mutable bulk row can be handed to the caller immediately.
+// Only scalar values are copied from the decoded result. Events and
 // overlapping misses revoke an older token by removing or replacing it.
 // Pointer identity avoids a permanent version table for nonresident keys.
 type nearFill[V any] struct {
-	stream    *listenerStream
-	wireBytes int64
-	value     *V
+	stream  *listenerStream
+	keySize int
+	frame   []byte
+	value   *V
 }
 
 // Lookup and reservation form one critical section with change events.
 // No local lock is held during serialization, an RPC or a channel send.
 func (bc *baseClient[K, V]) lookupNear(stream *listenerStream, key K) (hit *V, fill *nearFill[V]) {
+	if stream == nil {
+		return nil, nil
+	}
+	var entry *localCacheEntry[K, V]
 	bc.withNearCache(stream, func() {
 		cache := bc.nearCache
 		cache.Lock()
@@ -36,8 +43,8 @@ func (bc *baseClient[K, V]) lookupNear(stream *listenerStream, key K) (hit *V, f
 		if cache.disabled {
 			return
 		}
-		hit = cache.getLocked(key)
-		if hit != nil {
+		entry = cache.getLocked(key)
+		if entry != nil {
 			return
 		}
 		if cache.activeFills >= maxNearFills {
@@ -48,7 +55,7 @@ func (bc *baseClient[K, V]) lookupNear(stream *listenerStream, key K) (hit *V, f
 		cache.fills[key] = fill
 		cache.activeFills++
 	})
-	return
+	return bc.nearCache.read(entry), fill
 }
 
 // Every reservation returns its slot, even after a cancellation, failed
@@ -69,26 +76,27 @@ func (bc *baseClient[K, V]) finishNear(ctx context.Context, key K, fill *nearFil
 	}
 	delete(cache.fills, key)
 	if success && fill.value != nil && ctx.Err() == nil && bc.listenerActive() && r.stream == fill.stream && r.availableLocked() {
-		cache.putLocked(key, *fill.value, cache.options.TTL, fill.wireBytes)
+		cache.putLocked(key, fill.value, fill.frame, fill.keySize, cache.options.TTL)
 	}
 }
 
 // Preserve ListenAll's refresh of resident entries, but revoke a pending
 // read even when this key is not resident. An omitted or null value evicts.
-func (l *localCacheImpl[K, V]) change(key K, value *V) {
+func (l *localCacheImpl[K, V]) change(key K, value *V, frame []byte) {
 	if !reflect.ValueOf(key).Comparable() {
 		l.Clear()
 		return
 	}
-	l.Lock()
-	defer l.Unlock()
 	if value == nil {
-		l.removeLocked(key)
+		l.evict(key)
 		return
 	}
+	l.Lock()
+	defer l.Unlock()
 	delete(l.fills, key)
-	if l.getLocked(key) != nil {
-		l.putLocked(key, *value, l.options.TTL, 0)
+	l.expireEntries()
+	if l.data[key] != nil {
+		l.putLocked(key, value, frame, 0, l.options.TTL)
 	}
 }
 
@@ -157,7 +165,7 @@ func (bc *baseClient[K, V]) prepareNearBatch(stream *listenerStream, keys []K) (
 	return batch, misses
 }
 
-func (b nearBatch[K, V]) stage(key K, value *V, wireBytes int64) error {
+func (b nearBatch[K, V]) stage(key K, value *V, frame []byte, keySize int) error {
 	if !reflect.ValueOf(key).Comparable() {
 		return errors.New("invalid GetAll key")
 	}
@@ -168,7 +176,8 @@ func (b nearBatch[K, V]) stage(key K, value *V, wireBytes int64) error {
 	delete(b.pending, key)
 	if f != nil {
 		f.value = value
-		f.wireBytes = wireBytes
+		f.frame = frame
+		f.keySize = keySize
 	}
 	return nil
 }
