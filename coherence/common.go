@@ -60,9 +60,10 @@ const (
 	integerMaxValue = 2147483647
 
 	// ListenAll refreshes resident entries on updates and evicts them on deletion.
+	// This default strategy requires a JSON session.
 	ListenAll InvalidationStrategyType = 0
-	// ListenAllInvalidate evicts entries on any observed change. It requires
-	// a positive HighUnits or HighUnitsMemory budget.
+	// ListenAllInvalidate evicts entries on any observed change in JSON
+	// or POF sessions. Set a positive HighUnits or HighUnitsMemory budget.
 	ListenAllInvalidate InvalidationStrategyType = 1
 
 	panicWarning = "recovered from panic, possible connection closed while received channel data: %v"
@@ -128,7 +129,8 @@ type NearCacheOptions struct {
 	// [ListenAll] uses an estimate of entry memory.
 	HighUnitsMemory int64
 
-	// InvalidationStrategy defaults to [ListenAll].
+	// InvalidationStrategy defaults to [ListenAll]. POF sessions require
+	// explicit [ListenAllInvalidate].
 	InvalidationStrategy InvalidationStrategyType
 
 	// PruneFactor indicates the percentage of the total number of units that will remain
@@ -530,6 +532,14 @@ func executeIsEmpty[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 
 // executeGet executes the Get operation against a baseClient.
 func executeGet[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K) (*V, error) {
+	return getWithDefault(ctx, bc, key, nil)
+}
+
+func executeGetOrDefault[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K, def V) (*V, error) {
+	return getWithDefault(ctx, bc, key, &def)
+}
+
+func getWithDefault[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K, fallback *V) (*V, error) {
 	generation := bc.nearGeneration()
 	var (
 		result      *pb.OptionalValue
@@ -607,10 +617,15 @@ func executeGet[K comparable, V any](ctx context.Context, bc *baseClient[K, V], 
 			fill.frame = result.Value
 			fill.keySize = len(binKey)
 		}
+		// A present POF null is a mapping, even though typed decoding
+		// returns nil. Preserve the historical JSON fallback for null.
+		if v == nil && bc.format != "pof" {
+			return fallback, nil
+		}
 		return v, nil
 	}
 
-	return nil, nil
+	return fallback, nil
 }
 
 // A serializer can reject a key or control object before a streaming RPC
@@ -633,8 +648,7 @@ func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 		return failedStream(&StreamedEntry[K, V]{Err: err})
 	}
 	ctx, cancel := bc.session.ensureContext(ctx)
-	batch, keys := bc.prepareNearBatch(generation, keys)
-	binKeys, err := serializeKeys(bc.keySerializer, keys)
+	batch, binKeys, err := bc.prepareNearBatch(generation, keys)
 	if err != nil {
 		batch.finish(ctx, bc, false)
 		if cancel != nil {
@@ -824,26 +838,6 @@ func getStreamedValuesWithValue[K comparable, V any, R any](bc *baseClient[K, V]
 			chResponse <- &StreamedValue[R]{Value: *value}
 		}
 	}
-}
-
-// executeGetOrDefault executes the GetOrDefault operation against a baseClient.
-func executeGetOrDefault[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K, def V) (*V, error) {
-	var (
-		finalResult *V
-		err         error
-	)
-	finalResult, err = executeGet(ctx, bc, key)
-
-	if err != nil {
-		return finalResult, err
-	}
-
-	if finalResult == nil {
-		// Nil error indicates no value for key
-		return &def, nil
-	}
-
-	return finalResult, nil
 }
 
 func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClient[K, V], keys []K, filter filters.Filter, aggr aggregators.Aggregator[R]) (*R, error) {

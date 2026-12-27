@@ -320,7 +320,8 @@ def main():
         with s2.cluster(cp, "grpc.client.interop.S4Member") as members:
             for protocol in ("v1", "v0"):
                 for service in ("pof", "java"):
-                    for wire, near in (("pof", "off"), ("json", "off"), ("json", "invalidate"), ("json", "update")):
+                    for wire, near in (("pof", "off"), ("pof", "invalidate"), ("json", "off"),
+                                       ("json", "invalidate"), ("json", "update")):
                         scores(Case(opts, members, service, wire, protocol, near, "scores"), manifest["view"]["events"])
                     evolution(Case(opts, members, service, "pof", protocol, "off", "evolution"), s2.EXPECTED[43])
 

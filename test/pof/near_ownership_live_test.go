@@ -21,22 +21,25 @@ func TestLiveNearOwnership(t *testing.T) {
 		t.Skip("requires the isolated storage and proxy fixture")
 	}
 	for _, store := range []string{"pof", "java"} {
+		t.Run(store+"/pof-invalidate", func(t *testing.T) {
+			liveNearOwnership[int32](t, address, store, "pof", coherence.ListenAllInvalidate)
+		})
 		for name, mode := range map[string]coherence.InvalidationStrategyType{"update": coherence.ListenAll, "invalidate": coherence.ListenAllInvalidate} {
 			t.Run(store+"/"+name, func(t *testing.T) {
 				// JSON encodes []byte as base64. The S2 POF store returns
 				// Java ListView for JSON arrays, which has no JSON alias.
 				if store == "pof" {
-					liveNearOwnership[byte](t, address, store, mode)
+					liveNearOwnership[byte](t, address, store, "json", mode)
 				} else {
-					liveNearOwnership[int32](t, address, store, mode)
+					liveNearOwnership[int32](t, address, store, "json", mode)
 				}
 			})
 		}
 	}
 }
 
-func liveNearOwnership[E byte | int32](t *testing.T, address, store string, mode coherence.InvalidationStrategyType) {
-	ctx, _, _, cache, writer := nearSessions[[]E](t, address, store, "cache", mode)
+func liveNearOwnership[E byte | int32](t *testing.T, address, store, format string, mode coherence.InvalidationStrategyType) {
+	ctx, _, _, cache, writer := nearSessions[[]E](t, address, store, "cache", format, mode)
 	stats := cache.GetNearCacheStats()
 	check := func(err error) {
 		t.Helper()

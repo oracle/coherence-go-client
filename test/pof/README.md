@@ -29,7 +29,8 @@ stock image and receives startup coverage only.
 | [Queries, indexes and extraction](controls_live_test.go) | Subset | Subset | See [POF controls](#pof-controls). The result type must match Java's boxed width. |
 | Ordered property queries on the reference builds | Excluded | Java storage only | [Proxy sorting](https://github.com/oracle/coherence/issues/228) needs a fixed server for other cases. |
 | [Key and filter events](account_example_test.go) | Yes | Yes | Await registration and the actual event. The server may convert full values. |
-| Near cache, queues, deques, topics, publishers and subscribers | No | No | [Handle creation](negotiation_test.go) returns an error matching `pof.ErrUnsupported`. Use a separate JSON session for supported messaging and near-cache operations. |
+| [Bounded near-cache invalidation](near_pof_live_test.go) | Yes | Yes | Select `ListenAllInvalidate` and a positive entry or byte budget. |
+| Near-cache refresh, queues, deques, topics, publishers and subscribers | No | No | [Handle creation](negotiation_test.go) returns an error matching `pof.ErrUnsupported`. Use a separate JSON session for these operations. |
 
 The format is session-wide. The client never retries an operation with JSON
 after a POF error. Use `errors.Is` to check unsupported operations. A proxy
@@ -129,8 +130,8 @@ queued events. No server event replay is assumed.
   may impose lower limits. Typed reads return nil for both missing bytes
   and POF null. Use `pof.RawValue` to preserve a present null frame.
 * Nested portable registrations, reference graphs and general Go map
-  encodings are outside this subset. Use a JSON session for near caching,
-  queues, deques and topics.
+  encodings are outside this subset. Use a JSON session for near-cache
+  refresh, queues, deques and topics.
 
 ## POF controls
 
@@ -394,7 +395,7 @@ times while keeping the client connection up, then restarts the loopback
 proxy three times with a write during each outage. It checks two cache names,
 same-name map and cache handles, six active listeners, one removed listener,
 two independent CQCs and a warmed near cache for each JSON strategy
-(`ListenAll` and `ListenAllInvalidate`). The relay counts
+(`ListenAll` and `ListenAllInvalidate`) and POF invalidation. The relay counts
 replacement streams. Each round checks the new value and sends a further
 update to detect missing or duplicate callbacks. Backoff cannot guarantee
 delivery after a silent server-side loss such as [Coherence #231](https://github.com/oracle/coherence/issues/231).
@@ -405,7 +406,7 @@ or the end of GetAll while a separate session changes the data. It waits
 for the corresponding listener event before releasing the response. Cases
 include a newer read of the same key, remote clear and truncate, expiry,
 delete and reinsert, duplicate and missing keys, and cancellation before
-completion. The client uses JSON for this test with both storage formats.
+completion. Both JSON refresh and POF invalidation run against both storage formats.
 
 Run `-run '^TestLiveNearInvalidate$'` for the [invalidate-on-change cases](near_invalidation_live_test.go).
 The relay delays a real update event until after a local write and a second
@@ -413,7 +414,35 @@ read. The tests check the same handle and a same-name sibling, peer writes,
 conditional failures, key and filter processors, a shared full listener,
 expiry, truncate and destroy. The [ownership test](near_ownership_live_test.go)
 mutates single and bulk results, event payloads and write inputs across
-both strategies. Use `-run '^TestLiveNear'` for all near-cache tests and `-run '^TestLiveListenerRecovery/json-invalidate'` for the outage cases.
+both strategies. Use `-run '^TestLiveNear'` for the near-cache tests and
+`-run '^TestLiveListenerRecovery/.*-invalidate'` for the outage cases.
+
+### POF near-cache configuration
+
+Pass the option to either named map or cache creation on a POF session.
+This example uses the registered Account type from the evolution test.
+
+```go
+near := coherence.WithNearCache(&coherence.NearCacheOptions{
+    InvalidationStrategy: coherence.ListenAllInvalidate,
+    HighUnitsMemory:      4 * coherence.MB,
+})
+accounts, err := coherence.GetNamedCache[string, account](session, "accounts", near)
+```
+
+The listener is acknowledged before the handle is returned. A change
+evicts by key, even if a shared full listener cannot decode the value.
+The next read uses the backing service. During a detected gap, reads bypass
+local state until subscriptions are acknowledged again. Choose an optional
+local TTL to bound how long entries survive silently missed notifications.
+
+The byte budget counts framed keys and values. Hits decode composite values
+with the session registry and return independent copies. A missing entry
+uses the caller's default. A present typed POF null returns nil and stays
+uncached. A `pof.RawValue` handle can cache a present `1564` frame and
+forward unregistered values without decoding their application types.
+The [Java-key exchange](keys_test.go) verifies selective eviction of
+Integer, Long, Boolean and registered composite keys.
 
 The separate driver takes `HOST PORT CACHE OP`. Build it once from the
 repository root. Each invocation uses a fresh client session, performs one

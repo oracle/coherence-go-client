@@ -1025,6 +1025,8 @@ func newBaseClient[K comparable, V any](session *Session, name string, format st
 			withLocalCacheExpiry(o.TTL), withLocalCacheHighUnits(o.HighUnits),
 			withLocalCacheHighUnitsMemory(o.HighUnitsMemory), withPruneFactor(o.PruneFactor),
 			withInvalidationStrategy(o.InvalidationStrategy))
+		bc.nearCache.keySerializer = bc.keySerializer
+		bc.nearCache.valueSerializer = bc.valueSerializer
 	}
 
 	return &bc

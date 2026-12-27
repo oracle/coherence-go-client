@@ -73,7 +73,10 @@ func (p *peer) open(ctx context.Context, version int32, near bool) (*client, err
 	return c, nil
 }
 
-func (p *peer) near() bool { return p.format == "json" && os.Getenv("GO_S4_NEAR") != "off" }
+func (p *peer) near() bool {
+	mode := os.Getenv("GO_S4_NEAR")
+	return mode == "invalidate" || (p.format == "json" && mode != "off")
+}
 
 func (p *peer) hello(ctx context.Context, args object) (object, error) {
 	if p.direct != nil {

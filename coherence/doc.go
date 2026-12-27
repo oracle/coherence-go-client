@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -855,11 +855,12 @@ Verification is disabled by default. Reads are not linearizable.
 # Using Near Caches
 
 A near cache serves repeated reads of a [NamedMap] or [NamedCache] from
-local memory in a JSON session. The default strategy, [ListenAll], refreshes
+local memory. In JSON sessions the default strategy, [ListenAll], refreshes
 resident entries on insert or update and removes them on delete or expiry.
 It accepts a TTL alone.
 
-Choose [ListenAllInvalidate] to evict on every observed change. The next
+Choose [ListenAllInvalidate] in JSON or POF sessions to evict on every
+observed change. POF requires this explicit strategy. The next
 read fetches the value from the server. This strategy requests key-only
 events and ignores values even when another listener requires them.
 
@@ -903,6 +904,12 @@ reach the server and bypass local storage. A key that changes identity on
 a JSON round trip also bypasses the near cache, including the entire GetAll
 request when one of its keys is unstable. Missing values and caller-supplied
 defaults are never cached.
+
+POF uses the session's registered types and canonical key rules. For example,
+int32(1) and int64(1) address distinct Java keys. GetAll rejects duplicate POF
+keys even on a fully local read. A typed POF null returns nil from GetOrDefault
+and is never admitted. With pof.RawValue the same null is a present, cacheable
+frame. Composite values are decoded separately for each hit.
 
 To manage the amount of memory used by the near cache, the following options are supported when creating one:
 

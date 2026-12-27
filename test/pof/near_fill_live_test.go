@@ -116,12 +116,13 @@ func TestLiveNearFill(t *testing.T) {
 	}
 	for _, store := range []string{"pof", "java"} {
 		for _, kind := range []string{"map", "cache"} {
-			t.Run(store+"/"+kind, func(t *testing.T) { liveNearFill(t, address, store, kind) })
+			t.Run(store+"/"+kind, func(t *testing.T) { liveNearFill(t, address, store, kind, "json", coherence.ListenAll) })
+			t.Run("pof-invalidate/"+store+"/"+kind, func(t *testing.T) { liveNearFill(t, address, store, kind, "pof", coherence.ListenAllInvalidate) })
 		}
 	}
 }
 
-func nearSessions[V any](t *testing.T, address, store, kind string, strategy coherence.InvalidationStrategyType) (context.Context, *nearBarrier, *coherence.Session, coherence.NamedMap[string, V], coherence.NamedCache[string, V]) {
+func nearSessions[V any](t *testing.T, address, store, kind, format string, strategy coherence.InvalidationStrategyType) (context.Context, *nearBarrier, *coherence.Session, coherence.NamedMap[string, V], coherence.NamedCache[string, V]) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	t.Cleanup(cancel)
@@ -144,9 +145,9 @@ func nearSessions[V any](t *testing.T, address, store, kind string, strategy coh
 	t.Cleanup(server.Stop)
 	go func() { _ = server.Serve(l) }()
 	open := func(addr string) *coherence.Session {
-		s, err := coherence.NewSession(ctx, coherence.WithAddress(addr), coherence.WithPlainText())
+		s, err := coherence.NewSession(ctx, coherence.WithAddress(addr), coherence.WithPlainText(), coherence.WithFormat(format))
 		check(err)
-		checkNegotiated(t, s, "json")
+		checkNegotiated(t, s, format)
 		return s
 	}
 	reader, peer := open(l.Addr().String()), open(address)
@@ -166,8 +167,8 @@ func nearSessions[V any](t *testing.T, address, store, kind string, strategy coh
 	return ctx, barrier, reader, cache, writer
 }
 
-func liveNearFill(t *testing.T, address, store, kind string) {
-	ctx, barrier, _, cache, writer := nearSessions[int32](t, address, store, kind, coherence.ListenAll)
+func liveNearFill(t *testing.T, address, store, kind, format string, mode coherence.InvalidationStrategyType) {
+	ctx, barrier, _, cache, writer := nearSessions[int32](t, address, store, kind, format, mode)
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -281,7 +282,11 @@ func liveNearFill(t *testing.T, address, store, kind string) {
 	put("b", 2)
 	before := cache.GetNearCacheStats().Size()
 	held := hold()
-	rows := cache.GetAll(ctx, []string{"a", "b", "a", "missing"})
+	keys := []string{"a", "b", "missing"}
+	if format == "json" {
+		keys = append(keys, "a") // JSON folds duplicates, POF rejects them.
+	}
+	rows := cache.GetAll(ctx, keys)
 	for range 2 {
 		row := <-rows
 		if row == nil {
