@@ -100,6 +100,9 @@ func TestJavaKeyExchange(t *testing.T) {
 	var all []any
 	for kind, key := range keys {
 		java(kind, "-", "42")
+		if kind == "integer" {
+			checkWrongAccountRegistry(t, ctx, name)
+		}
 		if v, err := cache.Get(ctx, key); err != nil || v == nil || !bytes.Equal(v.Bytes(), first.Bytes()) {
 			t.Fatalf("Java seed %s: %v, %v", kind, v, err)
 		}

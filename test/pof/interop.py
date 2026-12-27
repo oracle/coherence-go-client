@@ -5,12 +5,54 @@
 """Run Go tests against the shared Java split-member conversion fixture."""
 
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import uuid
 import xml.etree.ElementTree as ET
+
+
+HERE = Path(__file__).resolve().parent
+JAVA = HERE.parents[1] / "java/coherence-go-test/conformance"
+
+
+def verify_fixture(live):
+    pin = json.loads((JAVA / "fixture.json").read_text())
+    manifest = (live.parent / "pof/manifest.json").read_bytes()
+    if hashlib.sha256(manifest).hexdigest() != pin["sha256"] or json.loads(manifest)["revision"] != pin["revision"]:
+        raise ValueError("Shared Java manifest differs from the pinned Go vectors")
+    revision = os.getenv("GO_TCK_COMMIT")
+    if revision and revision != pin["commit"]:
+        raise ValueError(f"Unexpected Java fixture revision: {revision}")
+    return pin
+
+
+def measure(s2, members, cp, args):
+    # Use the published S2 observer, including its frame and hook assertions.
+    protocol = "v" + args.protocol
+    port = members[2]
+
+    def java(cache, op):
+        return s2.run_operation([
+            "java", "-XX:ActiveProcessorCount=2", "-Dcoherence.log.level=1",
+            f"-Dcoherence.serialization.allowed={s2.PACKAGE}Account",
+            f"-Dcoherence.cluster=go-probe-{uuid.uuid4().hex}", "-cp", cp,
+            s2.PACKAGE + "InteropReferenceClient", s2.HOST, port, protocol, "pof", cache, op,
+        ])
+
+    def go(cache, op):
+        return s2.run_operation([str(args.driver), s2.HOST, port, cache, op])
+
+    os.environ["GO_POF_TEST_PROTOCOL"] = args.protocol
+    for client, invoke in (("java", java), ("go", go), ("go-raw", go)):
+        os.environ["GO_POF_RAW"] = "1" if client == "go-raw" else "0"
+        for service in ("pof", "java"):
+            s2.measure(members, client, protocol, "pof", service, invoke, args.ce)
+    del os.environ["GO_POF_RAW"]
 
 
 def main():
@@ -18,7 +60,20 @@ def main():
     parser.add_argument("fixture", type=Path, help="grpc-client-tck/fixtures/live directory")
     parser.add_argument("classpath", type=Path, help="Maven dependency classpath file")
     parser.add_argument("protocol", choices=["0", "1"])
+    parser.add_argument("--test-binary", type=Path, help="prebuilt Go test executable")
+    parser.add_argument("--driver", type=Path, help="also run the S2 Java, Go and raw Go measurements")
+    parser.add_argument("--ce", help="expected CE version")
     args = parser.parse_args()
+    pin = verify_fixture(args.fixture.resolve())
+    deps = args.classpath.read_text().strip()
+    cores = [Path(p) for p in deps.split(os.pathsep)
+             if Path(p).name.startswith("coherence-") and Path(p).name[10:11].isdigit()]
+    if len(cores) != 1 or args.ce and cores[0].name != f"coherence-{args.ce}.jar":
+        parser.error(f"unexpected CE core for {args.ce}: {cores}")
+    args.ce = args.ce or cores[0].stem[len("coherence-"):]
+    print(json.dumps(dict(fixture=pin, ce=args.ce, scope="", protocol="v" + args.protocol,
+                          git=os.getenv("GITHUB_SHA"), image=os.getenv("GO_CE_IMAGE"),
+                          coreSha256=hashlib.sha256(cores[0].read_bytes()).hexdigest())), flush=True)
     sys.path.insert(0, str(args.fixture.resolve()))
     import run as s2
 
@@ -27,13 +82,17 @@ def main():
             os.getenv("JAVA_TOOL_OPTIONS", "")
             + " -Dcom.oracle.coherence.grpc.services.proxy.v1.ProxyServiceGrpc.enabled=false"
         )
-    here = Path(__file__).resolve().parent
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
-        test = root / "pof.test"
-        subprocess.run(["go", "test", "-race", "-c", "-o", test, "."], cwd=here, check=True)
-        cp = s2.compile_fixture(args.classpath.read_text().strip(), temp, [
-            s2.MAIN / "java/grpc/client/interop/PortableFixtures.java", here / "KeyPeer.java",
+        test = args.test_binary or root / "pof.test"
+        if not args.test_binary:
+            subprocess.run(["go", "test", "-race", "-c", "-o", test, "."], cwd=HERE, check=True)
+        src = s2.MAIN / "java/grpc/client/interop"
+        recovery = src / "recovery"
+        cp = s2.compile_fixture(deps, temp, [
+            src / "PortableFixtures.java", recovery / "InteropBarriers.java",
+            recovery / "InteropReferenceCache.java", recovery / "RecoveryCommands.java",
+            JAVA / "SnapshotBarrier.java", HERE / "KeyPeer.java",
         ])
         # Supplement S2 with only S1's key. Keep the instrumented Account.
         config = root / "grpc/client/interop/conversion/pof-config.xml"
@@ -49,19 +108,34 @@ def main():
         ET.register_namespace("xsi", "http://www.w3.org/2001/XMLSchema-instance")
         config.chmod(0o600)  # The temporary copy can inherit a read-only checkout mode.
         mapping.write(config, encoding="utf-8")
-        with s2.cluster(cp, "grpc.client.interop.KeyPeer") as (storage, _, port):
+        with s2.cluster(cp, "grpc.client.interop.KeyPeer") as members:
+            storage, _, port = members
+            if args.driver:
+                measure(s2, members, cp, args)
             env = dict(os.environ, GO_POF_TEST_ADDRESS=f"{s2.HOST}:{port}",
                        GO_POF_TEST_PROTOCOL=args.protocol, GO_POF_TEST_PEER="1")
-            cmd = [test, "-test.v", "-test.timeout=2m", "-test.run=^(TestLive|TestJavaKeyExchange)"]
+            required = {"TestLivePOF", "TestLiveRawValues", "TestJavaSnapshotBarrier", "TestJavaKeyExchange"}
+            pattern = "^(" + "|".join(sorted(required)) + ")$" if args.driver else (
+                "^Test(Live|JavaKeyExchange|JavaSnapshotBarrier)"
+            )
+            passed = set()
+            cmd = [test, "-test.v", "-test.timeout=4m", "-test.run=" + pattern]
             with subprocess.Popen(cmd, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
                 try:
                     for line in process.stdout:
-                        print(line, end="", flush=True)
-                        if line.startswith("PEER exchange "):
-                            reply = storage.request(line[5:].strip(), "KEY")
+                        print(line, end="", file=sys.stderr, flush=True)
+                        if line.startswith("--- PASS: "):
+                            passed.add(line.split()[2])
+                        if line.startswith("PEER "):
+                            command = line.split()[1]
+                            kind = {"exchange": "KEY", "snapshot": "SNAPSHOT", "recovery": "RECOVERY"}[command]
+                            reply = storage.request(line[5:].strip(), kind)
                             print(reply, file=process.stdin, flush=True)
                     if process.wait(timeout=10):
                         raise RuntimeError("Go interoperability tests failed")
+                    if required - passed:
+                        raise RuntimeError(f"Missing successful tests: {sorted(required - passed)}")
+                    print(json.dumps(dict(passed=sorted(passed), protocol="v" + args.protocol)), flush=True)
                 finally:
                     if process.poll() is None:
                         process.kill()

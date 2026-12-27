@@ -7,6 +7,8 @@
 package pof_test
 
 import (
+	"encoding/json"
+	"os"
 	"testing"
 
 	"github.com/oracle/coherence-go-client/v2/internal/pofvectors"
@@ -15,6 +17,17 @@ import (
 // The live test module consumes the same pinned data as the native codec.
 // This check runs without a JVM, cluster or network connection.
 func TestJavaFixtureSchema(t *testing.T) {
+	b, err := os.ReadFile("../../java/coherence-go-test/conformance/fixture.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pin struct{ Commit, Revision, SHA256 string }
+	if err = json.Unmarshal(b, &pin); err != nil {
+		t.Fatal(err)
+	}
+	if pin.Commit != pofvectors.JavaCommit || pin.Revision != pofvectors.Revision || pin.SHA256 != pofvectors.Digest {
+		t.Fatalf("live Java fixture pin differs from offline Go vectors: %+v", pin)
+	}
 	pack, err := pofvectors.Load()
 	if err != nil {
 		t.Fatal(err)

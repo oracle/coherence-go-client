@@ -350,6 +350,32 @@ and proxy build IDs with the traces. Use the Java storage and proxy counters
 to distinguish binary pass-through from a conversion that returns identical
 bytes.
 
+## CI conformance evidence
+
+The stock gRPC matrix runs a separate pair of Java processes for each
+protocol after the image smoke tests. [The runner](../../scripts/test-conformance.sh)
+uses the libraries from that exact container. It checks the Java checkout
+and S1 manifest against the [live pin](../../java/coherence-go-test/conformance/fixture.json).
+The offline Go test checks the same pin against the embedded vectors.
+The test configuration and extra classes are confined to the temporary JVMs.
+
+Each protocol's JSON Lines artifact starts with the client revision, CE
+version, image digest, core JAR hash, fixture identity and default scope.
+The next 30 rows cover five operations against each storage format for the
+Java reference client, typed Go and raw Go. Each row records actual POF
+frames, undecorated storage bytes and per-member application codec counts.
+Matching POF requires zero hooks. Java storage must show the expected
+conversion hooks. The independent Go driver rejects a protocol mismatch.
+
+The last record lists the required passing tests. These include a separate
+POF session whose Account reader expects a string for Java's Long property.
+It must negotiate successfully and fail when reading a Java-written value.
+The S3 test holds an uncached Java query of scores above ten after it has
+read 11. Go waits for the full update event from a Java write of 12 before
+releasing the query. Its detached result must still contain 11 and a new
+query must return 12. This checkpoint controls the Java reference query.
+It makes no claim about when a client publishes a view.
+
 ## Reproducing the split-member checks
 
 Use JDK 21, Python 3, Maven and a checkout of the [shared Java TCK at the
@@ -385,7 +411,24 @@ bulk reads, key subscriptions and removal from either side. Separately,
 operation and inspects the stored logical Binary without decoding the value.
 `GO_POF_RAW=1` uses the pinned Account frames without registering Account in Go.
 
+To reproduce just the CI checks on a local Maven classpath, use the same
+`live`, `work`, driver and classpath as above. Select CE 26.10 for this example.
+
+```sh
+export GO_TCK_COMMIT="$(git -C "$TCK" rev-parse HEAD)"
+go -C test test -race -c -o "$work/pof.test" ./pof
+for protocol in 0 1; do
+  python3 -B test/pof/interop.py "$live" "$work/cp" "$protocol" --ce 26.10 \
+    --test-binary "$work/pof.test" --driver "$work/driver" > "$work/v$protocol.jsonl" || exit 1
+done
+```
+
+Local classpaths have no image digest. The archived CI reports identify
+the official images. Joint peer rotation remains tracked by [S4](https://github.com/oracle/coherence/issues/219).
+
 ## Updating the fixture
+
+Update the Java live pin and the checkout revision in the [workflow](../../.github/workflows/build.yaml) together with the offline Go loader.
 
 Copy `prj/test/functional/grpc-client-tck/fixtures/pof/manifest.json` from the
 approved Coherence CE revision unchanged into
