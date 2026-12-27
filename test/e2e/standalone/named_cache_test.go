@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -50,43 +50,34 @@ func TestPutWithExpiry(t *testing.T) {
 }
 
 func TestPutAllWithExpiry(t *testing.T) {
-	var (
-		g     = gomega.NewWithT(t)
-		err   error
-		found bool
-		size  int
-	)
-
+	g := gomega.NewWithT(t)
 	session, err := utils.GetSession()
 	g.Expect(err).ShouldNot(gomega.HaveOccurred())
 	defer session.Close()
-	g.Expect(err).ShouldNot(gomega.HaveOccurred())
-	namedCache := GetNamedCache[int, utils.Person](g, session, "put-all-with-expiry")
+	cache := GetNamedCache[int, utils.Person](g, session, "put-all-with-expiry")
+	m := GetNamedMap[int, utils.Person](g, session, "map-put-all-with-expiry")
 
-	err = namedCache.PutAllWithExpiry(ctx, peopleData, time.Duration(4)*time.Second)
-	if namedCache.GetSession().GetProtocolVersion() == 0 {
-		// PutAllWithExpiry is not supported for v0 and should return error
-		g.Expect(err).Should(gomega.HaveOccurred())
-		return
+	for _, handle := range []coherence.NamedMap[int, utils.Person]{cache, m} {
+		// Check both an existing value and the absence of new entries.
+		seed := utils.Person{ID: 1, Name: "Original", Age: 90}
+		_, err = handle.Put(ctx, 1, seed)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		err = handle.PutAllWithExpiry(ctx, peopleData, 4*time.Second)
+		g.Expect(err).To(gomega.MatchError(coherence.ErrBulkExpiryUnsupported))
+		AssertSize[int, utils.Person](g, handle, 1)
+		value, err := handle.Get(ctx, 1)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(value).To(gomega.Equal(&seed))
+
+		// A successful response and key presence alone cannot detect null writes.
+		g.Expect(handle.PutAllWithExpiry(ctx, peopleData, 0)).To(gomega.Succeed())
+		AssertSize[int, utils.Person](g, handle, len(peopleData))
+		for key, want := range peopleData {
+			value, err = handle.Get(ctx, key)
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			g.Expect(value).To(gomega.Equal(&want))
+		}
 	}
-
-	g.Expect(err).ShouldNot(gomega.HaveOccurred())
-
-	size, err = namedCache.Size(ctx)
-	g.Expect(err).ShouldNot(gomega.HaveOccurred())
-	g.Expect(size).To(gomega.Equal(len(peopleData)))
-
-	for k := range peopleData {
-		found, err = namedCache.ContainsKey(ctx, k)
-		g.Expect(err).ShouldNot(gomega.HaveOccurred())
-		g.Expect(found).To(gomega.BeTrue())
-	}
-
-	utils.Sleep(6)
-	size, err = namedCache.Size(ctx)
-	g.Expect(err).ShouldNot(gomega.HaveOccurred())
-	g.Expect(size).To(gomega.Equal(0))
-
 }
 
 // TestPutWithExpiryUsingCacheOption tests that we can se an overall expiry for the cache and this is applied
