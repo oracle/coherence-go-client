@@ -29,7 +29,7 @@ func TestLiveNearInvalidate(t *testing.T) {
 }
 
 func liveInvalidate(t *testing.T, address, store, kind string) {
-	ctx, barrier, reader, m, writer := nearSessions(t, address, store, kind, coherence.ListenAllInvalidate)
+	ctx, barrier, reader, m, writer := nearSessions[int32](t, address, store, kind, coherence.ListenAllInvalidate)
 	stats := m.GetNearCacheStats()
 	check := func(err error) {
 		t.Helper()

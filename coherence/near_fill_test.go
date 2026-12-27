@@ -142,7 +142,7 @@ func TestNearFillOverlap(t *testing.T) {
 	// cannot evict or replace the new read's token.
 	stale := begin(t.Context(), "old")
 	old = receiveListener(t, rpc.gets)
-	cache.change(0, nil)
+	cache.change(0, nil, nil)
 	second = begin(t.Context(), "new")
 	current = receiveListener(t, rpc.gets)
 	old <- reply("old")

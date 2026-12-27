@@ -322,8 +322,9 @@ Run `-run '^TestLiveNearInvalidate$'` for the [invalidate-on-change cases](near_
 The relay delays a real update event until after a local write and a second
 read. The tests check the same handle and a same-name sibling, peer writes,
 conditional failures, key and filter processors, a shared full listener,
-expiry, truncate and destroy. Use `-run '^TestLiveNear'` for both near-cache
-tests and `-run '^TestLiveListenerRecovery/json-invalidate'` for the outage cases.
+expiry, truncate and destroy. The [ownership test](near_ownership_live_test.go)
+mutates single and bulk results, event payloads and write inputs across
+both strategies. Use `-run '^TestLiveNear'` for all near-cache tests and `-run '^TestLiveListenerRecovery/json-invalidate'` for the outage cases.
 
 The separate driver takes `HOST PORT CACHE OP`. Build it once from the
 repository root. Each invocation uses a fresh client session, performs one

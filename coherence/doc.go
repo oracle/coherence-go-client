@@ -871,7 +871,7 @@ events and ignores values even when another listener requires them.
 For [ListenAllInvalidate], set either HighUnits or HighUnitsMemory to a
 positive value. TTL is optional. HighUnitsMemory counts the encoded key and
 value bytes, including format markers. It excludes Go object overhead.
-Oversized entries bypass admission. Treat returned values as read-only.
+Oversized entries bypass admission.
 
 Local writes invalidate the affected keys before and after the request,
 even on a failed condition or timeout. This covers both handles of the same
@@ -902,12 +902,24 @@ To manage the amount of memory used by the near cache, the following options are
 
   - time-to-live (TTL) – objects expired after time in near cache, e.g. 5 minutes
   - High-Units – maximum number of cache entries in the near cache
-  - Memory – maximum amount of memory used by cache entries
+  - HighUnitsMemory – byte budget for resident entries
 
-Note: You can specify either High-Units or Memory and in either case, optionally, a TTL.
+Choose either HighUnits or HighUnitsMemory, optionally with a TTL.
+The minimum TTL is 256 milliseconds. Insertion or refresh starts the TTL.
+Reads update recency without extending it. If a new entry would exceed a
+limit, the cache evicts the least recently used entries to the configured
+PruneFactor, allowing room for the incoming entry. An oversized replacement
+removes the previous entry and leaves unrelated residents alone.
 
-Note: The minimum expiry time for a near cache entry is 1/4 second. This is to ensure that expiry of elements is as efficient
-as possible. You will receive an error if you try to set the TTL to a lower value.
+Both strategies return independent values on hits. Scalars are copied.
+For composite values the cache keeps an owned JSON frame and decodes a
+fresh value on each hit. Custom JSON decoders should return independent
+objects. Mutating a returned map, slice or pointer does not update the cache.
+
+SizeBytes reports the same charge used for admission. [ListenAll] estimates
+inline entry storage, string key and value data, and owned value frames.
+[ListenAllInvalidate] uses the encoded key and value lengths. Neither budget
+includes indexes, allocator overhead, in-flight work or caller-owned results.
 
 The above can be specified by passing [NearCacheOptions] within [WithNearCache] when creating a [NamedMap] or [NamedCache].
 See below for various ways of creating near caches.
@@ -944,13 +956,13 @@ The following example shows how to get a named cache that will cache entries fro
 
 2. Creating a Near Cache specifying maximum number of entries to store
 
-The following example shows how to get a named cache that will cache up to 100 entries from Get() or GetAll().
+The following example shows how to get a named cache that will cache up to 1000 entries from Get() or GetAll().
 When the threshold of HighUnits is reached, the near cache is pruned to the default of 80% of its size and evicts least recently
 accessed and created entries.
 
 Note: The default prune percentage is 0.8 (80%) which indicates the percentage of the total number of
 units that will remain after the cache manager prunes the near cache( i.e. this is the "low watermark" value).
-This can be changed by setting the PruneFactory to a value in the range 0.1 to 1.0 in [NearCacheOptions].
+This can be changed by setting the PruneFactor to a value in the range 0.1 to 1.0 in [NearCacheOptions].
 
 	// specify HighUnits of 1000
 	nearCacheOptions := coherence.NearCacheOptions{HighUnits: 1000}
@@ -960,7 +972,7 @@ This can be changed by setting the PruneFactory to a value in the range 0.1 to 1
 	    log.Fatal(err)
 	}
 
-	// assume we have 2000 entries in the coherence cache, issue 1000 gets and the near cache will have 100 entries
+	// assume we have 2000 entries in the coherence cache, issue 1000 gets and the near cache will have 1000 entries
 	for i := 1; i <= 1000; i++ {
 		_, err = namedMap.Get(ctx, i)
 		if err != nil {
@@ -972,18 +984,15 @@ This can be changed by setting the PruneFactory to a value in the range 0.1 to 1
 	// output: "Near cache size is 1000"
 
 	// issue a subsequent Get() for an entry not in the near cache and the cache will be pruned to 80%
-	customer, err = namedMap.Get(ctx, 1)
+	_, err = namedMap.Get(ctx, 1001)
 
-	fmt.Println("Near cache size is", namedCache.GetNearCacheStats().Size())
+	fmt.Println("Near cache size is", namedMap.GetNearCacheStats().Size())
 	// output: "Near cache size is 800"
 
 3. Creating a Near Cache specifying maximum memory to use
 
-The following example shows how to get a named cache that will cache up to 10KB of entries from Get() or GetAll().
-When the threshold of HighUnits is reached, the near cache is pruned to 80% of its size and evicts least recently
-accessed and created entries.
+This example sets a 10 KiB budget using the default strategy's estimated sizes.
 
-	// specify HighUnits of 1000
 	nearCacheOptions := coherence.NearCacheOptions{HighUnitsMemory: 10 * 1024}
 
 	namedMap, err := coherence.GetNamedMap[int, string](session, "customers", coherence.WithNearCache(&nearCacheOptions))
@@ -1002,8 +1011,6 @@ accessed and created entries.
 
 	// print the near cache stats via String()
 	fmt.Println(namedMap.GetNearCacheStats())
-	// localCache{name=my-near-cache-high-units, options=localCacheOptions{ttl=0s, highUnits=1000, highUnitsMemory=0B, pruneFactor=0.80, invalidation=ListenAll}, stats=CacheStats{puts=1001, gets=1002, hits=1, misses=1001, missesDuration=4.628931138s,
-	// hitRate=0.0998004, prunes=1, prunesDuration=181.533µs, expires=0, expiresDuration=0s, size=200, memoryUsed=53.2KB}}
 
 [Coherence Documentation]: https://docs.oracle.com/en/middleware/standalone/coherence/14.1.1.2206/develop-applications/introduction-coherence-caches.html
 [examples]: https://github.com/oracle/coherence-go-client/tree/main/examples

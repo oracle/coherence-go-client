@@ -40,7 +40,7 @@ type listenerCall struct {
 	reply                                 func(string) error
 }
 
-func (c listenerCall) send(t *testing.T, replies ...string) {
+func (c listenerCall) send(t testing.TB, replies ...string) {
 	t.Helper()
 	for _, reply := range replies {
 		if err := c.reply(reply); err != nil {
@@ -177,7 +177,7 @@ func (s *listenerServer) SubChannel(stream pb1.ProxyService_SubChannelServer) er
 	}
 }
 
-func newListenerSession(t *testing.T, protocol string, eof bool) (*Session, <-chan listenerCall) {
+func newListenerSession(t testing.TB, protocol string, eof bool) (*Session, <-chan listenerCall) {
 	t.Helper()
 	listener := bufconn.Listen(1024 * 1024)
 	server := grpc.NewServer()
@@ -217,7 +217,7 @@ func runListenerOp(fn func() error) <-chan error {
 	return result
 }
 
-func receiveListener[T any](t *testing.T, ch <-chan T) T {
+func receiveListener[T any](t testing.TB, ch <-chan T) T {
 	t.Helper()
 	select {
 	case value := <-ch:
@@ -229,7 +229,7 @@ func receiveListener[T any](t *testing.T, ch <-chan T) T {
 	return zero
 }
 
-func requireListenerSuccess(t *testing.T, result <-chan error) {
+func requireListenerSuccess(t testing.TB, result <-chan error) {
 	t.Helper()
 	if err := receiveListener(t, result); err != nil {
 		t.Fatal(err)

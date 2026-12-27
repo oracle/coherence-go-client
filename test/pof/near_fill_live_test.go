@@ -121,7 +121,7 @@ func TestLiveNearFill(t *testing.T) {
 	}
 }
 
-func nearSessions(t *testing.T, address, store, kind string, strategy coherence.InvalidationStrategyType) (context.Context, *nearBarrier, *coherence.Session, coherence.NamedMap[string, int32], coherence.NamedCache[string, int32]) {
+func nearSessions[V any](t *testing.T, address, store, kind string, strategy coherence.InvalidationStrategyType) (context.Context, *nearBarrier, *coherence.Session, coherence.NamedMap[string, V], coherence.NamedCache[string, V]) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	t.Cleanup(cancel)
@@ -153,21 +153,21 @@ func nearSessions(t *testing.T, address, store, kind string, strategy coherence.
 	t.Cleanup(peer.Close)
 	t.Cleanup(reader.Close)
 	name := store + "-near-" + uuid.NewString()
-	writer, err := coherence.GetNamedCache[string, int32](peer, name)
+	writer, err := coherence.GetNamedCache[string, V](peer, name)
 	check(err)
 	opt := coherence.WithNearCache(&coherence.NearCacheOptions{HighUnits: 32, InvalidationStrategy: strategy})
-	var cache coherence.NamedMap[string, int32]
+	var cache coherence.NamedMap[string, V]
 	if kind == "map" {
-		cache, err = coherence.GetNamedMap[string, int32](reader, name, opt)
+		cache, err = coherence.GetNamedMap[string, V](reader, name, opt)
 	} else {
-		cache, err = coherence.GetNamedCache[string, int32](reader, name, opt)
+		cache, err = coherence.GetNamedCache[string, V](reader, name, opt)
 	}
 	check(err)
 	return ctx, barrier, reader, cache, writer
 }
 
 func liveNearFill(t *testing.T, address, store, kind string) {
-	ctx, barrier, _, cache, writer := nearSessions(t, address, store, kind, coherence.ListenAll)
+	ctx, barrier, _, cache, writer := nearSessions[int32](t, address, store, kind, coherence.ListenAll)
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
