@@ -785,3 +785,34 @@ func (sf *singleFilterHolder) Xor(other Filter) Filter {
 func (sf *singleFilterHolder) AssociatedWith(key any) Filter {
 	return newKeyAssociatedFilter(sf.delegate, key)
 }
+
+// IsViewPredicate accepts stateless value predicates built by this package.
+// Event, key-associated, key-set and unknown filters are unsafe for a view,
+// including when nested under a logical operator.
+func IsViewPredicate(f Filter) bool {
+	return validPredicate(f, 0)
+}
+
+func validPredicate(f Filter, depth int) bool {
+	if depth >= 64 {
+		return false
+	}
+	switch p := f.(type) {
+	case *notFilter:
+		return validPredicate(p.Filter, depth+1)
+	case *presentFilter:
+		return true
+	case interface{ predicates() []Filter }:
+		for _, child := range p.predicates() {
+			if !validPredicate(child, depth+1) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func (af *arrayOfFilters) predicates() []Filter     { return af.Filters }
+func (*extractorFilter[T, E]) predicates() []Filter { return nil }

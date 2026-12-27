@@ -88,6 +88,7 @@ type proxyRequestChannel struct {
 
 // streamManagerV1 holds the data for a gRPC V1 connection.
 type streamManagerV1 struct {
+	view                  *viewObserver
 	session               *Session
 	mutex                 sync.RWMutex
 	eventStream           *eventStreamV1
@@ -182,6 +183,9 @@ func (m *streamManagerV1) initialize(stream pb1.ProxyService_SubChannelClient) (
 func (m *streamManagerV1) receive(stream *eventStreamV1) {
 	defer close(stream.done)
 	defer stream.cancel()
+	if m.view != nil {
+		defer func() { m.view.lost(stream.err) }()
+	}
 	for {
 		response, err := stream.grpcStream.Recv()
 		if err != nil {
@@ -241,6 +245,10 @@ func (m *streamManagerV1) processResponseMessage(id int64, resp *responseMessage
 // A malformed row followed by Complete must never publish a partial query.
 func (m *streamManagerV1) rejectMalformedResponse(id int64, err error) {
 	logMessage(WARNING, "%v", err)
+	if m.view != nil {
+		m.view.lost(err)
+		return
+	}
 	m.mutex.RLock()
 	query := m.requests[id].query
 	m.mutex.RUnlock()
@@ -293,6 +301,10 @@ func (m *streamManagerV1) String() string {
 
 func (m *streamManagerV1) processResponse(reqID int64, resp *responseMessage) {
 	if reqID == 0 && resp.namedCacheResponse != nil {
+		if m.view != nil {
+			m.view.receive(resp.namedCacheResponse)
+			return
+		}
 		// this is a map event or cache lifecycle event for named cache so dispatch it
 		m.session.debugConnection("Event, CacheId: %v, Type %v", resp.namedCacheResponse.CacheId, resp.namedCacheResponse.Type)
 

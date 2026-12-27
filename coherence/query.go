@@ -60,6 +60,19 @@ func (m *streamManagerV1) invokeOne(ctx context.Context, name string, key, proce
 }
 
 func (m *streamManagerV1) streamEntries(ctx context.Context, req *pb1.ProxyRequest, kind pb1.NamedCacheRequestType, emit func([]byte, []byte) error) error {
+	return m.streamResponses(ctx, req, kind, func(resp *pb1.NamedCacheResponse) error {
+		if resp.GetMessage() == nil {
+			return fmt.Errorf("missing %s response", kind)
+		}
+		k, v, err := unwrapBinaryKeyAndValue(resp.Message)
+		if err != nil {
+			return err
+		}
+		return emit(*k, *v)
+	})
+}
+
+func (m *streamManagerV1) streamResponses(ctx context.Context, req *pb1.ProxyRequest, kind pb1.NamedCacheRequestType, emit func(*pb1.NamedCacheResponse) error) error {
 	query := &entryQuery{ctx: ctx, done: make(chan struct{})}
 	route, err := m.submit(req, kind, query)
 	if err != nil {
@@ -84,17 +97,10 @@ func (m *streamManagerV1) streamEntries(ctx context.Context, req *pb1.ProxyReque
 			if resp.complete {
 				return ctx.Err()
 			}
-			if resp.namedCacheResponse.GetMessage() == nil {
-				return fmt.Errorf("missing %s response", kind)
-			}
-			k, v, err := unwrapBinaryKeyAndValue(resp.namedCacheResponse.Message)
-			if err != nil {
-				return err
-			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if err := emit(*k, *v); err != nil {
+			if err := emit(resp.namedCacheResponse); err != nil {
 				return err
 			}
 		}

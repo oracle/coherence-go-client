@@ -1,0 +1,156 @@
+/*
+ * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+package coherence
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/oracle/coherence-go-client/v2/coherence/filters"
+	pb "github.com/oracle/coherence-go-client/v2/proto/v1"
+)
+
+// A view owns a stream, never the source connection. Its filter IDs, ACKs
+// and cache ID cannot alias an identical predicate on a sibling view. No
+// application callbacks or value deserializers run on this receive path.
+type viewObserver struct {
+	cacheID   int32
+	event     func(ids []int64, kind int32, key, value []byte)
+	lifecycle func(MapLifecycleEventType)
+	lost      func(error)
+}
+
+func (o *viewObserver) receive(r *pb.NamedCacheResponse) {
+	switch r.Type {
+	case pb.ResponseType_Truncated:
+		o.lifecycle(Truncated)
+	case pb.ResponseType_Destroyed:
+		o.lifecycle(Destroyed)
+	case pb.ResponseType_MapEvent:
+		if r.Message == nil {
+			o.lost(errors.New("missing map event"))
+			return
+		}
+		e, err := unwrapMapEvent(r)
+		if err != nil {
+			o.lost(err)
+			return
+		}
+		o.event(e.FilterIds, e.Id, e.Key, e.NewValue)
+	}
+}
+
+type viewStream[K comparable, V any] struct {
+	bc         *baseClient[K, V]
+	legacy     *mapEventManager[K, V]
+	manager    *streamManagerV1
+	stream     *listenerStream
+	cancel     func()
+	groups     [2]listenerGroup[K, V]
+	registered int
+}
+
+func (s *viewStream[K, V]) open(ctx context.Context, source NamedMap[K, V], observer *viewObserver) error {
+	if s.bc.getProtocolVersion() == 0 {
+		manager, err := openMapEvents(context.Background(), source, s.bc, observer)
+		if err != nil {
+			return err
+		}
+		s.legacy = manager
+		s.stream = &manager.eventStream.listenerStream
+		s.cancel = manager.close
+		return nil
+	}
+	m := &streamManagerV1{session: s.bc.session, proxyProtocol: cacheServiceProtocol, requests: make(map[int64]proxyRequestChannel), view: observer}
+	if err := m.openStream(ctx); err != nil {
+		return err
+	}
+	s.manager = m
+	s.stream = &m.eventStream.listenerStream
+	s.cancel = m.eventStream.cancel
+	req, err := m.newEnsureCacheRequest(s.bc.name)
+	if err != nil {
+		return err
+	}
+	err = m.streamResponses(ctx, req, pb.NamedCacheRequestType_EnsureCache, func(r *pb.NamedCacheResponse) error {
+		observer.cacheID = r.GetCacheId()
+		return nil
+	})
+	if err == nil && observer.cacheID == 0 {
+		return errors.New("missing view cache ID")
+	}
+	return err
+}
+
+func (s *viewStream[K, V]) subscribe(ctx context.Context, predicate filters.Filter) error {
+	for i, mask := range []filters.MapEventMask{
+		filters.MaskDeleted | filters.MaskUpdatedLeft,
+		filters.MaskInserted | filters.MaskUpdatedEntered | filters.MaskUpdatedWithin,
+	} {
+		frame, err := s.bc.session.serializeControl(filters.NewEventFilter(mask, predicate))
+		if err != nil {
+			return err
+		}
+		g := &s.groups[i]
+		g.filter, g.lite = frame, i == 0
+		if err = s.change(ctx, g, true); err != nil {
+			return fmt.Errorf("subscribe view mask %#x: %w", int(mask), err)
+		}
+		s.registered++
+	}
+	return nil
+}
+
+func (s *viewStream[K, V]) change(ctx context.Context, g *listenerGroup[K, V], subscribe bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var op *pendingAck
+	var err error
+	if s.legacy != nil {
+		op, err = s.legacy.sendListener(g, subscribe, g.lite)
+	} else {
+		op, err = s.manager.sendListener(s.bc.name, subscribe, ensureKeyOrFilterGrpcV1(nil, g.filter), g.lite, false, false, g.filterID)
+	}
+	if err != nil {
+		return err
+	}
+	return op.wait(ctx)
+}
+
+func (s *viewStream[K, V]) close() {
+	if s.stream == nil {
+		return
+	}
+	select {
+	case <-s.stream.done:
+		return
+	default:
+	}
+	// Roll back even if registration two failed. A bounded cleanup context
+	// is independent of the expired construction or recovery deadline.
+	ctx, cancel := context.WithTimeout(context.Background(), min(2*time.Second, s.bc.session.GetRequestTimeout()))
+	defer cancel()
+	stop := context.AfterFunc(ctx, s.cancel)
+	for i := s.registered - 1; i >= 0; i-- {
+		if err := s.change(ctx, &s.groups[i], false); err != nil {
+			break
+		}
+	}
+	stop()
+	s.cancel()
+	<-s.stream.done
+}
+
+func (s *viewStream[K, V]) query(ctx context.Context, frame []byte, emit func([]byte, []byte) error) error {
+	if s.manager != nil {
+		return s.manager.queryEntries(ctx, s.bc.name, frame, nil, emit)
+	}
+	return s.bc.queryEntries(ctx, frame, nil, emit)
+}

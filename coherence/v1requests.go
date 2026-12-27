@@ -434,7 +434,11 @@ func (m *streamManagerV1) newWrapperProxyRequest(cache string, requestType pb1.N
 
 	// validate the cache ID if it is not an ensure cache request
 	if cache != "" {
-		cacheID = m.session.getCacheID(cache)
+		if m.view != nil {
+			cacheID = &m.view.cacheID
+		} else {
+			cacheID = m.session.getCacheID(cache)
+		}
 		if cacheID == nil {
 			return nil, getCacheIDMessage(cache)
 		}
