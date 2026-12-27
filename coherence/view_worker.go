@@ -10,20 +10,26 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
+	"io"
 	"reflect"
+	"time"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // Only the worker writes the private image. Receivers record keys under
 // the publication lock, including events ahead of either acknowledgement.
 type viewGeneration[K comparable, V any] struct {
-	view                  *ContinuousQueryCache[K, V]
-	stream                viewStream[K, V]
-	wake                  chan struct{}
-	dirty, flight         map[string]struct{}
-	pending, pendingBytes int
+	view                               *ContinuousQueryCache[K, V]
+	stream                             viewStream[K, V]
+	wake                               chan struct{}
+	ctx                                context.Context
+	cancel                             context.CancelCauseFunc
+	dirty, flight                      map[string]viewChange
+	pending, pendingBytes, stagedBytes int
+	published                          bool // worker only
 }
 
 func (c *ContinuousQueryCache[K, V]) run(initial context.Context) {
@@ -45,47 +51,150 @@ func (c *ContinuousQueryCache[K, V]) run(initial context.Context) {
 		return
 	}
 
-	g := &viewGeneration[K, V]{view: c, wake: make(chan struct{}, 1), dirty: make(map[string]struct{})}
+	ctx, cancel := c.bc.session.ensureContext(initial)
+	g, err := c.initialize(ctx, false)
+	if cancel != nil {
+		cancel()
+	}
+	for err == nil {
+		g.maintain()
+		if c.life.Err() != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.life, c.options.recoveryTimeout)
+		g, err = c.initialize(ctx, true)
+		cancel()
+	}
+	c.terminate(ViewFailed, err)
+}
+
+// Each attempt gets a new stream, listener IDs, staging area and cancellation
+// scope. Registration and every query share the same overall deadline.
+func (c *ContinuousQueryCache[K, V]) initialize(ctx context.Context, recovery bool) (*viewGeneration[K, V], error) {
+	var last error
+	for attempt := 0; attempt < c.options.attempts; attempt++ {
+		// After an abrupt v0 disconnect, the old proxy may still be
+		// removing the same filters. Back off even on the first restore.
+		if attempt > 0 || (recovery && c.bc.getProtocolVersion() == 0) {
+			select {
+			case <-ctx.Done():
+				return nil, errors.Join(ctx.Err(), last)
+			case <-c.life.Done():
+				return nil, context.Cause(c.life)
+			case <-time.After(100 * time.Millisecond << min(attempt, 4)):
+			}
+		}
+		if ctx.Err() != nil {
+			return nil, errors.Join(ctx.Err(), last)
+		}
+		g := c.startGeneration()
+		if g == nil {
+			return nil, context.Cause(c.life)
+		}
+		err := g.bootstrap(ctx, recovery)
+		if err == nil {
+			return g, nil
+		}
+		// During construction propagate rejection and bad data directly.
+		// A stream lost mid-scan can still restart within the caller's deadline.
+		interrupted := g.ctx.Err() != nil || status.Code(err) == codes.Unavailable || errors.Is(err, io.EOF)
+		g.lost(err)
+		last = context.Cause(g.ctx)
+		g.stream.close()
+		if c.life.Err() != nil || (!recovery && (!interrupted || errors.Is(last, ErrViewCapacity))) || errors.Is(last, errImageCapacity) {
+			break
+		}
+	}
+	return nil, last
+}
+
+func (c *ContinuousQueryCache[K, V]) startGeneration() *viewGeneration[K, V] {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.life.Err() != nil {
+		return nil
+	}
+	g := &viewGeneration[K, V]{view: c, wake: make(chan struct{}, 1), dirty: make(map[string]viewChange)}
+	g.ctx, g.cancel = context.WithCancelCause(c.life)
 	g.stream.bc = c.bc
 	for i := range g.stream.groups {
 		g.stream.groups[i].filterID = nextFilterID()
 	}
-	c.mu.Lock()
-	if c.life.Err() != nil {
-		c.mu.Unlock()
-		return
-	}
 	c.active = g
 	c.status.Generation++
-	c.mu.Unlock()
+	return g
+}
+
+func (g *viewGeneration[K, V]) maintain() {
 	defer g.stream.close()
-	if err := g.bootstrap(initial); err != nil {
-		c.terminate(ViewFailed, err)
-		return
+	var verify <-chan time.Time
+	if interval := g.view.options.verification; interval > 0 {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		verify = ticker.C
 	}
 	for {
+		var err error
 		select {
-		case <-c.life.Done():
+		case <-g.ctx.Done():
 			return
 		case <-g.wake:
-			if err := g.refresh(); err != nil {
-				c.terminate(ViewFailed, err)
-				return
-			}
+			err = g.refresh()
+		case <-verify:
+			err = g.verify()
+		}
+		if err != nil {
+			g.lost(err)
+			return
 		}
 	}
 }
 
-func (g *viewGeneration[K, V]) bootstrap(parent context.Context) error {
+// The worker is the sole writer of the committed rows. Compare in place
+// without retaining a second copy. Ignore inconclusive comparisons during
+// concurrent changes, including updates received partway through the scan.
+func (g *viewGeneration[K, V]) verify() error {
+	c := g.view
+	c.mu.Lock()
+	if c.active != g || g.pending != 0 {
+		c.mu.Unlock()
+		return nil
+	}
+	rows := c.image.rows
+	c.mu.Unlock()
+	ctx, cancel := context.WithTimeout(g.ctx, c.bc.session.GetRequestTimeout())
+	defer cancel()
+	n := 0
+	differs := false
+	err := g.stream.query(ctx, c.predicate.frame, func(k, v []byte) error {
+		_, key, err := c.bc.viewKey(string(k))
+		if err != nil {
+			return err
+		}
+		frame, ok := rows[key]
+		if !ok || frame != string(v) {
+			differs = true
+		}
+		n++
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.active == g && g.pending == 0 && (differs || n != len(rows)) {
+		g.retireLocked(errors.New("view differs from backing query"))
+	}
+	return nil
+}
+
+func (g *viewGeneration[K, V]) bootstrap(parent context.Context, recovery bool) error {
 	c := g.view
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	stop := context.AfterFunc(c.life, cancel)
+	stop := context.AfterFunc(g.ctx, cancel)
 	defer stop()
-	ctx, timeout := c.bc.session.ensureContext(ctx)
-	if timeout != nil {
-		defer timeout()
-	}
 	o := &viewObserver{event: g.event, lost: g.lost, lifecycle: g.lifecycle}
 	if err := g.stream.open(ctx, c.source, o); err != nil {
 		return err
@@ -100,109 +209,83 @@ func (g *viewGeneration[K, V]) bootstrap(parent context.Context) error {
 	if err != nil {
 		return err
 	}
-	return g.reconcile(ctx, stage)
+	return g.reconcile(ctx, stage, recovery)
 }
 
 func (g *viewGeneration[K, V]) lifecycle(event MapLifecycleEventType) {
-	if event == Destroyed {
-		g.view.terminate(ViewClosed, ErrDestroyed)
+	if event != Destroyed {
+		g.lost(errors.New("view source truncated"))
 		return
 	}
-	g.lost(errors.New("view source truncated"))
+	c := g.view
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.active == g {
+		c.terminateLocked(ViewClosed, ErrDestroyed)
+	}
 }
 
 func (g *viewGeneration[K, V]) lost(err error) {
-	if g.view.bc.session.IsClosed() {
-		g.view.terminate(ViewClosed, ErrClosed)
-		return
-	}
-	g.view.terminate(ViewFailed, err)
-}
-
-func (g *viewGeneration[K, V]) event(ids []int64, _ int32, key, _ []byte) {
-	if len(key) == 0 {
-		g.lost(errors.New("missing view event key"))
-		return
-	}
-	for _, id := range ids {
-		if id == g.stream.groups[0].filterID || id == g.stream.groups[1].filterID {
-			g.mark(string(key))
-			return
-		}
-	}
-}
-
-func (g *viewGeneration[K, V]) mark(key string) {
 	c := g.view
 	c.mu.Lock()
-	if c.active != g {
-		c.mu.Unlock()
+	defer c.mu.Unlock()
+	if c.active == g {
+		g.retireLocked(err)
+	}
+}
+
+// Revoke the generation on the receiving goroutine, before the worker can
+// commit a result or a reader can acquire the old image after a detected gap.
+func (g *viewGeneration[K, V]) retireLocked(err error) {
+	c := g.view
+	if c.bc.session.IsClosed() {
+		c.terminateLocked(ViewClosed, ErrClosed)
 		return
 	}
-	if _, ok := g.dirty[key]; !ok {
-		if _, busy := g.flight[key]; !busy {
-			if g.pending >= c.options.dirty || len(key) > c.options.bytes-g.pendingBytes {
-				c.mu.Unlock()
-				g.lost(fmt.Errorf("%w: dirty keys", ErrViewCapacity))
-				return
-			}
-			g.pending++
-			g.pendingBytes += len(key)
-		}
-		g.dirty[key] = struct{}{}
-	}
-	c.mu.Unlock()
-	select {
-	case g.wake <- struct{}{}:
-	default:
-	}
+	c.active = nil
+	c.image = viewImage{}
+	c.status.State, c.status.LastError = ViewRecovering, err
+	g.cancel(err)
+	c.signalLocked()
 }
 
-func (g *viewGeneration[K, V]) refresh() error {
-	c := g.view
-	c.mu.Lock()
-	if c.active != g || len(g.dirty) == 0 {
-		c.mu.Unlock()
-		return nil
-	}
-	stage := viewImage{rows: maps.Clone(c.image.rows), bytes: c.image.bytes}
-	c.mu.Unlock()
-	ctx, cancel := c.bc.session.ensureContext(c.life)
-	if cancel != nil {
-		defer cancel()
-	}
-	return g.reconcile(ctx, stage)
-}
-
-func (g *viewGeneration[K, V]) reconcile(ctx context.Context, stage viewImage) error {
+func (g *viewGeneration[K, V]) reconcile(ctx context.Context, stage viewImage, recovery bool) error {
 	c := g.view
 	for {
 		c.mu.Lock()
 		if c.active != g || ctx.Err() != nil {
 			c.mu.Unlock()
-			return ctx.Err()
+			return errors.Join(ctx.Err(), context.Cause(g.ctx))
 		}
-		for k := range g.flight {
-			if _, again := g.dirty[k]; !again {
-				g.pending--
-				g.pendingBytes -= len(k)
-			}
-		}
-		g.flight = nil
+		g.finishLocked()
 		if len(g.dirty) == 0 {
+			g.published = true
 			c.image = stage
 			c.status.State = ViewReady
+			if recovery {
+				c.status.ResyncCount++
+			}
 			c.signalLocked()
 			c.mu.Unlock()
 			return nil
 		}
-		g.flight, g.dirty = g.dirty, make(map[string]struct{})
+		g.takeLocked()
 		c.mu.Unlock()
-		if err := g.repair(ctx, &stage); err != nil {
+		keys := make([]K, 0, len(g.flight))
+		for raw := range g.flight {
+			k, err := c.bc.valueKey(raw)
+			if err != nil {
+				return err
+			}
+			keys = append(keys, k)
+		}
+		if err := g.repair(ctx, &stage, keys); err != nil {
 			return err
 		}
 	}
 }
+
+var errImageCapacity = fmt.Errorf("%w: matching entries", ErrViewCapacity)
 
 func (bc *baseClient[K, V]) valueKey(raw string) (K, error) {
 	var zero K
@@ -255,7 +338,14 @@ func (g *viewGeneration[K, V]) collect(stage *viewImage, want map[string]K, rawK
 		return errors.New("duplicate view key")
 	}
 	if len(stage.rows) >= c.options.entries || len(k)+len(rawValue) > c.options.bytes-stage.bytes {
-		return fmt.Errorf("%w: matching entries", ErrViewCapacity)
+		return errImageCapacity
+	}
+	// Initial images are already bounded by the resident limit. Repair
+	// answers coexist with a published image until atomic commit.
+	if g.published {
+		if err := g.reserveStaging(len(k) + len(rawValue)); err != nil {
+			return err
+		}
 	}
 	if _, err := c.bc.valueSerializer.Deserialize(rawValue); err != nil {
 		return err
@@ -265,16 +355,8 @@ func (g *viewGeneration[K, V]) collect(stage *viewImage, want map[string]K, rawK
 	return nil
 }
 
-func (g *viewGeneration[K, V]) repair(ctx context.Context, stage *viewImage) error {
+func (g *viewGeneration[K, V]) repair(ctx context.Context, stage *viewImage, keys []K) error {
 	c := g.view
-	keys := make([]K, 0, len(g.flight))
-	for raw := range g.flight {
-		k, err := c.bc.valueKey(raw)
-		if err != nil {
-			return err
-		}
-		keys = append(keys, k)
-	}
 	want, unique, restrict, err := c.bc.reconciliationKeys(ctx, keys)
 	if err != nil {
 		return err

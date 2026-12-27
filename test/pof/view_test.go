@@ -15,6 +15,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,8 +31,9 @@ import (
 // responses cross the wire. The session's source stream remains independent.
 type viewProxy struct {
 	v1.UnimplementedProxyServiceServer
-	calls   chan viewCall
-	removed chan int64
+	calls     chan viewCall
+	removed   chan int64
+	interrupt atomic.Bool
 }
 
 type viewCall struct {
@@ -81,6 +83,9 @@ func (p *viewProxy) SubChannel(stream v1.ProxyService_SubChannelServer) error {
 				continue
 			}
 		case v1.NamedCacheRequestType_QueryEntries:
+			if p.interrupt.Swap(false) {
+				return nil
+			}
 			q := &v1.QueryRequest{}
 			if err = op.Message.UnmarshalTo(q); err != nil {
 				return err

@@ -807,9 +807,31 @@ Each view uses one private stream on the source connection and one worker.
 [ContinuousQueryCache.Snapshot] and [ContinuousQueryCache.Get] return detached
 values. A present null has a true presence flag and the zero value of V. Reads
 are local and asynchronous changes can lag a writer. Closing one view is
-idempotent and leaves the source and other views usable. A detected gap makes
-reads return [ErrViewUnavailable]. Check [ContinuousQueryCache.Status] for the
-cause. There is no event replay, silent gap detection or linearizable read guarantee.
+idempotent and leaves the source and other views usable. Releasing or
+destroying the source, or closing the session, closes its views. A new cache
+with the same name requires a new view.
+
+After startup the worker applies full updates and removals locally. It
+rechecks ambiguous changes against the backing query. Readers keep the last
+committed row until a clean result is available. [WithViewCapacity] bounds
+the resident image or its replacement. [WithViewDirtyKeys] and
+[WithViewBufferBytes] bound queued changes, in-flight data and staged live
+repairs. The default limits are 10,000 rows, 64 MiB of encoded resident data,
+1,024 pending keys and 8 MiB of encoded work. These limits exclude Go object
+overhead and caller-owned snapshots.
+
+A stream interruption, truncate, overflow or failed repair discards the image.
+Reads return [ErrViewUnavailable] while the worker registers fresh listeners
+and rescans. [WithViewRecovery] limits each recovery to five attempts and
+30 seconds by default. A full scan over capacity or exhausted recovery leaves
+the view in [ViewFailed]. Check [ContinuousQueryCache.Status] for the last
+cause, the number of successful resyncs and the peak pending key count.
+
+The protocol provides no replay or guarantee of detecting silent gaps. In
+particular, older v0 proxies may miss events after abrupt resubscription.
+[WithViewVerification] optionally compares the view with a periodic full
+query and triggers recovery on a mismatch when no changes are pending.
+Verification is disabled by default. Reads are not linearizable.
 
 # Using Near Caches
 

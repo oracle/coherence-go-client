@@ -285,8 +285,15 @@ The [CQC live tests](view_live_test.go) use separate reader and writer sessions
 for each protocol, client format and storage service. The [v1 timing test](view_barrier_test.go)
 holds the actual terminal responses for both listener registrations, the full
 scan and the first repair. It mutates the same key through the independent
-writer and forwards each event before releasing the response. Run the same
-fixture command with `-run '^TestLiveCQC'` to select just these tests.
+writer and forwards each event before releasing the response.
+
+The [recovery test](view_recovery_live_test.go) drops a live update and
+interrupts the view stream three times per case on both protocols. It
+exercises JSON with and without near caching and native POF, each against
+Java and POF storage. It checks convergence after sustained writes, clear,
+expiry, truncate with immediate insert, release, destroy and same-name reuse.
+Verification polling stays off so it cannot hide missed notifications.
+Run the same fixture command with `-run '^TestLiveCQC'` to select the CQC tests.
 
 The separate driver takes `HOST PORT CACHE OP`. Build it once from the
 repository root. Each invocation uses a fresh client session, performs one
