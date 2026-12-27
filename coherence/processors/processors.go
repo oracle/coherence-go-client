@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -7,9 +7,11 @@
 package processors
 
 import (
+	"math/big"
+
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
-	"math/big"
+	ctl "github.com/oracle/coherence-go-client/v2/internal/pofcontrol"
 )
 
 const (
@@ -60,6 +62,12 @@ func ConditionalPut[V any](filter filters.Filter, value V) Processor {
 	return newConditionalPutProcessor[V](filter, value)
 }
 
+// ConditionalPutReturning performs ConditionalPut and returns the current
+// value if the predicate rejects the put. A successful put returns nil.
+func ConditionalPutReturning[V any](filter filters.Filter, value V) Processor {
+	return newConditionalPutProcessor[V](filter, value, true)
+}
+
 // ConditionalPutAll inserts the specified values if the filter evaluates to true. While the conditional
 // insert processing could be implemented via direct key-based QueryMap operations, this is more efficient
 // and enforces concurrency control without explicit locking.
@@ -96,19 +104,21 @@ func InvokeMutator(method string, args ...interface{}) Processor {
 }
 
 // Increment creates an Increment Processor that increments the numeric value of the
-// specified property by the specified value. If postInc is true then
+// specified property by the specified value. With POF an empty property selects
+// the whole numeric value. If postInc is true then
 // return the value as it was before it was incremented, or if false return the
 // value as it is after it is incremented.
 func Increment[I Number](property string, value I, postInc ...bool) Processor {
-	return newNumberIncrementor[I](property, value, postInc...)
+	return newNumberIncrementor[I](newCompositeIncrementor[I](property), value, postInc...)
 }
 
 // Multiply creates a Multiply Processor that multiplies the numeric value of the
-// specified property by the specified value.  If postInc is true then
+// specified property by the specified value. With POF an empty property selects
+// the whole numeric value. If postInc is true then
 // return the value as it was before it was incremented, or if false return the
 // value as it is after it is incremented.
 func Multiply[I Number](property string, value I, postInc ...bool) Processor {
-	return newNumberMultiplier[I](property, value, postInc...)
+	return newNumberMultiplier[I](newCompositeIncrementor[I](property), value, postInc...)
 }
 
 // Preload loads an entry into a NamedMap. This processor provides a means to "pre-load"
@@ -319,37 +329,37 @@ func newMethodInvocationProcessor(property string, isMutator bool, args []interf
 
 type numberIncrementor[I Number] struct {
 	*abstractProcessor
-	Manipulator   *compositeIncrementor[I] `json:"manipulator,omitempty"`
-	IncBy         I                        `json:"increment,omitempty"`
-	ReturnPostInc bool                     `json:"postInc"`
+	Manipulator   ctl.Encoder `json:"manipulator,omitempty"`
+	IncBy         I           `json:"increment,omitempty"`
+	ReturnPostInc bool        `json:"postInc"`
 }
 
-func newNumberIncrementor[I Number](propertyName string, incBy I, postInc ...bool) *numberIncrementor[I] {
+func newNumberIncrementor[I Number](manipulator ctl.Encoder, incBy I, postInc ...bool) *numberIncrementor[I] {
 	postIncrement := false
 	if len(postInc) > 0 {
 		postIncrement = postInc[0]
 	}
 	ni := &numberIncrementor[I]{IncBy: incBy, ReturnPostInc: postIncrement}
 	ni.abstractProcessor = newAbstractProcessor(incrementProcessorType, ni)
-	ni.Manipulator = newCompositeIncrementor[I](propertyName)
+	ni.Manipulator = manipulator
 	return ni
 }
 
 type numberMultiplier[I Number] struct {
 	*abstractProcessor
-	Manipulator     *compositeIncrementor[I] `json:"manipulator,omitempty"`
-	MultiplyBy      I                        `json:"multiplier,omitempty"`
-	ReturnPostValue bool                     `json:"postMultiplication"`
+	Manipulator     ctl.Encoder `json:"manipulator,omitempty"`
+	MultiplyBy      I           `json:"multiplier,omitempty"`
+	ReturnPostValue bool        `json:"postMultiplication"`
 }
 
-func newNumberMultiplier[I Number](propertyName string, multiplyBy I, postInc ...bool) *numberMultiplier[I] {
+func newNumberMultiplier[I Number](manipulator ctl.Encoder, multiplyBy I, postInc ...bool) *numberMultiplier[I] {
 	postIncrement := false
 	if len(postInc) > 0 {
 		postIncrement = postInc[0]
 	}
 	ni := &numberMultiplier[I]{MultiplyBy: multiplyBy, ReturnPostValue: postIncrement}
 	ni.abstractProcessor = newAbstractProcessor(multiplierProcessorType, ni)
-	ni.Manipulator = newCompositeIncrementor[I](propertyName)
+	ni.Manipulator = manipulator
 
 	return ni
 }
@@ -490,4 +500,41 @@ func (cp *versionedPutProcessor[V]) ReturnCurrent(returnCurrent bool) Processor 
 func (cp *versionedPutProcessor[V]) AllowInsert(allowInsert bool) Processor {
 	cp.CanInsert = allowInsert
 	return cp
+}
+
+type nopProcessor struct{ *abstractProcessor }
+
+// Nop returns true without changing the entry.
+func Nop() Processor {
+	p := &nopProcessor{}
+	p.abstractProcessor = newAbstractProcessor("util.NullEntryProcessor", p)
+	return p
+}
+
+// PropertyManipulator selects a JavaBean getter and setter. Name is the
+// property suffix (for example, "Score" for getScore and setScore).
+// UseIsPrefix selects isName in place of getName.
+type PropertyManipulator struct {
+	Name        string
+	UseIsPrefix bool
+}
+
+type propertyManipulator struct {
+	Type        string `json:"@class"`
+	Name        string `json:"name"`
+	UseIsPrefix bool   `json:"useIsPrefix"`
+}
+
+func (m PropertyManipulator) binding() propertyManipulator {
+	return propertyManipulator{processorPrefix + "PropertyManipulator", m.Name, m.UseIsPrefix}
+}
+
+// IncrementWith applies Increment using JavaBean property access.
+func IncrementWith[I Number](property PropertyManipulator, value I, postInc ...bool) Processor {
+	return newNumberIncrementor(property.binding(), value, postInc...)
+}
+
+// MultiplyWith applies Multiply using JavaBean property access.
+func MultiplyWith[I Number](property PropertyManipulator, value I, postMultiply ...bool) Processor {
+	return newNumberMultiplier(property.binding(), value, postMultiply...)
 }

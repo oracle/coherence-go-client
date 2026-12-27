@@ -26,10 +26,44 @@ import java.util.Objects;
 
 /** S2 test peer using the same four keys as the Python client's TypedMember. */
 public final class KeyPeer {
+    // Same 10005 binding as ProcessorFixtures.Item. The version property
+    // is updated by VersionedPut independently of the POF schema version.
+    public static final class Item implements com.tangosol.io.pof.PortableObject,
+            com.tangosol.util.Versionable<Integer> {
+        private int score;
+        private int version;
+
+        public int getScore() { return score; }
+        public void setScore(int value) { score = value; }
+        public Integer getVersionIndicator() { return version; }
+        public void incrementVersion() { version++; }
+
+        public void readExternal(com.tangosol.io.pof.PofReader reader) throws java.io.IOException {
+            score = reader.readInt(0);
+            version = reader.readInt(1);
+        }
+
+        public void writeExternal(com.tangosol.io.pof.PofWriter writer) throws java.io.IOException {
+            writer.writeInt(0, score);
+            writer.writeInt(1, version);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         var barrier = new SnapshotBarrier();
         LiveMemberFixture.run((factory, line) -> {
             String[] fields = line.split(" ");
+            if ("scores".equals(fields[0]) && fields.length == 2
+                    && fields[1].matches("(pof|java)-processors-[a-f0-9-]+")) {
+                NamedCache<String, Object> cache = factory.ensureCache(fields[1], KeyPeer.class.getClassLoader());
+                var scores = new java.util.HashMap<String, Object>();
+                scores.put("score", 7);
+                var nested = new java.util.HashMap<String, Object>();
+                nested.put("score", 10);
+                scores.put("nested", nested);
+                cache.put("map", scores);
+                return "INTEROP SCORES 1";
+            }
             if ("arrays".equals(fields[0]) && fields.length == 2
                     && fields[1].matches("(pof|java)-query-[a-f0-9-]+")) {
                 // Exercise actual Object[] separately from Go's POF collections.

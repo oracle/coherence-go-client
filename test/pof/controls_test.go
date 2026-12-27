@@ -89,7 +89,7 @@ func TestUnsupportedControl(t *testing.T) {
 		filters.All(filters.Always(), filters.Regex(extractors.Universal[string](""), "x")),
 		filters.Equal[any](extractors.Identity[any](), map[string]any{"@class": "util.filter.AlwaysFilter"}),
 		filters.Not(filters.InKeySet(filters.Always(), "x")),
-		filters.InKeySet(filters.Always(), "x", "x"), processors.Touch(), map[string]any{"@class": "aggregator.Count"},
+		filters.InKeySet(filters.Always(), "x", "x"), processors.InvokeMutator("setScore", 1), map[string]any{"@class": "aggregator.Count"},
 	} {
 		if _, err := codec.MarshalControl(v); !errors.Is(err, pof.ErrUnsupported) {
 			t.Errorf("%T: %v", v, err)

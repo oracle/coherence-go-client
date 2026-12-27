@@ -82,6 +82,27 @@ func (s Serializer[T]) Deserialize(data []byte) (*T, error) {
 	return &result, nil
 }
 
+// DeserializeResult decodes an entry processor reply. Both an omitted result
+// field and a POF null represent a nil typed result. An explicit RawValue
+// keeps any present frame, including null.
+func (s Serializer[T]) DeserializeResult(data []byte) (*T, error) {
+	if reflect.TypeFor[T]() == reflect.TypeFor[RawValue]() {
+		return s.Deserialize(data)
+	}
+	v, err := s.codec.decodeResult(data)
+	if err != nil || v == nil {
+		return nil, err
+	}
+	if items, ok := v.(ResultArray); ok && reflect.TypeFor[T]() == reflect.TypeFor[[]any]() {
+		v = []any(items)
+	}
+	result, err := as[T](v)
+	if err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
 func (c *Codec) readObject(obj object, want reflect.Type) (any, error) {
 	if c == nil {
 		return nil, &UnsupportedTypeError{obj.typeID}

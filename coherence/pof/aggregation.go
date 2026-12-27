@@ -31,7 +31,7 @@ func (d Decimal) Rat() big.Rat {
 	return r
 }
 
-// ResultArray represents Java Object[] in compound aggregation results.
+// ResultArray represents Java Object[] in aggregation and processor results.
 // A Java collection is returned as []any.
 type ResultArray []any
 
@@ -41,16 +41,31 @@ type ResultMap []struct{ Key, Value any }
 // DecodeAggregation accepts the extra wire forms returned by Java aggregators.
 // This does not change the supported cache key or value encodings.
 func (c *Codec) DecodeAggregation(data []byte) (any, error) {
+	v, err := c.decodeResult(data)
+	if err != nil {
+		return nil, err
+	}
+	return as[any](v)
+}
+
+// Aggregators and entry processors share the same result shapes, including
+// Java Object[] with heterogeneous elements and nested portable records.
+func (c *Codec) decodeResult(data []byte) (any, error) {
 	if len(data) == 0 {
 		return nil, nil
 	}
 	if data[0] != fmtExt {
 		return nil, errFraming
 	}
-	r := reader{data: data[1:], codec: c, aggregate: true}
+	r := reader{data: data[1:], codec: c, operationResult: true}
 	v, err := r.root()
 	if err != nil {
 		return nil, err
+	}
+	// At the root let the requested result type supply the width of a
+	// compact integer. Nested heterogeneous results use Java Integer.
+	if _, ok := v.(compactInt); ok {
+		return v, nil
 	}
 	value, err := c.resultValue(v)
 	if err != nil {

@@ -50,7 +50,7 @@ func RegisterEvolvable[T any](registry *Registry, id, version, lastIndex int32, 
 		}
 		return v
 	}
-	return register(registry, id, version, lastIndex, writeRecord, readRecord)
+	return register(registry, id, version, lastIndex, false, writeRecord, readRecord)
 }
 
 func (w *Writer) restore(e *Evolution, lastIndex int32) error {

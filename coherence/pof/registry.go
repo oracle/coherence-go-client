@@ -23,6 +23,7 @@ type Registry struct {
 
 type registration struct {
 	id, version int32
+	versionable bool
 	typ         reflect.Type
 	lastIndex   int32 // -1 for non-evolvable types
 	write       func(*Writer, any)
@@ -32,10 +33,17 @@ type registration struct {
 // Register maps a Go struct to a portable type. The application owns the type
 // ID, version and property indexes. Use int32 for Integer and int64 for Long.
 func Register[T any](registry *Registry, id, version int32, write func(*Writer, T), read func(*Reader) T) error {
-	return register(registry, id, version, -1, write, read)
+	return register(registry, id, version, -1, false, write, read)
 }
 
-func register[T any](registry *Registry, id, version, lastIndex int32, write func(*Writer, T), read func(*Reader) T) error {
+// RegisterVersionable registers a portable type whose Java implementation
+// implements com.tangosol.util.Versionable. Its application version indicator
+// is a property of the value, independent of the POF schema version.
+func RegisterVersionable[T any](registry *Registry, id, version int32, write func(*Writer, T), read func(*Reader) T) error {
+	return register(registry, id, version, -1, true, write, read)
+}
+
+func register[T any](registry *Registry, id, version, lastIndex int32, versionable bool, write func(*Writer, T), read func(*Reader) T) error {
 	typ := reflect.TypeFor[T]()
 	if registry == nil || typ.Kind() != reflect.Struct || typ == reflect.TypeFor[RawValue]() || id < 1000 || version < 0 || write == nil || read == nil {
 		return fmt.Errorf("%w: invalid registration for %v (type %d, version %d)", errInvalid, typ, id, version)
@@ -52,7 +60,7 @@ func register[T any](registry *Registry, id, version, lastIndex int32, write fun
 	if _, ok := registry.byType[typ]; ok {
 		return fmt.Errorf("POF type %v already registered", typ)
 	}
-	reg := registration{id: id, version: version, typ: typ, lastIndex: lastIndex,
+	reg := registration{id: id, versionable: versionable, version: version, typ: typ, lastIndex: lastIndex,
 		write: func(w *Writer, value any) { write(w, value.(T)) },
 		read:  func(r *Reader) any { return read(r) },
 	}

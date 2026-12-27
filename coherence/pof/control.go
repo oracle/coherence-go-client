@@ -14,7 +14,8 @@ import (
 )
 
 // MarshalControl encodes a supported cache operation using Java's built-in
-// type IDs. It never falls back to an application registration or JSON.
+// type IDs. Only application operands use registered types. Unsupported
+// controls never fall back to application data or JSON.
 func (c *Codec) MarshalControl(value any) ([]byte, error) {
 	if c == nil {
 		c = NewCodec(nil)
@@ -73,20 +74,11 @@ func (w *writer) controlKeys(keys ctl.Keys, depth int) error {
 	if err := w.consume(len(keys)); err != nil {
 		return err
 	}
-	serializer := NewKeySerializer[any](w.controls)
 	w.packed(tCollection)
 	w.packed(int64(len(keys)))
 	seen := make(map[string]bool, len(keys))
 	for _, key := range keys {
-		// InKeySet stores keys in []any even for an int-typed cache.
-		// Encode an int as Java Integer, just like KeySerializer[int].
-		var frame []byte
-		var err error
-		if n, ok := key.(int); ok {
-			frame, err = NewKeySerializer[int](w.controls).Serialize(n)
-		} else {
-			frame, err = serializer.Serialize(key)
-		}
+		frame, err := w.controlKey(key)
 		if err != nil {
 			return err
 		}
