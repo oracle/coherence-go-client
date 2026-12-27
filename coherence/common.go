@@ -172,7 +172,7 @@ func executeClear[K comparable, V any](ctx context.Context, bc *baseClient[K, V]
 	}
 
 	// clear the near cache
-	if bc.session.GetProtocolVersion() == 0 && nearCache != nil {
+	if nearCache != nil {
 		nearCache.Clear()
 	}
 
@@ -376,7 +376,7 @@ func executeContainsKey[K comparable, V any](ctx context.Context, bc *baseClient
 	}
 
 	// check near cache
-	if nearCache != nil {
+	if generation != nil && bc.stableNearKey(key) {
 		var ncValue *V
 		bc.withNearCache(generation, func() { ncValue = bc.nearCache.Get(key) })
 		if ncValue != nil {
@@ -519,7 +519,7 @@ func executeGet[K comparable, V any](ctx context.Context, bc *baseClient[K, V], 
 		result      *pb.OptionalValue
 		resultBytes *[]byte
 		binKey      []byte
-		err         = bc.ensureClientConnection()
+		err         = bc.ensureClientConnectionContext(ctx)
 		zeroValue   *V
 		nearCache   = bc.nearCache
 	)
@@ -533,14 +533,19 @@ func executeGet[K comparable, V any](ctx context.Context, bc *baseClient[K, V], 
 		defer cancel()
 	}
 
-	// check near cache
-	if nearCache != nil {
-		var ncValue *V
-		bc.withNearCache(generation, func() { ncValue = bc.nearCache.Get(key) })
-		if ncValue != nil {
-			nearCache.registerHit()
-			return ncValue, nil
-		}
+	if err = newCtx.Err(); err != nil {
+		return nil, err
+	}
+	if generation != nil && !bc.stableNearKey(key) {
+		generation = nil
+	}
+	hit, fill := bc.lookupNear(generation, key)
+	if hit != nil {
+		nearCache.registerHit()
+		return hit, nil
+	}
+	if fill != nil {
+		defer bc.finishNear(newCtx, key, fill, true)
 	}
 
 	binKey, err = bc.keySerializer.Serialize(key)
@@ -549,10 +554,7 @@ func executeGet[K comparable, V any](ctx context.Context, bc *baseClient[K, V], 
 		return zeroValue, err
 	}
 
-	if nearCache != nil {
-		// if we get here then it must be a near cache miss because if it was a hit
-		// we would have returned already, so save total time we have spent getting
-		// the value from Coherence.
+	if fill != nil {
 		defer func(start time.Time) {
 			nearCache.registerMissesNanos(time.Since(start).Nanoseconds())
 			nearCache.registerMiss()
@@ -561,6 +563,9 @@ func executeGet[K comparable, V any](ctx context.Context, bc *baseClient[K, V], 
 
 	if bc.session.GetProtocolVersion() > 0 {
 		resultBytes, err = bc.session.v1StreamManagerCache.get(newCtx, bc.name, binKey)
+		if newCtx.Err() != nil {
+			return nil, newCtx.Err()
+		}
 		if err != nil {
 			return zeroValue, err
 		}
@@ -581,9 +586,8 @@ func executeGet[K comparable, V any](ctx context.Context, bc *baseClient[K, V], 
 			return nil, err1
 		}
 
-		// Add to near cache if one is configured, and we found a value
-		if nearCache != nil && v != nil {
-			bc.withNearCache(generation, func() { nearCache.Put(key, *v) })
+		if fill != nil {
+			fill.value = v
 		}
 		return v, nil
 	}
@@ -600,182 +604,118 @@ func failedStream[T any](failure T) <-chan T {
 	return ch
 }
 
-// executeGetAll retrieves entries for the supplied keys.
+// executeGetAll streams hits first. Stage only admitted misses and publish
+// them to the near cache after a clean EOF (v0) or matching Complete (v1).
 func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V], keys []K) <-chan *StreamedEntry[K, V] {
 	generation := bc.nearGeneration()
-	var (
-		err              = bc.ensureClientConnection()
-		binKeys          = make([][]byte, 0)
-		nearCache        = bc.nearCache
-		nearCacheEntries = make(map[K]*V) // entries found in near cache
-		finalKeys        []K
-	)
-
-	if err != nil {
+	if err := bc.ensureClientConnectionContext(ctx); err != nil {
 		return failedStream(&StreamedEntry[K, V]{Err: err})
 	}
-
-	// if we have a near cache and size > 0 then check to see if we can get any of
-	// the keys and values from the near cache
-	if nearCache != nil && nearCache.Size() > 0 {
-		bc.withNearCache(generation, func() { nearCacheEntries = nearCache.GetAll(keys) })
+	if err := ctx.Err(); err != nil {
+		return failedStream(&StreamedEntry[K, V]{Err: err})
 	}
-
-	if len(nearCacheEntries) == 0 {
-		// no keys in near cache so fetch all keys
-		finalKeys = keys
-	} else {
-		// we have some keys that were fetched from the near cache, so only
-		// include the keys not found in near cache in the finalKeys list to fetch from cluster
-		finalKeys = make([]K, 0)
-
-		for _, key := range keys {
-			// if we cannot find the key in the near cache entries, then add to final keys to fetch
-			if _, ok := nearCacheEntries[key]; !ok {
-				finalKeys = append(finalKeys, key)
-				nearCache.registerMiss()
-			} else {
-				// we found the key so increment cache hits
-				nearCache.registerHit()
-			}
+	ctx, cancel := bc.session.ensureContext(ctx)
+	batch, keys := bc.prepareNearBatch(generation, keys)
+	binKeys, err := serializeKeys(bc.keySerializer, keys)
+	if err != nil {
+		batch.finish(ctx, bc, false)
+		if cancel != nil {
+			cancel()
 		}
-	}
-
-	// serialize the array of keys
-	binKeys, err = serializeKeys[K](bc.keySerializer, finalKeys)
-	if err != nil {
 		return failedStream(&StreamedEntry[K, V]{Err: err})
 	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	ch := make(chan *StreamedEntry[K, V])
+	out := make(chan *StreamedEntry[K, V], 1)
 	go func() {
-		defer func() {
-			// catch panic of closed channel read in rare circumstances
-			if r := recover(); r != nil {
-				logMessage(WARNING, panicWarning, r)
-				return
-			}
-		}()
-
+		defer close(out)
 		if cancel != nil {
 			defer cancel()
 		}
-
-		// if we have any entries in the near cache entries then stream these first
-		for k, v := range nearCacheEntries {
-			ch <- &StreamedEntry[K, V]{Key: k, Value: *v}
+		send := func(row *StreamedEntry[K, V]) error {
+			select {
+			case out <- row:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
-
-		// if we can get all keys from near cache then return immediately
-		if len(finalKeys) == 0 {
-			close(ch)
+		for k, v := range batch.hits {
+			if err := send(&StreamedEntry[K, V]{Key: k, Value: *v}); err != nil {
+				batch.finish(ctx, bc, false)
+				sendEntryError(ctx, out, err)
+				return
+			}
+		}
+		if len(binKeys) == 0 {
 			return
 		}
-
-		if bc.session.GetProtocolVersion() > 0 {
-			executeGetAllV1(newCtx, bc, binKeys, ch, generation)
-			close(ch)
-			return
-		}
-
-		var (
-			request = pb.GetAllRequest{Cache: bc.name, Key: binKeys,
-				Format: bc.format, Scope: bc.sessionOpts.Scope}
-			key   *K
-			value *V
-		)
-
-		getAllClient, err1 := bc.client.GetAll(newCtx, &request)
-		if err1 != nil {
-			ch <- &StreamedEntry[K, V]{Err: err1}
-			close(ch)
-			return
-		}
-
-		for {
-			var response = new(pb.Entry)
-
-			err1 = getAllClient.RecvMsg(response)
-			if err1 == io.EOF {
-				// end of stream
-				close(ch)
-				return
-			} else if err1 != nil {
-				ch <- &StreamedEntry[K, V]{Err: err1}
-				close(ch)
-				return
+		err := bc.streamGetAll(ctx, binKeys, func(k, v []byte) error {
+			key, err := bc.keySerializer.Deserialize(k)
+			if err != nil {
+				return err
 			}
-
-			// deserialize key and value
-			if key, err1 = bc.keySerializer.Deserialize(response.Key); err1 != nil {
-				ch <- &StreamedEntry[K, V]{Err: err1}
-				close(ch)
-				return
+			if key == nil {
+				return errors.New("missing GetAll key")
 			}
-			if value, err1 = bc.valueSerializer.Deserialize(response.Value); err1 != nil {
-				ch <- &StreamedEntry[K, V]{Err: err1}
-				close(ch)
-				return
+			if len(v) == 0 {
+				return errors.New("missing GetAll value")
 			}
-
-			if nearCache != nil {
-				// add to near cache
-				bc.withNearCache(generation, func() { nearCache.Put(*key, *value) })
+			value, err := bc.valueSerializer.Deserialize(v)
+			if err != nil {
+				return err
 			}
-
-			ch <- makeStreamedEntry[K, V](key, value, nil)
+			if batch.pending != nil {
+				if err = batch.stage(*key, value); err != nil {
+					return err
+				}
+			}
+			return send(makeStreamedEntry(key, value, nil))
+		})
+		batch.finish(ctx, bc, err == nil)
+		if err != nil {
+			sendEntryError(ctx, out, err)
 		}
 	}()
+	return out
+}
 
-	return ch
+// Retire only this request on cancellation or decode failure. In particular,
+// a stopped consumer must not block the session's listener stream.
+func (bc *baseClient[K, V]) streamGetAll(ctx context.Context, keys [][]byte, emit func([]byte, []byte) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if bc.getProtocolVersion() > 0 {
+		manager := bc.session.v1StreamManagerCache
+		req, err := manager.newGetAllRequest(bc.name, keys)
+		if err != nil {
+			return err
+		}
+		return manager.streamEntries(ctx, req, pb1.NamedCacheRequestType_GetAll, emit)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := bc.client.GetAll(ctx, &pb.GetAllRequest{Cache: bc.name, Key: keys, Format: bc.format, Scope: bc.sessionOpts.Scope})
+	if err != nil {
+		return err
+	}
+	for {
+		row, err := stream.Recv()
+		if err == io.EOF {
+			return ctx.Err()
+		}
+		if err != nil {
+			return err
+		}
+		if err = emit(row.Key, row.Value); err != nil {
+			return err
+		}
+	}
 }
 
 // A schema error can stop decoding midway through a page or bulk response.
 // Consume the remainder so the shared v1 receiver can serve the next request.
 func drainResponses[T any](responses <-chan T) {
 	for range responses {
-	}
-}
-
-// executeGetAllV1 executes a getAll() when connected to v1 gRPC proxy.
-func executeGetAllV1[K comparable, V any](ctx context.Context, bc *baseClient[K, V], binKeys [][]byte, ch chan *StreamedEntry[K, V], generation *listenerStream) {
-	nearCache := bc.nearCache
-	chGetAll, err := bc.session.v1StreamManagerCache.getAll(ctx, bc.name, binKeys)
-	if err != nil {
-		ch <- &StreamedEntry[K, V]{Err: err}
-		return
-	}
-
-	defer drainResponses(chGetAll)
-
-	var (
-		key   *K
-		value *V
-	)
-
-	for v := range chGetAll {
-		if v.Err != nil {
-			ch <- &StreamedEntry[K, V]{Err: v.Err}
-			return
-		}
-
-		// deserialize key and value
-		if key, err = bc.keySerializer.Deserialize(v.Key); err != nil {
-			ch <- &StreamedEntry[K, V]{Err: err}
-			return
-		}
-		if value, err = bc.valueSerializer.Deserialize(v.Value); err != nil {
-			ch <- &StreamedEntry[K, V]{Err: err}
-			return
-		}
-
-		if nearCache != nil {
-			// add to near cache
-			bc.withNearCache(generation, func() { nearCache.Put(*key, *value) })
-		}
-
-		ch <- makeStreamedEntry[K, V](key, value, nil)
 	}
 }
 
@@ -1357,9 +1297,7 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 	// if we have near cache and the entry exists then update (gRPC v0)
 	if bc.session.GetProtocolVersion() == 0 && nearCache != nil {
 		for k, v := range entries {
-			if oldVal := nearCache.Get(k); oldVal != nil {
-				bc.withNearCache(generation, func() { nearCache.Put(k, v) })
-			}
+			bc.withNearCache(generation, func() { nearCache.change(k, &v) })
 		}
 	}
 
@@ -1471,9 +1409,7 @@ func executePutWithExpiry[K comparable, V any](ctx context.Context, bc *baseClie
 	// if we have near cache and the entry exists then update this as well because we do
 	// not use synchronous listener in gRPC v0
 	if bc.session.GetProtocolVersion() == 0 && nearCache != nil {
-		if oldValue := nearCache.Get(key); oldValue != nil {
-			bc.withNearCache(generation, func() { nearCache.Put(key, value) })
-		}
+		bc.withNearCache(generation, func() { nearCache.change(key, &value) })
 	}
 
 	return bc.valueSerializer.Deserialize(result.Value)
@@ -1699,9 +1635,7 @@ func executeReplaceMapping[K comparable, V any](ctx context.Context, bc *baseCli
 	}
 
 	if bc.session.GetProtocolVersion() == 0 && nearCache != nil && result.Value {
-		if old := nearCache.Get(key); old != nil {
-			bc.withNearCache(generation, func() { nearCache.Put(key, newValue) })
-		}
+		bc.withNearCache(generation, func() { nearCache.change(key, &newValue) })
 	}
 	return result.Value, nil
 }

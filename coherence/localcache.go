@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024 Oracle and/or its affiliates.
+ * Copyright (c) 2024, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -67,6 +67,8 @@ type localCacheImpl[K comparable, V any] struct {
 	options *localCacheOptions
 	sync.Mutex
 	data                map[K]*localCacheEntry[K, V]
+	fills               map[K]*nearFill[V]
+	activeFills         int
 	expiryMap           map[int64]*[]K
 	nextExpiry          time.Time
 	cacheHits           int64
@@ -123,6 +125,11 @@ func (l *localCacheImpl[K, V]) Put(key K, value V) *V {
 func (l *localCacheImpl[K, V]) PutWithExpiry(key K, value V, ttl time.Duration) *V {
 	l.Lock()
 	defer l.Unlock()
+	return l.putLocked(key, value, ttl)
+}
+
+func (l *localCacheImpl[K, V]) putLocked(key K, value V, ttl time.Duration) *V {
+	delete(l.fills, key)
 
 	l.registerPut()
 	l.pruneEntries()
@@ -147,7 +154,10 @@ func (l *localCacheImpl[K, V]) PutWithExpiry(key K, value V, ttl time.Duration) 
 func (l *localCacheImpl[K, V]) Get(key K) *V {
 	l.Lock()
 	defer l.Unlock()
+	return l.getLocked(key)
+}
 
+func (l *localCacheImpl[K, V]) getLocked(key K) *V {
 	l.expireEntries()
 
 	v, ok := l.data[key]
@@ -187,6 +197,11 @@ func (l *localCacheImpl[K, V]) GetAll(keys []K) map[K]*V {
 func (l *localCacheImpl[K, V]) Remove(key K) *V {
 	l.Lock()
 	defer l.Unlock()
+	return l.removeLocked(key)
+}
+
+func (l *localCacheImpl[K, V]) removeLocked(key K) *V {
+	delete(l.fills, key)
 
 	l.expireEntries()
 
@@ -227,6 +242,7 @@ func (l *localCacheImpl[K, V]) Clear() {
 	l.Lock()
 	defer l.Unlock()
 
+	clear(l.fills)
 	l.data = make(map[K]*localCacheEntry[K, V], 0)
 	l.expiryMap = make(map[int64]*[]K, 0)
 	l.updateCacheMemory(0)
@@ -382,6 +398,7 @@ func newLocalCache[K comparable, V any](name string, options ...func(localCache 
 	cache := &localCacheImpl[K, V]{
 		Name:       name,
 		data:       make(map[K]*localCacheEntry[K, V], 0),
+		fills:      make(map[K]*nearFill[V]),
 		expiryMap:  make(map[int64]*[]K, 0),
 		nextExpiry: time.Now().Add(time.Duration(256) * time.Millisecond),
 		options: &localCacheOptions{

@@ -309,6 +309,14 @@ replacement streams. Each round checks the new value and sends a further
 update to detect missing or duplicate callbacks. Backoff cannot guarantee
 delivery after a silent server-side loss such as [Coherence #231](https://github.com/oracle/coherence/issues/231).
 
+The [near-cache read test](near_fill_live_test.go) uses the same fixture
+with `-run '^TestLiveNearFill$'`. A loopback relay holds a real Get response
+or the end of GetAll while a separate session changes the data. It waits
+for the corresponding listener event before releasing the response. Cases
+include a newer read of the same key, remote clear and truncate, expiry,
+delete and reinsert, duplicate and missing keys, and cancellation before
+completion. The client uses JSON for this test with both storage formats.
+
 The separate driver takes `HOST PORT CACHE OP`. Build it once from the
 repository root. Each invocation uses a fresh client session, performs one
 operation and checks the result. It prints the actual gRPC message payloads

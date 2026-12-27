@@ -189,24 +189,28 @@ func executeEntrySetFilter[K comparable, V any, E any](ctx context.Context, bc *
 			}
 		})
 		if err != nil {
-			if ctx.Err() != nil {
-				err = ctx.Err()
-			}
-			select {
-			case out <- &StreamedEntry[K, V]{Err: err}:
-				return
-			case <-ctx.Done():
-				// The sole producer replaces a pending row with a terminal
-				// error. Never strand a sender if the consumer walked away.
-				select {
-				case <-out:
-				default:
-				}
-				out <- &StreamedEntry[K, V]{Err: ctx.Err()}
-			}
+			sendEntryError(ctx, out, err)
 		}
 	}()
 	return out
+}
+
+func sendEntryError[K comparable, V any](ctx context.Context, out chan *StreamedEntry[K, V], err error) {
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	select {
+	case out <- &StreamedEntry[K, V]{Err: err}:
+		return
+	case <-ctx.Done():
+		// The sole producer replaces a pending row with a terminal
+		// error. Never strand a sender if the consumer walked away.
+		select {
+		case <-out:
+		default:
+		}
+		out <- &StreamedEntry[K, V]{Err: ctx.Err()}
+	}
 }
 
 // ReconcileEntries returns the requested keys that currently satisfy predicate
