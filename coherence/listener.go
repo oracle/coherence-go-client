@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"sync"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
@@ -30,50 +31,41 @@ var errListenerOverflow = errors.New("too many map events before listener acknow
 // Both protocols share the same local subscription state. The receiver must
 // be able to route events while a caller waits for the proxy to acknowledge.
 type listenerRegistry[K comparable, V any] struct {
-	changes    chan struct{}
-	mu         sync.Mutex
-	keys       map[K]*listenerGroup[K, V]
-	filters    map[filters.Filter]*listenerGroup[K, V]
-	byID       map[int64]*listenerGroup[K, V]
-	flow       *listenerFlow
-	deliveries []listenerDelivery[K, V] // protected by flow.mu
+	set             *listenerSet
+	mu              sync.Mutex
+	keys            map[K]*listenerGroup[K, V]
+	filters         map[filters.Filter]*listenerGroup[K, V]
+	byID            map[int64][]*listenerGroup[K, V]
+	paused, running bool
+	deliveries      []listenerDelivery[K, V]
 }
 
-// All handles on a v1 stream share a receiver. A callback on one handle
-// may register a listener on another. Apply backpressure only while no
-// listener operation needs the receiver to reach a reply behind the events.
-// The separate pre-acknowledgement buffer always has a hard limit.
-type listenerFlow struct {
-	mu      sync.Mutex
-	space   *sync.Cond
-	changes int
+// A map and a cache with the same name share one v1 server subscription
+// per encoded selector. Each handle retains its own typed callback groups.
+type listenerSet struct {
+	name     string
+	changes  chan struct{}
+	routes   map[selector]*subscription
+	recovery *listenerRecovery
+}
+type selector struct{ key, filter string }
+type subscription struct {
+	key, filter                []byte
+	filterID                   int64
+	members                    int
+	lite, synchronous, priming bool
 }
 
-func (f *listenerFlow) beginChange() {
-	f.mu.Lock()
-	f.changes++
-	if f.space != nil {
-		f.space.Broadcast()
+func (w *subscription) change(ctx context.Context, m *streamManagerV1, name string, subscribe bool) error {
+	op, err := m.sendListener(name, subscribe, ensureKeyOrFilterGrpcV1(w.key, w.filter), w.lite, w.synchronous, w.priming, w.filterID)
+	if err != nil {
+		return err
 	}
-	f.mu.Unlock()
+	return op.wait(ctx)
 }
 
-func (f *listenerFlow) endChange() {
-	f.mu.Lock()
-	f.changes--
-	f.mu.Unlock()
-}
-
-func (r *listenerRegistry[K, V]) waitForSpace() {
-	f := r.flow
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for f.changes == 0 && len(r.deliveries) >= maxPendingEvents {
-		if f.space == nil {
-			f.space = sync.NewCond(&f.mu)
-		}
-		f.space.Wait()
-	}
+func (g *listenerGroup[K, V]) selector() selector {
+	return selector{string(g.key), string(g.filter)}
 }
 
 type listenerGroup[K comparable, V any] struct {
@@ -89,19 +81,19 @@ type pendingListener[K comparable, V any] struct {
 	events []mapEvent[K, V]
 }
 
-func newListenerRegistry[K comparable, V any](session *Session) *listenerRegistry[K, V] {
-	r := &listenerRegistry[K, V]{
-		changes: make(chan struct{}, 1),
-		keys:    make(map[K]*listenerGroup[K, V]),
-		filters: make(map[filters.Filter]*listenerGroup[K, V]),
-		byID:    make(map[int64]*listenerGroup[K, V]),
+func newListenerRegistry[K comparable, V any](session *Session, name string) *listenerRegistry[K, V] {
+	set := &listenerSet{name: name, changes: make(chan struct{}, 1), routes: make(map[selector]*subscription), recovery: &listenerRecovery{}}
+	if session.GetProtocolVersion() > 0 {
+		set.recovery = &session.cacheRecovery
+		for _, client := range []any{session.maps[name], session.caches[name]} {
+			if other, ok := client.(listenerHandle); ok && other.listenerActive() {
+				set = other.listenerState()
+			}
+		}
 	}
-	r.flow = &session.listenerFlow
-	if session.GetProtocolVersion() == 0 {
-		// v0 has a dedicated event stream per handle.
-		r.flow = &listenerFlow{}
+	return &listenerRegistry[K, V]{
+		set: set, keys: make(map[K]*listenerGroup[K, V]), filters: make(map[filters.Filter]*listenerGroup[K, V]), byID: make(map[int64][]*listenerGroup[K, V]),
 	}
-	return r
 }
 
 // A key is present even when it has the zero value. A nil key selects a
@@ -118,15 +110,13 @@ func (bc *baseClient[K, V]) changeListener(ctx context.Context, listener MapList
 	if cancel != nil {
 		defer cancel()
 	}
-	// Serialize changes per handle, independently of the dispatch lock.
+	// Serialize changes for this wire subscription set, independently of dispatch.
 	var compensating bool
 	select {
-	case r.changes <- struct{}{}:
-		r.flow.beginChange()
+	case r.set.changes <- struct{}{}:
 		defer func() {
 			if !compensating {
-				r.flow.endChange()
-				<-r.changes
+				<-r.set.changes
 			}
 		}()
 	case <-ctx.Done():
@@ -134,6 +124,15 @@ func (bc *baseClient[K, V]) changeListener(ctx context.Context, listener MapList
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if bc.released.Load() || bc.destroyed.Load() {
+		return ErrReleased
+	}
+	if bc.session.IsClosed() {
+		return ErrClosed
+	}
+	if !r.set.recovery.available() {
+		return ErrListenerUnavailable
 	}
 	requestCtx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
@@ -145,27 +144,35 @@ func (bc *baseClient[K, V]) changeListener(ctx context.Context, listener MapList
 	subscribe := action != removeListener
 	// Both Java proxies support an in-place upgrade from lite to full.
 	// Leave existing subscribers active during an upgrade or removal.
-	op, err := bc.sendListener(group, listener, subscribe, lite)
-	if err == nil {
-		err = op.wait(requestCtx)
+	wire := r.set.routes[group.selector()]
+	if !subscribe && wire != nil {
+		lite = wire.lite
+	}
+	var op *pendingAck
+	if wire == nil || (subscribe && wire.lite && !lite) || (!subscribe && wire.members == 1) {
+		op, err = bc.sendListener(group, listener, subscribe, lite)
+		if err == nil {
+			err = op.wait(requestCtx)
+		}
 	}
 	empty, err := bc.finishListener(requestCtx, group, listener, key, filter, subscribe, lite, err)
-	if op != nil && err != nil && requestCtx.Err() != nil && (empty || !subscribe) {
+	if op != nil && err != nil && requestCtx.Err() != nil && ((empty && wire == nil) || !subscribe) {
 		// Cancellation doesn't tell us whether the server applied the change.
 		// Restore the previous state before a retry can see old key events
 		// (which carry no registration ID). Don't hold up the canceled caller.
 		// Send before a failed constructor can remove the cache ID.
 		undo, sendErr := bc.sendListener(group, listener, !subscribe, lite)
 		if sendErr != nil {
+			r.set.recovery.disconnect()
 			return errors.Join(err, sendErr)
 		}
 		compensating = true
 		go func() {
-			defer func() { <-r.changes }()
-			defer r.flow.endChange()
+			defer func() { <-r.set.changes }()
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), bc.session.GetRequestTimeout())
 			defer cancel()
 			if cleanupErr := undo.wait(cleanupCtx); cleanupErr != nil {
+				r.set.recovery.disconnect()
 				logMessage(WARNING, "unable to restore listener on %s: %v", bc.name, cleanupErr)
 			}
 		}()
@@ -223,7 +230,10 @@ func (bc *baseClient[K, V]) prepareListener(listener MapListener[K, V], key *K, 
 			r.keys[*key] = group
 		} else {
 			r.filters[filter] = group
-			r.byID[group.filterID] = group
+			if wire := r.set.routes[group.selector()]; wire != nil {
+				group.filterID = wire.filterID
+			}
+			r.byID[group.filterID] = append(r.byID[group.filterID], group)
 		}
 	} else if lite || !group.lite {
 		// Lite is a hint. Keep a full wire subscription until the last
@@ -250,8 +260,20 @@ func (bc *baseClient[K, V]) finishListener(ctx context.Context, group *listenerG
 	var early *listenerDelivery[K, V]
 	if err == nil {
 		if subscribe {
+			id := group.selector()
+			wire := r.set.routes[id]
+			if wire == nil {
+				wire = &subscription{key: group.key, filter: group.filter, filterID: group.filterID, lite: lite}
+				r.set.routes[id] = wire
+			}
+			if len(group.listeners) == 0 {
+				wire.members++
+			}
+			wire.lite = wire.lite && lite
+			wire.synchronous = wire.synchronous || listener.IsSynchronous()
+			wire.priming = wire.priming || listener.IsPriming()
 			group.listeners[listener] = struct{}{}
-			group.lite = lite
+			group.lite = wire.lite
 			if pending != nil && len(pending.events) > 0 {
 				early = &listenerDelivery[K, V]{listeners: []MapListener[K, V]{listener}, events: pending.events}
 				if !bc.isNearCacheListener(listener) {
@@ -261,6 +283,7 @@ func (bc *baseClient[K, V]) finishListener(ctx context.Context, group *listenerG
 			}
 		} else {
 			delete(group.listeners, listener)
+			r.set.drop(group.selector())
 		}
 	}
 	empty := len(group.listeners) == 0
@@ -269,7 +292,12 @@ func (bc *baseClient[K, V]) finishListener(ctx context.Context, group *listenerG
 			delete(r.keys, *key)
 		} else {
 			delete(r.filters, filter)
-			delete(r.byID, group.filterID)
+			siblings := slices.DeleteFunc(r.byID[group.filterID], func(g *listenerGroup[K, V]) bool { return g == group })
+			if len(siblings) == 0 {
+				delete(r.byID, group.filterID)
+			} else {
+				r.byID[group.filterID] = siblings
+			}
 		}
 	}
 	r.mu.Unlock()
@@ -325,34 +353,111 @@ func (d listenerDelivery[K, V]) dispatch() {
 	}
 }
 
-// Queue callbacks in arrival order so a callback can issue a listener
-// request on the same stream. Only run a worker while there is work.
+func (set *listenerSet) drop(id selector) {
+	if w := set.routes[id]; w != nil {
+		w.members--
+		if w.members == 0 {
+			delete(set.routes, id)
+		}
+	}
+}
+
+// A release must not remove a shared route until its last owner leaves.
+// Destroy already removes the remote subscriptions. Legacy streams are
+// private to their handles, so canceling the stream is sufficient.
+func (bc *baseClient[K, V]) detachListeners(release bool) {
+	r := bc.listeners
+	if bc.getProtocolVersion() == 0 {
+		r.set.recovery.stop()
+	}
+	r.set.changes <- struct{}{}
+	defer func() { <-r.set.changes }()
+	notify := release && bc.listenerActive() && bc.getProtocolVersion() > 0
+	bc.released.Store(true)
+	bc.listenerGap()
+	ctx, cancel := context.WithTimeout(context.Background(), bc.session.GetRequestTimeout())
+	defer cancel()
+	detach := func(g *listenerGroup[K, V]) {
+		id := g.selector()
+		wire := r.set.routes[id]
+		r.set.drop(id)
+		if !notify || wire == nil || wire.members > 0 || !r.set.recovery.available() {
+			return
+		}
+		if err := wire.change(ctx, bc.session.v1StreamManagerCache, bc.name, false); err != nil {
+			// The server may still have the subscription. Recover only
+			// surviving handles before allowing same-name reuse.
+			logMessage(WARNING, "unable to detach listener on %s: %v", bc.name, err)
+			r.set.recovery.disconnect()
+		}
+	}
+	for _, g := range r.keys {
+		detach(g)
+	}
+	for _, g := range r.filters {
+		detach(g)
+	}
+}
+
+// Never block a receiver on user code, including when the head callback
+// issues a request on this stream. Overflow invalidates the generation.
+const maxQueuedDeliveries = 1024
+
 func (r *listenerRegistry[K, V]) enqueue(delivery listenerDelivery[K, V]) {
-	f := r.flow
-	f.mu.Lock()
-	defer f.mu.Unlock()
+	if len(r.deliveries) >= maxQueuedDeliveries {
+		r.paused = true
+		r.deliveries = nil
+		logMessage(WARNING, "listener delivery overflow on %s, restarting stream", r.set.name)
+		r.set.recovery.disconnect()
+		return
+	}
 	r.deliveries = append(r.deliveries, delivery)
-	if len(r.deliveries) == 1 {
+	r.startLocked()
+}
+
+func (r *listenerRegistry[K, V]) startLocked() {
+	if !r.running && !r.paused && len(r.deliveries) > 0 {
+		r.running = true
 		go r.drain()
 	}
 }
 
 func (r *listenerRegistry[K, V]) drain() {
-	f := r.flow
-	f.mu.Lock()
-	for len(r.deliveries) != 0 {
+	for {
+		r.mu.Lock()
+		if r.paused || len(r.deliveries) == 0 || !r.set.recovery.available() {
+			r.running = false
+			r.mu.Unlock()
+			return
+		}
 		next := r.deliveries[0]
-		f.mu.Unlock()
-		next.dispatch()
-		f.mu.Lock()
 		r.deliveries[0] = listenerDelivery[K, V]{}
 		r.deliveries = r.deliveries[1:]
-		if f.space != nil && len(r.deliveries) == maxPendingEvents-1 {
-			f.space.Broadcast()
-		}
+		r.mu.Unlock()
+		next.dispatch()
 	}
+}
+
+func (bc *baseClient[K, V]) listenerGap() {
+	r := bc.listeners
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.paused = true
 	r.deliveries = nil
-	f.mu.Unlock()
+	if bc.nearCache != nil {
+		bc.nearCache.Clear()
+	}
+}
+
+func (bc *baseClient[K, V]) listenerReady() {
+	r := bc.listeners
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if bc.released.Load() || bc.destroyed.Load() {
+		return
+	}
+	r.paused = false
+	r.startLocked()
 }
 
 func (bc *baseClient[K, V]) dispatchMapEvent(event *mapEvent[K, V], ids []int64) {
@@ -361,7 +466,9 @@ func (bc *baseClient[K, V]) dispatchMapEvent(event *mapEvent[K, V], ids []int64)
 		logMessage(WARNING, "unable to deserialize map event key: %v", err)
 	}
 	r := bc.listeners
-	r.waitForSpace()
+	if !bc.listenerActive() || bc.session.IsClosed() {
+		return
+	}
 	r.mu.Lock()
 	var async []MapListener[K, V]
 	var nearCache MapListener[K, V]
@@ -388,15 +495,17 @@ func (bc *baseClient[K, V]) dispatchMapEvent(event *mapEvent[K, V], ids []int64)
 		collect(r.keys[*key])
 	}
 	for _, id := range ids {
-		collect(r.byID[id])
+		for _, g := range r.byID[id] {
+			collect(g)
+		}
 	}
 	if len(async) != 0 {
 		r.enqueue(listenerDelivery[K, V]{listeners: async, events: []mapEvent[K, V]{*event}})
 	}
-	r.mu.Unlock()
-	if nearCache != nil {
+	if nearCache != nil && !r.paused {
 		nearCache.dispatch(event)
 	}
+	r.mu.Unlock()
 }
 
 // The receiver publishes its terminal error before closing done. A reply

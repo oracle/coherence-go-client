@@ -20,7 +20,6 @@ var _ NamedCache[string, string] = &NamedCacheClient[string, string]{}
 type NamedCacheClient[K comparable, V any] struct {
 	NamedCache[K, V]
 	*baseClient[K, V]
-	namedCacheReconnectListener[K, V]
 }
 
 func (nc *NamedCacheClient[K, V]) getBaseClient() *baseClient[K, V] { // nolint
@@ -119,10 +118,6 @@ func (nc *NamedCacheClient[K, V]) Destroy(ctx context.Context) error {
 	delete(s.caches, nc.Name())
 	s.clientMutex.Unlock()
 
-	if nc.namedCacheReconnectListener.listener != nil {
-		s.RemoveSessionLifecycleListener(nc.namedCacheReconnectListener.listener)
-	}
-
 	return nil
 }
 
@@ -131,17 +126,13 @@ func (nc *NamedCacheClient[K, V]) Destroy(ctx context.Context) error {
 // resources. To access the [NamedCache], you must get a new instance.
 func (nc *NamedCacheClient[K, V]) Release() {
 	s := nc.session
+	nc.listeners.set.recovery.interrupt()
 
 	// protect updates to maps
 	s.mapMutex.Lock()
 	defer s.mapMutex.Unlock()
-
-	// remove near cache Map Listener
-	if nc.baseClient.nearCacheListener != nil {
-		err := nc.RemoveListener(context.Background(), nc.baseClient.nearCacheListener.listener)
-		if err != nil {
-			logMessage(WARNING, "unable to remove listener from near cache: %v", err)
-		}
+	if s.caches[nc.name] != nc {
+		return
 	}
 
 	// remove near cache Lifecycle Listener
@@ -153,6 +144,7 @@ func (nc *NamedCacheClient[K, V]) Release() {
 		}
 	}
 
+	nc.detachListeners(true)
 	executeRelease[K, V](nc.baseClient, nc.NamedCache)
 
 	// remove the NamedCache from the session.cache map
@@ -161,12 +153,8 @@ func (nc *NamedCacheClient[K, V]) Release() {
 	s.clientMutex.Unlock()
 
 	// remove the cacheID mapping
-	if s.GetProtocolVersion() > 0 {
+	if s.GetProtocolVersion() > 0 && s.maps[nc.name] == nil {
 		s.cacheIDMap.Remove(nc.name)
-	}
-
-	if nc.namedCacheReconnectListener.listener != nil {
-		s.RemoveSessionLifecycleListener(nc.namedCacheReconnectListener.listener)
 	}
 }
 
@@ -625,7 +613,7 @@ func getNamedCache[K comparable, V any](session *Session, name string, sOpts *Se
 	}
 
 	// check to see if we already have an entry for the cache
-	if existingCache, ok = session.caches[name]; ok {
+	if existingCache, ok = session.caches[name]; ok && existingCache.(listenerHandle).listenerActive() {
 		existing, ok2 := existingCache.(*NamedCacheClient[K, V])
 		if !ok2 {
 			// the casting failed so return an error indicating the cache exists with different type mappings
@@ -654,10 +642,13 @@ func getNamedCache[K comparable, V any](session *Session, name string, sOpts *Se
 	namedCache := convertNamedCacheClient[K, V](newCache)
 
 	if session.GetProtocolVersion() > 0 {
-		// ensure the cache via gRPC v1
-		_, err = session.v1StreamManagerCache.ensureCache(context.Background(), name)
-		if err != nil {
-			return nil, err
+		if !session.cacheRecovery.available() {
+			return nil, ErrListenerUnavailable
+		}
+		if session.getCacheID(name) == nil || existingCache != nil {
+			if _, err = session.v1StreamManagerCache.ensureCache(context.Background(), name); err != nil {
+				return nil, err
+			}
 		}
 	} else {
 		// only create event manager if v0
@@ -672,9 +663,6 @@ func getNamedCache[K comparable, V any](session *Session, name string, sOpts *Se
 	session.clientMutex.Lock()
 	session.caches[name] = newCache
 	session.clientMutex.Unlock()
-
-	listener := newNamedCacheReconnectListener[K, V](*newCache)
-	newCache.namedCacheReconnectListener = *listener
 
 	// if near cache then add listener for events and lifecycle
 	if newCache.baseClient.nearCache != nil {
@@ -693,32 +681,13 @@ func getNamedCache[K comparable, V any](session *Session, name string, sOpts *Se
 		newCache.baseClient.nearCacheLifecycleListener = nearCacheLifecycleListener
 		newCache.AddLifecycleListener(newCache.baseClient.nearCacheLifecycleListener.listener)
 	}
-	session.AddSessionLifecycleListener(newCache.namedCacheReconnectListener.listener)
+	if session.GetProtocolVersion() == 0 {
+		m := newCache.eventManager
+		newCache.listeners.set.recovery.start(session, &m.eventStream.listenerStream, m.close, newCache)
+	}
 
 	session.debug("getNamedCache: %v session: %v", namedCache, session)
 	return newCache, nil
-}
-
-// namedCacheReconnectListener is a session listener to be called on reconnect for a specific [NamedCache].
-type namedCacheReconnectListener[K comparable, V any] struct {
-	listener SessionLifecycleListener
-}
-
-// newReconnectSessionListener creates a new namedCacheReconnectListener.
-func newNamedCacheReconnectListener[K comparable, V any](nc NamedCacheClient[K, V]) *namedCacheReconnectListener[K, V] {
-	listener := namedCacheReconnectListener[K, V]{
-		listener: NewSessionLifecycleListener(),
-	}
-
-	listener.listener.OnReconnected(func(_ SessionLifecycleEvent) {
-		// re-register listeners for the NamedCache
-		namedMap := convertNamedCacheClient[K, V](&nc)
-		if err := reRegisterListeners[K, V](context.Background(), &namedMap, nc.baseClient); err != nil {
-			logMessage(WARNING, "error re-registering listeners: %v", err)
-		}
-	})
-
-	return &listener
 }
 
 // namedCacheNearCacheListener is a [MapListener] to be called when invalidation events are received for a near cache.

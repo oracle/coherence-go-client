@@ -32,11 +32,17 @@ import (
 type gapRelay struct {
 	conn                   *grpc.ClientConn
 	sourceReady, interrupt atomic.Bool
+	generation, opened     atomic.Int32
 }
 
 func (r *gapRelay) forward(_ any, down grpc.ServerStream) error {
 	method, _ := grpc.MethodFromServerStream(down)
-	view := r.sourceReady.Load() && (method == v0.NamedCacheService_Events_FullMethodName || method == v1.ProxyService_SubChannel_FullMethodName)
+	events := method == v0.NamedCacheService_Events_FullMethodName || method == v1.ProxyService_SubChannel_FullMethodName
+	generation := r.generation.Load()
+	if events {
+		r.opened.Add(1)
+	}
+	view := r.sourceReady.Load() && events
 	up, err := r.conn.NewStream(down.Context(), &grpc.StreamDesc{ServerStreams: true, ClientStreams: true}, method)
 	if err != nil {
 		return err
@@ -60,6 +66,9 @@ func (r *gapRelay) forward(_ any, down grpc.ServerStream) error {
 		}
 		if err != nil {
 			return err
+		}
+		if events && generation != r.generation.Load() {
+			return status.Error(codes.Unavailable, "lost event stream")
 		}
 		if view && r.interrupt.Swap(false) {
 			return status.Error(codes.Unavailable, "lost view event")

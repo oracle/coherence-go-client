@@ -432,6 +432,9 @@ func newNamedQueueRequest(queueID *int32, reqType pb1.NamedQueueRequestType, mes
 func (m *streamManagerV1) newWrapperProxyRequest(cache string, requestType pb1.NamedCacheRequestType, message *anypb.Any) (*pb1.ProxyRequest, error) {
 	var cacheID *int32
 
+	// Keep lookup and request ID allocation in the same generation.
+	m.mutex.RLock()
+	defer m.mutex.RUnlock()
 	// validate the cache ID if it is not an ensure cache request
 	if cache != "" {
 		if m.view != nil {

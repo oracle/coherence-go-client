@@ -25,7 +25,6 @@ var _ NamedMap[string, string] = &NamedMapClient[string, string]{}
 type NamedMapClient[K comparable, V any] struct {
 	NamedMap[K, V]
 	*baseClient[K, V]
-	namedMapReconnectListener[K, V]
 }
 
 func (nm *NamedMapClient[K, V]) getBaseClient() *baseClient[K, V] { //nolint
@@ -448,10 +447,6 @@ func (nm *NamedMapClient[K, V]) Destroy(ctx context.Context) error {
 	delete(s.maps, nm.Name())
 	s.clientMutex.Unlock()
 
-	if nm.namedMapReconnectListener.listener != nil {
-		s.RemoveSessionLifecycleListener(nm.namedMapReconnectListener.listener)
-	}
-
 	return nil
 }
 
@@ -460,17 +455,13 @@ func (nm *NamedMapClient[K, V]) Destroy(ctx context.Context) error {
 // resources. To access the [NamedMap], you must get a new instance.
 func (nm *NamedMapClient[K, V]) Release() {
 	s := nm.session
+	nm.listeners.set.recovery.interrupt()
 
 	// protect updates to maps
 	s.mapMutex.Lock()
 	defer s.mapMutex.Unlock()
-
-	// remove near cache Map Listener
-	if nm.baseClient.nearCacheListener != nil {
-		err := nm.RemoveListener(context.Background(), nm.baseClient.nearCacheListener.listener)
-		if err != nil {
-			logMessage(WARNING, "unable to remove listener to near cache: %v", err)
-		}
+	if s.maps[nm.name] != nm {
+		return
 	}
 
 	// remove near cache Lifecycle Listener
@@ -482,6 +473,7 @@ func (nm *NamedMapClient[K, V]) Release() {
 		}
 	}
 
+	nm.detachListeners(true)
 	executeRelease[K, V](nm.baseClient, nm.NamedMap)
 
 	// remove the NamedMap from the session.maps map
@@ -490,12 +482,8 @@ func (nm *NamedMapClient[K, V]) Release() {
 	s.clientMutex.Unlock()
 
 	// remove the cacheID mapping
-	if s.GetProtocolVersion() > 0 {
+	if s.GetProtocolVersion() > 0 && s.caches[nm.name] == nil {
 		s.cacheIDMap.Remove(nm.Name())
-	}
-
-	if nm.namedMapReconnectListener.listener != nil {
-		s.RemoveSessionLifecycleListener(nm.namedMapReconnectListener.listener)
 	}
 }
 
@@ -950,7 +938,7 @@ func getNamedMap[K comparable, V any](session *Session, name string, sOpts *Sess
 	}
 
 	// check to see if we already have an entry for the map
-	if existingCache, ok = session.maps[name]; ok {
+	if existingCache, ok = session.maps[name]; ok && existingCache.(listenerHandle).listenerActive() {
 		existing, ok2 := existingCache.(*NamedMapClient[K, V])
 		if !ok2 {
 			// the casting failed so return an error indicating the NamedMap exists with different type mappings
@@ -978,10 +966,13 @@ func getNamedMap[K comparable, V any](session *Session, name string, sOpts *Sess
 	namedMap := convertNamedMapClient[K, V](newMap)
 
 	if session.GetProtocolVersion() > 0 {
-		// ensure the cache via gRPC v1
-		_, err = session.v1StreamManagerCache.ensureCache(context.Background(), name)
-		if err != nil {
-			return nil, err
+		if !session.cacheRecovery.available() {
+			return nil, ErrListenerUnavailable
+		}
+		if session.getCacheID(name) == nil || existingCache != nil {
+			if _, err = session.v1StreamManagerCache.ensureCache(context.Background(), name); err != nil {
+				return nil, err
+			}
 		}
 	} else {
 		// only create event manager if v0
@@ -996,9 +987,6 @@ func getNamedMap[K comparable, V any](session *Session, name string, sOpts *Sess
 	session.clientMutex.Lock()
 	session.maps[name] = newMap
 	session.clientMutex.Unlock()
-
-	listener := newNamedMapReconnectListener[K, V](*newMap)
-	newMap.namedMapReconnectListener = *listener
 
 	// if near cache then add listener and lifecycle listener
 	if newMap.baseClient.nearCache != nil {
@@ -1017,32 +1005,13 @@ func getNamedMap[K comparable, V any](session *Session, name string, sOpts *Sess
 		newMap.baseClient.nearCacheLifecycleListener = nearCacheLifecycleListener
 		newMap.AddLifecycleListener(newMap.baseClient.nearCacheLifecycleListener.listener)
 	}
-	session.AddSessionLifecycleListener(newMap.namedMapReconnectListener.listener)
+	if session.GetProtocolVersion() == 0 {
+		m := newMap.eventManager
+		newMap.listeners.set.recovery.start(session, &m.eventStream.listenerStream, m.close, newMap)
+	}
 
 	session.debug("newNamedMap: %v", newMap)
 	return newMap, nil
-}
-
-// reconnectSessionListener is a session listener to be called on reconnect for a specific [NamedMap].
-type namedMapReconnectListener[K comparable, V any] struct {
-	listener SessionLifecycleListener
-}
-
-// newReconnectSessionListener creates new namedMapReconnectListener.
-func newNamedMapReconnectListener[K comparable, V any](nm NamedMapClient[K, V]) *namedMapReconnectListener[K, V] {
-	listener := namedMapReconnectListener[K, V]{
-		listener: NewSessionLifecycleListener(),
-	}
-
-	listener.listener.OnReconnected(func(_ SessionLifecycleEvent) {
-		// re-register listeners for the NamedMap
-		namedMap := convertNamedMapClient[K, V](&nm)
-		if err := reRegisterListeners[K, V](context.Background(), &namedMap, nm.baseClient); err != nil {
-			logMessage(WARNING, "unable to re-register listeners: %v", err)
-		}
-	})
-
-	return &listener
 }
 
 func newBaseClient[K comparable, V any](session *Session, name string, format string, sOpts *SessionOptions, cOpts *CacheOptions) *baseClient[K, V] {
@@ -1055,7 +1024,7 @@ func newBaseClient[K comparable, V any](session *Session, name string, format st
 		valueSerializer:      sessionSerializer[V](session),
 		mutex:                &sync.RWMutex{},
 		cacheOpts:            cOpts,
-		listeners:            newListenerRegistry[K, V](session),
+		listeners:            newListenerRegistry[K, V](session, name),
 		lifecycleListenersV1: make([]*MapLifecycleListener[K, V], 0),
 	}
 

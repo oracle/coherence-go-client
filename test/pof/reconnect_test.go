@@ -22,7 +22,7 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 )
 
-// Restart a real transport and change cache IDs on the second connection.
+// Restart a real transport and change cache IDs after each restart.
 // Each scope expects a specific format, independent of what the client sends.
 type restartProxy struct {
 	v0.UnimplementedNamedCacheServiceServer
@@ -54,6 +54,9 @@ func (p *restartProxy) Events(stream v0.NamedCacheService_EventsServer) error {
 			return fmt.Errorf("unexpected v0 format %q for scope %q", req.Format, req.Scope)
 		}
 		if req.Type == v0.MapListenerRequest_INIT {
+			if err = stream.Send(&v0.MapListenerResponse{ResponseType: &v0.MapListenerResponse_Subscribed{Subscribed: &v0.MapListenerSubscribedResponse{Uid: req.Uid}}}); err != nil {
+				return err
+			}
 			continue
 		}
 		event := updateFor(req.Scope)
@@ -182,7 +185,7 @@ func watchKey(t *testing.T, ctx context.Context, m coherence.NamedMap[string, in
 func TestSessionReconnect(t *testing.T) {
 	for _, protocol := range []int32{0, 1} {
 		t.Run(fmt.Sprintf("v%d", protocol), func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			address, server, before := startProxy(t, "127.0.0.1:0", protocol, 0)
 			down, up := make(chan struct{}, 4), make(chan struct{}, 4)
@@ -211,7 +214,6 @@ func TestSessionReconnect(t *testing.T) {
 					OnDisconnected(func(coherence.SessionLifecycleEvent) { down <- struct{}{} }).
 					OnReconnected(func(coherence.SessionLifecycleEvent) { up <- struct{}{} }))
 			}
-			server.Stop()
 			wait := func(ch <-chan struct{}) {
 				t.Helper()
 				for range 2 {
@@ -222,18 +224,23 @@ func TestSessionReconnect(t *testing.T) {
 					}
 				}
 			}
-			wait(down)
-			_, _, after := startProxy(t, address, protocol, 100)
-			wait(up)
-			for _, updates := range events {
-				checkUpdate(t, ctx, updates)
-			}
 			want := int32(2)
 			if protocol == 0 {
 				want = 4
 			}
-			if before.streams.Load() != want || after.streams.Load() != want {
-				t.Fatalf("stream count before=%d after=%d, expected %d", before.streams.Load(), after.streams.Load(), want)
+			for round := int32(1); round <= 3; round++ {
+				server.Stop()
+				wait(down)
+				_, next, after := startProxy(t, address, protocol, 100*round)
+				server = next
+				wait(up)
+				for _, updates := range events {
+					checkUpdate(t, ctx, updates)
+				}
+				if before.streams.Load() != want || after.streams.Load() != want {
+					t.Fatalf("restart %d: stream count before=%d after=%d, expected %d", round, before.streams.Load(), after.streams.Load(), want)
+				}
+				before = after
 			}
 		})
 	}

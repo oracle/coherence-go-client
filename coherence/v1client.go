@@ -81,9 +81,11 @@ func (rm responseMessage) String() string {
 
 // proxyRequestChannel holds response messages channel.
 type proxyRequestChannel struct {
-	ack   chan error
-	ch    chan responseMessage
-	query *entryQuery
+	done   chan struct{}
+	stream *eventStreamV1
+	ack    chan error
+	ch     chan responseMessage
+	query  *entryQuery
 }
 
 // streamManagerV1 holds the data for a gRPC V1 connection.
@@ -92,6 +94,7 @@ type streamManagerV1 struct {
 	session               *Session
 	mutex                 sync.RWMutex
 	eventStream           *eventStreamV1
+	fence                 int64
 	proxyProtocol         V1ProxyProtocol
 	requests              map[int64]proxyRequestChannel
 	serverVersion         string
@@ -151,6 +154,9 @@ func (m *streamManagerV1) openStream(ctx context.Context) error {
 		m.setServerInfo(init)
 	} else {
 		old.cancel()
+		// Requests built with an old cache ID cannot cross generations.
+		m.fence = m.session.NextRequestID()
+		m.session.cacheIDMap.Clear()
 	}
 	m.eventStream = stream
 	m.mutex.Unlock()
@@ -183,6 +189,9 @@ func (m *streamManagerV1) initialize(stream pb1.ProxyService_SubChannelClient) (
 func (m *streamManagerV1) receive(stream *eventStreamV1) {
 	defer close(stream.done)
 	defer stream.cancel()
+	if m.proxyProtocol == cacheServiceProtocol && m.view == nil {
+		defer m.retireRequests(stream)
+	}
 	if m.view != nil {
 		defer func() { m.view.lost(stream.err) }()
 	}
@@ -322,33 +331,28 @@ func (m *streamManagerV1) processResponse(reqID int64, resp *responseMessage) {
 			return
 		}
 
-		// determine if the cache is a map or cache
-		var client interface{}
-
-		client = m.session.getNamedCacheClient(*cacheName)
-		if client == nil {
-			client = m.session.getNamedMapClient(*cacheName)
-		}
-
-		if eventSubmitter, ok := client.(EventSubmitter); ok {
-			switch resp.namedCacheResponse.Type {
-			case pb1.ResponseType_Destroyed:
-				eventSubmitter.generateMapLifecycleEvent(client, Destroyed)
-				m.session.debugConnection("id: %v %v %v", reqID, Destroyed, resp)
-			case pb1.ResponseType_Truncated:
-				eventSubmitter.generateMapLifecycleEvent(client, Truncated)
-				m.session.debugConnection("id: %v %v %v", reqID, Truncated, resp)
-			case pb1.ResponseType_MapEvent:
-				mapEventMessage, err1 := unwrapMapEvent(resp.namedCacheResponse)
-				if err1 != nil {
-					logMessage(WARNING, "unable to unwrap MapEvent: %v", err1)
-				} else {
-					m.session.debugConnection("received mapEvent: %v", mapEventMessage)
-					eventSubmitter.generateMapEvent(client, mapEventMessage)
+		// Both handle types can reference the same v1 cache ID. Do not
+		// let a cache shadow the map's independently typed listeners.
+		for _, client := range []any{m.session.getNamedCacheClient(*cacheName), m.session.getNamedMapClient(*cacheName)} {
+			if eventSubmitter, ok := client.(EventSubmitter); ok {
+				switch resp.namedCacheResponse.Type {
+				case pb1.ResponseType_Destroyed:
+					eventSubmitter.generateMapLifecycleEvent(client, Destroyed)
+					m.session.debugConnection("id: %v %v %v", reqID, Destroyed, resp)
+				case pb1.ResponseType_Truncated:
+					eventSubmitter.generateMapLifecycleEvent(client, Truncated)
+					m.session.debugConnection("id: %v %v %v", reqID, Truncated, resp)
+				case pb1.ResponseType_MapEvent:
+					mapEventMessage, err1 := unwrapMapEvent(resp.namedCacheResponse)
+					if err1 != nil {
+						logMessage(WARNING, "unable to unwrap MapEvent: %v", err1)
+					} else {
+						m.session.debugConnection("received mapEvent: %v", mapEventMessage)
+						eventSubmitter.generateMapEvent(client, mapEventMessage)
+					}
 				}
 			}
 		}
-
 		return
 	}
 
@@ -384,6 +388,15 @@ func (m *streamManagerV1) processResponse(reqID int64, resp *responseMessage) {
 	// received a named cache or queue response, so write the response to the channel for the originating request
 	m.mutex.Lock()
 	e, ok := m.requests[reqID]
+	if e.done != nil {
+		m.mutex.Unlock()
+		select {
+		case e.ch <- *resp:
+		case <-e.done:
+		case <-e.stream.grpcStream.Context().Done():
+		}
+		return
+	}
 	if e.query != nil {
 		m.mutex.Unlock()
 		// Never hold the request lock while waiting for the query consumer.
@@ -526,11 +539,18 @@ func (m *streamManagerV1) submit(req *pb1.ProxyRequest, requestType pb1.NamedCac
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 
-	// create a channel for the response
-	ch := make(chan responseMessage)
-
-	r := proxyRequestChannel{ch: ch, query: query}
-	if query != nil {
+	if m.view == nil && (req.Id <= m.fence || (requestType != pb1.NamedCacheRequestType_EnsureCache && !m.session.cacheRecovery.available())) {
+		return proxyRequestChannel{}, ErrListenerUnavailable
+	}
+	select {
+	case <-m.eventStream.done:
+		return proxyRequestChannel{}, ErrListenerUnavailable
+	default:
+	}
+	r := proxyRequestChannel{ch: make(chan responseMessage), query: query, stream: m.eventStream}
+	if query == nil {
+		r.done = make(chan struct{})
+	} else {
 		if err := query.ctx.Err(); err != nil {
 			return proxyRequestChannel{}, err
 		}
@@ -793,6 +813,9 @@ func (m *streamManagerV1) sendForAck(req *pb1.ProxyRequest) (*pendingAck, error)
 	ack := make(chan error, 1)
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
+	if req.Id <= m.fence {
+		return nil, ErrListenerUnavailable
+	}
 	m.requests[req.Id] = proxyRequestChannel{ack: ack}
 	if err := m.eventStream.grpcStream.Send(req); err != nil {
 		delete(m.requests, req.Id)
@@ -1385,7 +1408,23 @@ func (m *streamManagerV1) cleanupRequest(reqID int64) {
 
 	requestType := m.requests[reqID]
 	delete(m.requests, reqID)
-	close(requestType.ch)
+	if requestType.done != nil {
+		close(requestType.done)
+	} else {
+		close(requestType.ch)
+	}
+}
+
+// The sole sender closes its own response channels after Recv terminates.
+// ACK and query waiters already watch the stream's done signal.
+func (m *streamManagerV1) retireRequests(stream *eventStreamV1) {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	for _, r := range m.requests {
+		if r.stream == stream && r.done != nil {
+			close(r.ch)
+		}
+	}
 }
 
 // defaultFunction returns the default named cache, queue or topic message.
@@ -1415,7 +1454,10 @@ func waitForResponse(newCtx context.Context, ch chan responseMessage, ensure ...
 	for {
 		// wait on the channel
 		select {
-		case resp := <-ch:
+		case resp, ok := <-ch:
+			if !ok {
+				return nil, ErrListenerUnavailable
+			}
 			if resp.err != nil {
 				err = fmt.Errorf(errorFormat, *resp.err)
 				// force complete on error
@@ -1463,7 +1505,8 @@ func waitForStreamingResponse(newCtx context.Context, ch chan responseMessage) <
 			select {
 			case resp, ok := <-ch:
 				if !ok {
-					return
+					msg := ErrListenerUnavailable.Error()
+					resp = responseMessage{err: &msg}
 				}
 
 				select {

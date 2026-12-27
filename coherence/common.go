@@ -326,7 +326,7 @@ func executeDestroy[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 		}
 	}
 
-	// also mark as released, which
+	bc.detachListeners(false)
 	executeRelease[K, V](bc, nm)
 
 	if manager := bc.eventManager; manager != nil {
@@ -358,6 +358,7 @@ func executeRelease[K comparable, V any](bc *baseClient[K, V], nm NamedMap[K, V]
 
 // executeContainsKey executes the containsKey operation against a baseClient.
 func executeContainsKey[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K) (bool, error) {
+	generation := bc.nearGeneration()
 	var (
 		result    *wrapperspb.BoolValue
 		err       = bc.ensureClientConnection()
@@ -376,7 +377,8 @@ func executeContainsKey[K comparable, V any](ctx context.Context, bc *baseClient
 
 	// check near cache
 	if nearCache != nil {
-		ncValue := bc.nearCache.Get(key)
+		var ncValue *V
+		bc.withNearCache(generation, func() { ncValue = bc.nearCache.Get(key) })
 		if ncValue != nil {
 			nearCache.registerHit()
 			return true, nil
@@ -512,6 +514,7 @@ func executeIsEmpty[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 
 // executeGet executes the Get operation against a baseClient.
 func executeGet[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K) (*V, error) {
+	generation := bc.nearGeneration()
 	var (
 		result      *pb.OptionalValue
 		resultBytes *[]byte
@@ -532,7 +535,8 @@ func executeGet[K comparable, V any](ctx context.Context, bc *baseClient[K, V], 
 
 	// check near cache
 	if nearCache != nil {
-		ncValue := bc.nearCache.Get(key)
+		var ncValue *V
+		bc.withNearCache(generation, func() { ncValue = bc.nearCache.Get(key) })
 		if ncValue != nil {
 			nearCache.registerHit()
 			return ncValue, nil
@@ -579,7 +583,7 @@ func executeGet[K comparable, V any](ctx context.Context, bc *baseClient[K, V], 
 
 		// Add to near cache if one is configured, and we found a value
 		if nearCache != nil && v != nil {
-			bc.nearCache.Put(key, *v)
+			bc.withNearCache(generation, func() { nearCache.Put(key, *v) })
 		}
 		return v, nil
 	}
@@ -598,6 +602,7 @@ func failedStream[T any](failure T) <-chan T {
 
 // executeGetAll retrieves entries for the supplied keys.
 func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V], keys []K) <-chan *StreamedEntry[K, V] {
+	generation := bc.nearGeneration()
 	var (
 		err              = bc.ensureClientConnection()
 		binKeys          = make([][]byte, 0)
@@ -613,7 +618,7 @@ func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 	// if we have a near cache and size > 0 then check to see if we can get any of
 	// the keys and values from the near cache
 	if nearCache != nil && nearCache.Size() > 0 {
-		nearCacheEntries = nearCache.GetAll(keys)
+		bc.withNearCache(generation, func() { nearCacheEntries = nearCache.GetAll(keys) })
 	}
 
 	if len(nearCacheEntries) == 0 {
@@ -669,7 +674,7 @@ func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 		}
 
 		if bc.session.GetProtocolVersion() > 0 {
-			executeGetAllV1(newCtx, bc, binKeys, ch)
+			executeGetAllV1(newCtx, bc, binKeys, ch, generation)
 			close(ch)
 			return
 		}
@@ -716,7 +721,7 @@ func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 
 			if nearCache != nil {
 				// add to near cache
-				nearCache.Put(*key, *value)
+				bc.withNearCache(generation, func() { nearCache.Put(*key, *value) })
 			}
 
 			ch <- makeStreamedEntry[K, V](key, value, nil)
@@ -734,7 +739,7 @@ func drainResponses[T any](responses <-chan T) {
 }
 
 // executeGetAllV1 executes a getAll() when connected to v1 gRPC proxy.
-func executeGetAllV1[K comparable, V any](ctx context.Context, bc *baseClient[K, V], binKeys [][]byte, ch chan *StreamedEntry[K, V]) {
+func executeGetAllV1[K comparable, V any](ctx context.Context, bc *baseClient[K, V], binKeys [][]byte, ch chan *StreamedEntry[K, V], generation *listenerStream) {
 	nearCache := bc.nearCache
 	chGetAll, err := bc.session.v1StreamManagerCache.getAll(ctx, bc.name, binKeys)
 	if err != nil {
@@ -767,7 +772,7 @@ func executeGetAllV1[K comparable, V any](ctx context.Context, bc *baseClient[K,
 
 		if nearCache != nil {
 			// add to near cache
-			nearCache.Put(*key, *value)
+			bc.withNearCache(generation, func() { nearCache.Put(*key, *value) })
 		}
 
 		ch <- makeStreamedEntry[K, V](key, value, nil)
@@ -1289,6 +1294,7 @@ func executeKeySetFilter[K comparable, V any](ctx context.Context, bc *baseClien
 
 // executePutAll executes the PutAll operation against a baseClient.
 func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V], entries map[K]V, ttl time.Duration) error {
+	generation := bc.nearGeneration()
 	var (
 		err       = bc.ensureClientConnection()
 		binKey    []byte
@@ -1352,7 +1358,7 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 	if bc.session.GetProtocolVersion() == 0 && nearCache != nil {
 		for k, v := range entries {
 			if oldVal := nearCache.Get(k); oldVal != nil {
-				nearCache.Put(k, v)
+				bc.withNearCache(generation, func() { nearCache.Put(k, v) })
 			}
 		}
 	}
@@ -1411,6 +1417,7 @@ func executePutIfAbsent[K comparable, V any](ctx context.Context, bc *baseClient
 
 // executePutWithExpiry executes the PutWithExpiry operation against a baseClient.
 func executePutWithExpiry[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K, value V, ttl time.Duration) (*V, error) {
+	generation := bc.nearGeneration()
 	var (
 		result      *wrapperspb.BytesValue
 		bytesResult *[]byte
@@ -1465,7 +1472,7 @@ func executePutWithExpiry[K comparable, V any](ctx context.Context, bc *baseClie
 	// not use synchronous listener in gRPC v0
 	if bc.session.GetProtocolVersion() == 0 && nearCache != nil {
 		if oldValue := nearCache.Get(key); oldValue != nil {
-			nearCache.Put(key, value)
+			bc.withNearCache(generation, func() { nearCache.Put(key, value) })
 		}
 	}
 
@@ -1640,6 +1647,7 @@ func executeReplace[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 
 // executeReplaceMapping executes the ReplaceMapping operation against a baseClient.
 func executeReplaceMapping[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K, prevValue V, newValue V) (bool, error) {
+	generation := bc.nearGeneration()
 	var (
 		result       *wrapperspb.BoolValue
 		err          = bc.ensureClientConnection()
@@ -1692,7 +1700,7 @@ func executeReplaceMapping[K comparable, V any](ctx context.Context, bc *baseCli
 
 	if bc.session.GetProtocolVersion() == 0 && nearCache != nil && result.Value {
 		if old := nearCache.Get(key); old != nil {
-			nearCache.Put(key, newValue)
+			bc.withNearCache(generation, func() { nearCache.Put(key, newValue) })
 		}
 	}
 	return result.Value, nil
