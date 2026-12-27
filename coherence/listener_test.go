@@ -35,6 +35,8 @@ type listenerServer struct {
 }
 
 type listenerCall struct {
+	cacheID                               int32
+	request                               pb1.NamedCacheRequestType
 	subscribe, lite, priming, synchronous bool
 	filterID                              int64
 	reply                                 func(string) error
@@ -106,6 +108,7 @@ func scriptEvent(id int64, value string) *pb1.MapEventMessage {
 }
 
 func (s *listenerServer) SubChannel(stream pb1.ProxyService_SubChannelServer) error {
+	var nextID int32
 	for {
 		req, err := stream.Recv()
 		if err != nil {
@@ -133,7 +136,8 @@ func (s *listenerServer) SubChannel(stream pb1.ProxyService_SubChannelServer) er
 			return stream.Send(&pb1.ProxyResponse{Id: id, Response: &pb1.ProxyResponse_Message{Message: payload}})
 		}
 		if cacheReq.Type == pb1.NamedCacheRequestType_EnsureCache {
-			if err = message(req.Id, &pb1.NamedCacheResponse{CacheId: 1}); err != nil {
+			nextID++
+			if err = message(req.Id, &pb1.NamedCacheResponse{CacheId: nextID}); err != nil {
 				return err
 			}
 			if err = complete(req.Id); err != nil {
@@ -145,20 +149,22 @@ func (s *listenerServer) SubChannel(stream pb1.ProxyService_SubChannelServer) er
 			return nil
 		}
 		op := &pb1.MapListenerRequest{}
-		if cacheReq.Type != pb1.NamedCacheRequestType_Size {
+		if cacheReq.Type == pb1.NamedCacheRequestType_MapListener {
 			if err = cacheReq.GetMessage().UnmarshalTo(op); err != nil {
 				return err
 			}
 		}
-		call := listenerCall{subscribe: op.Subscribe, lite: op.Lite, priming: op.Priming, synchronous: op.Synchronous, filterID: op.FilterId}
+		call := listenerCall{cacheID: cacheReq.GetCacheId(), request: cacheReq.Type, subscribe: op.Subscribe, lite: op.Lite, priming: op.Priming, synchronous: op.Synchronous, filterID: op.FilterId}
 		call.reply = func(reply string) error {
 			switch reply {
 			case "reject":
 				return stream.Send(&pb1.ProxyResponse{Id: req.Id, Response: &pb1.ProxyResponse_Error{Error: &pb1.ErrorMessage{Message: "rejected"}}})
 			case "unrelated":
 				return complete(-1)
+			case "destroyed":
+				return message(0, &pb1.NamedCacheResponse{CacheId: cacheReq.GetCacheId(), Type: pb1.ResponseType_Destroyed})
 			case "intermediate":
-				return message(req.Id, &pb1.NamedCacheResponse{CacheId: 1})
+				return message(req.Id, &pb1.NamedCacheResponse{CacheId: cacheReq.GetCacheId()})
 			case "ack":
 				return complete(req.Id)
 			default:
@@ -166,7 +172,7 @@ func (s *listenerServer) SubChannel(stream pb1.ProxyService_SubChannelServer) er
 				if err != nil {
 					return err
 				}
-				return message(0, &pb1.NamedCacheResponse{CacheId: 1, Type: pb1.ResponseType_MapEvent, Message: event})
+				return message(0, &pb1.NamedCacheResponse{CacheId: cacheReq.GetCacheId(), Type: pb1.ResponseType_MapEvent, Message: event})
 			}
 		}
 		select {

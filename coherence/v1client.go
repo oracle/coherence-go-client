@@ -331,6 +331,11 @@ func (m *streamManagerV1) processResponse(reqID int64, resp *responseMessage) {
 			return
 		}
 
+		if resp.namedCacheResponse.Type == pb1.ResponseType_Destroyed {
+			m.session.cacheDestroyed(*cacheName, cacheID)
+			return
+		}
+
 		// Both handles can share a v1 cache ID. Invalidate the sibling
 		// before the first handle can deliver a reentrant user callback.
 		cache := m.session.getNamedCacheClient(*cacheName)
@@ -353,7 +358,7 @@ func (m *streamManagerV1) processResponse(reqID int64, resp *responseMessage) {
 				switch kind {
 				case pb1.ResponseType_MapEvent:
 					target.invalidateNear([][]byte{event.Key})
-				case pb1.ResponseType_Truncated, pb1.ResponseType_Destroyed:
+				case pb1.ResponseType_Truncated:
 					target.invalidateNear(nil)
 				}
 			}
@@ -361,8 +366,6 @@ func (m *streamManagerV1) processResponse(reqID int64, resp *responseMessage) {
 		for _, client := range []any{cache, namedMap} {
 			if submitter, ok := client.(EventSubmitter); ok {
 				switch kind {
-				case pb1.ResponseType_Destroyed:
-					submitter.generateMapLifecycleEvent(client, Destroyed)
 				case pb1.ResponseType_Truncated:
 					submitter.generateMapLifecycleEvent(client, Truncated)
 				case pb1.ResponseType_MapEvent:
@@ -665,20 +668,6 @@ func (m *streamManagerV1) clearCache(ctx context.Context, cache string) error {
 	return m.genericCacheRequest(ctx, pb1.NamedCacheRequestType_Clear, cache)
 }
 
-// destroyCache issues a clear cache request.
-func (m *streamManagerV1) destroyCache(ctx context.Context, cache string) error {
-	err := m.genericCacheRequest(ctx, pb1.NamedCacheRequestType_Destroy, cache)
-
-	if err != nil {
-		return err
-	}
-
-	// remove the cache from the map
-	m.session.cacheIDMap.Remove(cache)
-
-	return nil
-}
-
 // genericCacheRequest issues a generic request that is further defined by the reqType.
 func (m *streamManagerV1) genericCacheRequest(ctx context.Context, reqType pb1.NamedCacheRequestType, cache string) error {
 	var (
@@ -702,11 +691,6 @@ func (m *streamManagerV1) genericCacheRequest(ctx context.Context, reqType pb1.N
 
 	// remove the entry from the channel
 	defer m.cleanupRequest(req.Id)
-
-	if reqType == pb1.NamedCacheRequestType_Destroy {
-		// special case for destroy
-		return nil
-	}
 
 	_, err1 := waitForResponse(newCtx, requestType.ch)
 	if err1 != nil {

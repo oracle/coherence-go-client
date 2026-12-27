@@ -48,7 +48,7 @@ func TestTruncateCache(ctx context.Context, session *Session, cache string) erro
 
 // TestDestroyCache is only exported for integration tests, not for general use.
 func TestDestroyCache(ctx context.Context, session *Session, cache string) error {
-	return session.v1StreamManagerCache.destroyCache(ctx, cache)
+	return session.v1StreamManagerCache.destroyCache(ctx, cache, nil)
 }
 
 // TestSize is only exported for integration tests, not for general use.

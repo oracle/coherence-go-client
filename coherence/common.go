@@ -326,18 +326,9 @@ func executeDestroy[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 	}
 
 	defer bc.session.fenceNear(bc.name)()
-	if bc.session.GetProtocolVersion() > 0 {
-		err = bc.session.v1StreamManagerCache.destroyCache(newCtx, bc.name)
-		if err != nil {
-			return err
-		}
-	} else {
-		request := pb.DestroyRequest{Cache: bc.name, Scope: bc.sessionOpts.Scope}
-
-		_, err = bc.client.Destroy(newCtx, &request)
-		if err != nil {
-			return err
-		}
+	request := pb.DestroyRequest{Cache: bc.name, Scope: bc.sessionOpts.Scope}
+	if _, err = bc.client.Destroy(newCtx, &request); err != nil {
+		return err
 	}
 
 	bc.detachListeners(false)
@@ -1885,15 +1876,24 @@ func (bc *baseClient[K, V]) generateMapLifecycleEvent(client interface{}, eventT
 		bc.mutex.RLock()
 		listeners := slices.Clone(bc.lifecycleListenersV1)
 		bc.mutex.RUnlock()
-		event := newMapLifecycleEvent(namedMap, eventType)
-		for _, l := range listeners {
-			e := *l
-			e.getEmitter().emit(eventType, event)
+		emit := func(kind MapLifecycleEventType) {
+			event := newMapLifecycleEvent(namedMap, kind)
+			for _, l := range listeners {
+				(*l).getEmitter().emit(kind, event)
+			}
 		}
-
 		if eventType == Destroyed {
-			executeRelease[K, V](bc, namedMap)
+			// The receiver must be free to process Complete even when a
+			// callback re-enters the session or waits for Destroy to return.
+			if len(listeners) != 0 {
+				go func() {
+					emit(Destroyed)
+					emit(Released)
+				}()
+			}
+			return
 		}
+		emit(eventType)
 	}
 }
 

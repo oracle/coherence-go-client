@@ -65,13 +65,43 @@ func TestLiveSessionRouting(t *testing.T) {
 					}
 					for _, handle := range []coherence.NamedMap[string, int64]{m, cache} {
 						checkRoutes(t, ctx, handle)
-						if err := handle.Destroy(ctx); err != nil {
+						if s.GetProtocolVersion() == 1 {
+							checkDestroyAndReuse(t, ctx, s, handle)
+						} else if err := handle.Destroy(ctx); err != nil {
 							t.Fatal(err)
 						}
 					}
 				})
 			}
 		})
+	}
+}
+
+// Reuse the name without a delay or a lifecycle-event barrier. A marker
+// distinguishes an empty replacement from merely reopening the old cache.
+func checkDestroyAndReuse(t *testing.T, ctx context.Context, s *coherence.Session, old coherence.NamedMap[string, int64]) {
+	t.Helper()
+	if _, err := old.Put(ctx, "marker", 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Destroy(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := coherence.GetNamedCache[string, int64](s, old.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if present, err := fresh.ContainsKey(ctx, "marker"); err != nil || present {
+		t.Fatalf("old marker after Destroy: %t, %v", present, err)
+	}
+	if _, err = fresh.Put(ctx, "marker", 9); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := fresh.Get(ctx, "marker"); err != nil || v == nil || *v != 9 {
+		t.Fatalf("replacement read: %v, %v", v, err)
+	}
+	if err = fresh.Destroy(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
 

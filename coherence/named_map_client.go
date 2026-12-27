@@ -431,6 +431,9 @@ func (nm *NamedMapClient[K, V]) Truncate(ctx context.Context) error {
 func (nm *NamedMapClient[K, V]) Destroy(ctx context.Context) error {
 	bc := nm.baseClient
 	s := bc.session
+	if s.GetProtocolVersion() > 0 {
+		return bc.destroyV1(ctx)
+	}
 
 	// protect updates to maps
 	s.mapMutex.Lock()
@@ -460,21 +463,19 @@ func (nm *NamedMapClient[K, V]) Release() {
 	// protect updates to maps
 	s.mapMutex.Lock()
 	defer s.mapMutex.Unlock()
+	s.clientMutex.Lock()
 	if s.maps[nm.name] != nm {
+		s.clientMutex.Unlock()
 		return
 	}
+	delete(s.maps, nm.name)
+	last := s.caches[nm.name] == nil
+	s.clientMutex.Unlock()
 
 	nm.detachListeners(true)
 	executeRelease[K, V](nm.baseClient, nm.NamedMap)
-
-	// remove the NamedMap from the session.maps map
-	s.clientMutex.Lock()
-	delete(s.maps, nm.Name())
-	s.clientMutex.Unlock()
-
-	// remove the cacheID mapping
-	if s.GetProtocolVersion() > 0 && s.caches[nm.name] == nil {
-		s.cacheIDMap.Remove(nm.Name())
+	if s.GetProtocolVersion() > 0 && last {
+		s.cacheIDMap.Remove(nm.name)
 	}
 }
 
@@ -901,7 +902,6 @@ func getNamedMap[K comparable, V any](session *Session, name string, sOpts *Sess
 	var (
 		format        = sOpts.Format
 		existingCache interface{}
-		ok            bool
 	)
 
 	if session.IsClosed() {
@@ -934,7 +934,7 @@ func getNamedMap[K comparable, V any](session *Session, name string, sOpts *Sess
 	}
 
 	// check to see if we already have an entry for the map
-	if existingCache, ok = session.maps[name]; ok && existingCache.(listenerHandle).listenerActive() {
+	if existingCache = session.getNamedMapClient(name); existingCache != nil && existingCache.(listenerHandle).listenerActive() {
 		existing, ok2 := existingCache.(*NamedMapClient[K, V])
 		if !ok2 {
 			// the casting failed so return an error indicating the NamedMap exists with different type mappings
@@ -981,6 +981,10 @@ func getNamedMap[K comparable, V any](session *Session, name string, sOpts *Sess
 
 	// Make the handle visible to the event receiver before subscribing.
 	session.clientMutex.Lock()
+	if session.GetProtocolVersion() > 0 && session.getCacheID(name) == nil {
+		session.clientMutex.Unlock()
+		return nil, ErrDestroyed
+	}
 	session.maps[name] = newMap
 	session.clientMutex.Unlock()
 
