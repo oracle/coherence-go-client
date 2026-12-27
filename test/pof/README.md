@@ -28,6 +28,7 @@ stock image and receives startup coverage only.
 | [Portable values](evolution_test.go) | Yes | Yes | Use a fixed or evolvable schema. Use only [stable keys](#cache-keys). |
 | [Queries, indexes and extraction](controls_live_test.go) | Subset | Subset | See [POF controls](#pof-controls). The result type must match Java's boxed width. |
 | [Entry processors](#pof-entry-processors) | Subset | Subset | Use registered Versionable types for optimistic updates. |
+| [Vectors and similarity search](#pof-vector-search) | Subset | Subset | Requires CE AI classes. Use a single property path or identity extractor. |
 | Ordered property queries on the reference builds | Excluded | Java storage only | [Proxy sorting](https://github.com/oracle/coherence/issues/228) needs a fixed server for other cases. |
 | [Key and filter events](account_example_test.go) | Yes | Yes | Await registration and the actual event. The server may convert full values. |
 | [Bounded near-cache invalidation](near_pof_live_test.go) | Yes | Yes | Select `ListenAllInvalidate` and a positive entry or byte budget. |
@@ -144,10 +145,10 @@ class alias cannot register a POF control. Use `errors.Is` to check the error.
 | Package | Supported constructors | Remaining constructors and compositions |
 | --- | --- | --- |
 | Filters | `Always`, `Never`, `Present`, `Equal`, `NotEqual`, `Greater`, `GreaterEqual`, `Less`, `LessEqual`, `Between` (inclusive), `BetweenExclusive`, `IsNil`, `IsNotNil`, `In`, `Contains`, `ContainsAll`, `ContainsAny`, `Like`, `LikeWithEscape`, `Regex`, `All`, `Any`, `And`, `Or`, `Xor`, `Not`, `InKeySet` (outermost query only), `NewEventFilter`, `NewEventFilterFromFilter`, `NewEventFilterFromMask` | `AssociatedWith` |
-| Extractors | `Identity`, `Universal`, `Chained`, `Extract`, `Multi` | Parameterized extractors |
+| Extractors | `Identity`, `Universal`, `Chained`, `Extract`, `Multi`, `BinaryQuantIndex` (indexes only) | Parameterized extractors, HNSW |
 | Comparators | `Safe` (natural order), `ExtractorComparator`, `NewSafeComparator` | Custom comparators |
 | Processors | `Extractor`, `ExtractWith`, `ConditionalPut`, `ConditionalPutReturning`, `ConditionalPutAll`, `ConditionalRemove`, `Increment`, `IncrementWith`, `Multiply`, `MultiplyWith`, `Nop`, `Preload`, `Touch`, `Update`, `VersionedPut`, `VersionedPutAll`, `When`, `AndThen` | `InvokeAccessor`, `InvokeMutator`, scripts |
-| Aggregators | `Count`, `Average`, `Sum`, `Min`, `Max`, `Distinct`, `TopN`, `TopValues`, `GroupBy`, `GroupByWhen`, `Priority`, `Reduce`, `Reducer`, `Composite` | `QueryRecorder`, `AndThen`, multi-property grouping keys, scripts |
+| Aggregators | `Count`, `Average`, `Sum`, `Min`, `Max`, `Distinct`, `TopN`, `TopValues`, `GroupBy`, `GroupByWhen`, `Priority`, `Reduce`, `Reducer`, `Composite`, `SimilaritySearch` | `QueryRecorder`, `AndThen`, multi-property grouping keys, scripts |
 
 Use built-in values for comparison operands. Match the Java numeric width,
 including for zero. Only `Count` widens its Java Integer result to the Go
@@ -309,6 +310,82 @@ Run `java -cp "$(cat "$work/cp")" AggregationFixtures.java > aggregation.hex`.
 `18ee6426fb639e2e6d655b04ee82907fbf5991b4e2e76a1f4dce65d63831f357`,
 both protocols' request fields and the result encodings.
 [Live tests](aggregation_live_test.go) exercise POF and Java storage.
+
+### POF vector search
+
+Use a session created with `coherence.WithFormat("pof")` and a server with
+Coherence AI. The [live tests](vector_live_test.go) cover both gRPC protocols
+on CE 15.1.1-0-6, 26.1.0-0-0, 26.10 and 27.01-SNAPSHOT (local build 69).
+CE 14.1.2 lacks the required Java classes. The tests use both POF and Java
+storage. JSON remains the default session format.
+
+```go
+// ctx is a context.Context and session is a POF session.
+cache, err := coherence.GetNamedCache[string, pof.DocumentChunk](session, "documents")
+if err != nil {
+    return err
+}
+doc := pof.DocumentChunk{
+    Text: "Go client guide",
+    Vector: pof.FloatVector{1, 0, 0},
+    Metadata: map[string]any{"page": int32(7)},
+}
+if _, err = cache.Put(ctx, "guide", doc); err != nil {
+    return err
+}
+embedding := extractors.Extract[pof.FloatVector]("vector")
+search := aggregators.SimilaritySearch(embedding, pof.FloatVector{1, 0, 0}, 5,
+    aggregators.SimilarityOptions{
+        Algorithm: aggregators.CosineDistance,
+        Filter: filters.Equal(extractors.Extract[string]("text"), "Go client guide"),
+        BruteForce: true,
+    })
+rows, err := coherence.Aggregate(ctx, cache, search)
+if err != nil {
+    return err
+}
+for _, row := range *rows {
+    fmt.Println(row.Key, row.Distance, row.Value)
+}
+```
+
+Each `pof.QueryResult` carries a `float64` distance and the decoded key and
+value. Results retain server order and boxed widths, so Java Integer and
+Long keys arrive as `int32` and `int64`. Use `extractors.Identity[any]()` when
+the vector itself is the cache value. Use the same dimensions for all
+stored and query vectors.
+
+* `pof.FloatVector` holds finite float32 components. `pof.ByteVector`
+  holds signed int8 components. Both must be nonempty. Ordinary `[]byte`
+  remains a byte array.
+* `pof.BitVector` takes Java BitSet bytes, least significant byte first.
+  High zero bytes are discarded. An empty bit set can be stored but has
+  no searchable dimensions.
+* `pof.DocumentChunk` holds text, string-keyed metadata and an optional
+  float vector. Metadata uses supported POF values and the session registry.
+* The default is cosine distance. `InnerProductDistance` and
+  `L2SquaredDistance` are also available. The client rejects squared L2
+  for byte vectors on both protocols because
+  [CE 15.1.1-0-6 can reverse rankings](https://github.com/oracle/coherence/issues/239).
+* For approximate search, create `index := extractors.BinaryQuantIndex(embedding)`
+  and call `coherence.AddIndex(ctx, cache, index, false)`. The optional second
+  constructor argument specifies a positive oversampling factor, default 3.
+  Leave `BruteForce` false to allow index use. Remove the index with
+  `coherence.RemoveIndex(ctx, cache, index)`. The optional Java HNSW module
+  has no Go binding.
+
+[Wire tests](vector_test.go) compare values, index operations, searches and
+results with [22 Java frames](testdata/vectors.hex). Each frame also passes
+through `pof.RawValue`. To reproduce the frames, run
+[VectorFixtures.java](https://github.com/oracle/coherence-py-client/blob/745790e35cf7c0006464419aa7be488d26b08fad/tests/fixtures/pof/VectorFixtures.java)
+with the Coherence classpath in `cp`.
+
+```sh
+java -cp "$cp" VectorFixtures.java > vectors.hex
+shasum -a 256 vectors.hex
+```
+
+Expected SHA-256 is `dfa95c1005fe58f8231c5270a18ce2eb7ec19a5fd7d9d8dafd49005165baea5b`.
 
 ## Cache keys
 
@@ -623,7 +700,8 @@ frames, undecorated storage bytes and per-member application codec counts.
 Matching POF requires zero hooks. Java storage must show the expected
 conversion hooks. The independent Go driver rejects a protocol mismatch.
 
-The last record lists the required passing tests. These include a separate
+The last record lists the required passing tests. The runner requires
+`TestLiveVectors` on every gRPC line except CE 14.1.2. Other checks include a separate
 POF session whose Account reader expects a string for Java's Long property.
 It must negotiate successfully and fail when reading a Java-written value.
 The S3 test holds an uncached Java query of scores above ten after it has

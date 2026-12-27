@@ -20,7 +20,7 @@ func (c *Codec) MarshalControl(value any) ([]byte, error) {
 	if c == nil {
 		c = NewCodec(nil)
 	}
-	w := writer{controls: c, budget: budget{remaining: maxItems}}
+	w := writer{codec: c, controls: c, budget: budget{remaining: maxItems}}
 	if err := w.value(ctl.Nested(value), 0); err != nil {
 		return nil, err
 	}
@@ -37,6 +37,9 @@ func (w *writer) control(value any, depth int) error {
 		return fmt.Errorf("%w: control %T", ErrUnsupported, value)
 	}
 	binding := e.POFControl()
+	if binding.ID == 937 && depth != 0 {
+		return fmt.Errorf("%w: BinaryQuantIndex must be an index request", ErrUnsupported)
+	}
 	if binding.ID <= 0 {
 		return fmt.Errorf("%w: control %T", ErrUnsupported, value)
 	}

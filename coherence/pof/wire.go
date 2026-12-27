@@ -81,7 +81,11 @@ type compactBool bool
 type compactInt int32
 
 func marshalFramed(value any) ([]byte, error) {
-	root, err := marshalRaw(value)
+	return marshalFramedWithCodec(value, nil)
+}
+
+func marshalFramedWithCodec(value any, codec *Codec) ([]byte, error) {
+	root, err := marshalRawWithCodec(value, codec)
 	if err != nil {
 		return nil, err
 	}

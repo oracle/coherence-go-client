@@ -35,17 +35,24 @@ func (s Serializer[T]) Serialize(value T) ([]byte, error) {
 		}
 		return raw.Bytes(), nil
 	}
-	if s.codec != nil {
-		if reg, ok := s.codec.byType[reflect.TypeOf(value)]; ok {
+	root, err := s.codec.registeredValue(value)
+	if err != nil {
+		return nil, err
+	}
+	return marshalFramedWithCodec(root, s.codec)
+}
+
+// registeredValue prepares the portable record without starting a new
+// encoder. Document metadata shares its enclosing value's resource limits.
+func (c *Codec) registeredValue(value any) (any, error) {
+	if c != nil {
+		if reg, ok := c.byType[reflect.TypeOf(value)]; ok {
 			w := Writer{obj: object{typeID: reg.id, version: reg.version}}
 			reg.write(&w, value)
-			if w.err != nil {
-				return nil, w.err
-			}
-			return marshalFramed(w.obj)
+			return w.obj, w.err
 		}
 	}
-	return marshalFramed(value)
+	return value, nil
 }
 
 // Deserialize treats a missing gRPC field as absent. Unknown portable types
@@ -82,7 +89,7 @@ func (s Serializer[T]) Deserialize(data []byte) (*T, error) {
 	return &result, nil
 }
 
-// DeserializeResult decodes an entry processor reply. Both an omitted result
+// DeserializeResult decodes a server operation result. Both an omitted result
 // field and a POF null represent a nil typed result. An explicit RawValue
 // keeps any present frame, including null.
 func (s Serializer[T]) DeserializeResult(data []byte) (*T, error) {

@@ -146,6 +146,8 @@ func (r *reader) value(depth int) (any, error) {
 			return nil, err
 		}
 		return math.Float64frombits(binary.BigEndian.Uint64(b)), nil
+	case floatVectorID, byteVectorID, bitVectorID:
+		return r.vector(id, depth)
 	case tChar:
 		// Validate embedded control characters in raw and frozen predicates.
 		// A Java Character is not a Go int32 application value.
@@ -301,10 +303,16 @@ func (r *reader) object(id int32, depth int) (any, error) {
 		}
 	}
 	err = r.properties(&obj, depth)
-	if r.validateOnly {
+	if err != nil || r.validateOnly {
 		return nil, err
 	}
-	return obj, err
+	if id == documentChunkID {
+		return r.codec.document(obj)
+	}
+	if id == queryResultID && r.operationResult {
+		return r.codec.queryResult(obj)
+	}
+	return obj, nil
 }
 
 func (r *reader) properties(obj *object, depth int) error {

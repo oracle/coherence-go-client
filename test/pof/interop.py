@@ -117,12 +117,14 @@ def main():
             if args.driver:
                 measure(s2, members, cp, args)
             env = dict(os.environ, GO_POF_TEST_ADDRESS=f"{s2.HOST}:{port}",
-                       GO_POF_TEST_PROTOCOL=args.protocol, GO_POF_TEST_PEER="1")
+                       GO_POF_TEST_PROTOCOL=args.protocol, GO_POF_TEST_PEER="1", GO_POF_TEST_CE=args.ce)
             required = {"TestLivePOF", "TestLiveRawValues", "TestJavaSnapshotBarrier", "TestJavaKeyExchange",
                         "TestJavaAccountExample", "TestLivePOFEvolution", "TestLivePOFExpiry",
                         "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLiveAggregators",
                         "TestLiveProcessors", "TestLiveNearPOF",
                         "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
+            if not args.ce.startswith("14.1.2-"):
+                required.add("TestLiveVectors")
             pattern = "^(" + "|".join(sorted(required)) + ")$" if args.driver else (
                 "^Test(Live|JavaKeyExchange|JavaSnapshotBarrier|JavaAccountExample)"
             )
