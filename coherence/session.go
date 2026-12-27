@@ -69,7 +69,7 @@ type Session struct {
 	// uses only clientMutex so it can run while a constructor awaits an ack.
 	mapMutex              sync.RWMutex
 	clientMutex           sync.RWMutex
-	listenerFlow          listenerFlow
+	cacheRecovery         listenerRecovery
 	caches                map[string]interface{}
 	maps                  map[string]interface{}
 	queues                map[string]interface{}
@@ -477,14 +477,16 @@ func (s *Session) ID() string {
 
 // Close closes a connection.
 func (s *Session) Close() {
-	s.mapMutex.Lock()
 	if !s.closed.Swap(true) {
+		for _, r := range s.recoveries() {
+			r.stop()
+		}
+		err := s.conn.Close()
+		s.mapMutex.Lock()
 		s.clientMutex.Lock()
 		s.maps = make(map[string]interface{}, 0)
 		s.caches = make(map[string]interface{}, 0)
 		s.clientMutex.Unlock()
-		err := s.conn.Close()
-
 		s.mapMutex.Unlock()
 
 		// Closing the connection cancels all of its streams. CloseSend
@@ -495,8 +497,6 @@ func (s *Session) Close() {
 		if err != nil {
 			logMessage(WARNING, "unable to close session %s %v", s.sessionID, err)
 		}
-	} else {
-		defer s.mapMutex.Unlock()
 	}
 }
 
@@ -618,6 +618,8 @@ func (s *Session) ensureConnectionContext(ctx context.Context) error {
 		// save the stream manager for a successful V1 client connection
 		s.v1StreamManagerCache = manager
 		apiMessage = fmt.Sprintf(" %v", manager)
+		stream := manager.eventStream
+		s.cacheRecovery.start(s, &stream.listenerStream, stream.cancel, nil)
 	} else {
 		// A proxy may return Unimplemented for a serializer rejection.
 		// Only a missing service or method identifies a legacy proxy.
@@ -653,10 +655,8 @@ func (s *Session) watchConnection() {
 			if disconnectedAt.IsZero() {
 				continue
 			}
-			if err := s.restoreCacheStream(); err != nil {
-				logMessage(WARNING, "Session [%s] cannot restore cache stream: %v", s.sessionID, err)
-				s.Close()
-				return
+			if !s.waitForListeners() {
+				continue
 			}
 			disconnectedAt = time.Time{}
 			logMessage(INFO, "Session [%s] re-connected to address %s", s.sessionID, s.sessOpts.Address)
@@ -664,6 +664,9 @@ func (s *Session) watchConnection() {
 		default:
 			if disconnectedAt.IsZero() {
 				disconnectedAt = time.Now()
+				for _, r := range s.recoveries() {
+					r.disconnect()
+				}
 				logMessage(WARNING, "Session [%s] disconnected from address %s", s.sessionID, s.sessOpts.Address)
 				s.dispatch(Disconnected, func() SessionLifecycleEvent { return newSessionLifecycleEvent(s, Disconnected) })
 			} else if time.Since(disconnectedAt) >= s.GetDisconnectTimeout() {
@@ -676,36 +679,6 @@ func (s *Session) watchConnection() {
 			}
 		}
 	}
-}
-
-// Restore one v1 cache stream per session before individual maps replay
-// subscriptions. Replacing it per map strands the preceding subscriptions.
-func (s *Session) restoreCacheStream() error {
-	m := s.v1StreamManagerCache
-	if m == nil {
-		// v0 handles own their individual Events streams.
-		return nil
-	}
-	s.mapMutex.Lock()
-	defer s.mapMutex.Unlock()
-	s.connectMutex.Lock()
-	defer s.connectMutex.Unlock()
-	if s.IsClosed() {
-		return ErrClosed
-	}
-	ctx, cancel := s.ensureContext(context.Background())
-	defer cancel()
-	if err := m.openStream(ctx); err != nil {
-		return err
-	}
-	names := s.cacheIDMap.Keys()
-	s.cacheIDMap.Clear()
-	for _, name := range names {
-		if _, err := m.ensureCache(ctx, name); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // GetProtocolVersion returns the protocol version used by the server.

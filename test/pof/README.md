@@ -20,7 +20,11 @@ is missing. A rejected format, malformed handshake or unavailable endpoint
 returns an error for either format. Set `WithReadyTimeout` to wait for the
 channel before initialization. Changing the copy returned by `GetOptions`
 cannot change the format. Reconnect uses the original protocol, format and
-registry. A failed v1 cache stream restore closes the session.
+registry. A v1 session closes if the replacement proxy lacks the v1 service.
+Failed listener restores restart the affected stream with backoff
+from 100 ms up to 5 s. The client only resumes delivery after the last
+acknowledgement. A new attempt discards partial subscriptions and their
+queued events. No server event replay is assumed.
 
 * Built-in values include `bool`, `int16`, `int32`, `int64`, `float32`,
   `float64`, UTF-8 strings, `[]byte`, `[]int32` and `[]any` collections of
@@ -203,7 +207,7 @@ composite key retain their existing encodings.
 ## Offline and scripted tests
 
 The tests use the pinned data and a loopback gRPC server for v1 negotiation,
-serializer rejection, v0 fallback, reconnection with new cache IDs, and
+serializer rejection, v0 fallback, three proxy restarts with fresh cache IDs, and
 page decoding failures. No external server or JVM is required.
 
 Run both suites from the repository root.
@@ -294,6 +298,16 @@ Java and POF storage. It checks convergence after sustained writes, clear,
 expiry, truncate with immediate insert, release, destroy and same-name reuse.
 Verification polling stays off so it cannot hide missed notifications.
 Run the same fixture command with `-run '^TestLiveCQC'` to select the CQC tests.
+
+The [listener recovery test](listener_recovery_test.go) uses the same fixture
+with `-run '^TestLiveListenerRecovery'`. It interrupts all event streams three
+times while keeping the client connection up, then restarts the loopback
+proxy three times with a write during each outage. It checks two cache names,
+same-name map and cache handles, six active listeners, one removed listener,
+two independent CQCs and a warmed near cache for JSON. The relay counts
+replacement streams. Each round checks the new value and sends a further
+update to detect missing or duplicate callbacks. Backoff cannot guarantee
+delivery after a silent server-side loss such as [Coherence #231](https://github.com/oracle/coherence/issues/231).
 
 The separate driver takes `HOST PORT CACHE OP`. Build it once from the
 repository root. Each invocation uses a fresh client session, performs one

@@ -35,9 +35,9 @@ type listenerServer struct {
 }
 
 type listenerCall struct {
-	subscribe, lite bool
-	filterID        int64
-	reply           func(string) error
+	subscribe, lite, priming, synchronous bool
+	filterID                              int64
+	reply                                 func(string) error
 }
 
 func (c listenerCall) send(t *testing.T, replies ...string) {
@@ -56,6 +56,9 @@ func (s *listenerServer) Events(stream pb.NamedCacheService_EventsServer) error 
 			return err
 		}
 		if req.Type == pb.MapListenerRequest_INIT {
+			if err = stream.Send(&pb.MapListenerResponse{ResponseType: &pb.MapListenerResponse_Subscribed{Subscribed: &pb.MapListenerSubscribedResponse{Uid: req.Uid}}}); err != nil {
+				return err
+			}
 			continue
 		}
 		if s.eof {
@@ -142,10 +145,12 @@ func (s *listenerServer) SubChannel(stream pb1.ProxyService_SubChannelServer) er
 			return nil
 		}
 		op := &pb1.MapListenerRequest{}
-		if err = cacheReq.GetMessage().UnmarshalTo(op); err != nil {
-			return err
+		if cacheReq.Type != pb1.NamedCacheRequestType_Size {
+			if err = cacheReq.GetMessage().UnmarshalTo(op); err != nil {
+				return err
+			}
 		}
-		call := listenerCall{subscribe: op.Subscribe, lite: op.Lite, filterID: op.FilterId}
+		call := listenerCall{subscribe: op.Subscribe, lite: op.Lite, priming: op.Priming, synchronous: op.Synchronous, filterID: op.FilterId}
 		call.reply = func(reply string) error {
 			switch reply {
 			case "reject":
@@ -199,7 +204,10 @@ func newListenerSession(t *testing.T, protocol string, eof bool) (*Session, <-ch
 		if err != nil {
 			t.Fatal(err)
 		}
+		m := session.v1StreamManagerCache.eventStream
+		session.cacheRecovery.start(session, &m.listenerStream, m.cancel, nil)
 	}
+	t.Cleanup(session.Close)
 	return session, proxy.calls
 }
 
@@ -474,7 +482,7 @@ func TestListenerSetupRollback(t *testing.T) {
 				if err := create(); err != nil {
 					t.Fatal(err)
 				}
-				if len(session.lifecycleListeners) != 1 {
+				if len(session.listenerHandles()) != 1 {
 					t.Fatal("expected a single initialized handle")
 				}
 			})
@@ -522,12 +530,8 @@ func TestListenerCanceledRemoval(t *testing.T) {
 func requireNoPendingListener(t *testing.T, m NamedMap[int, string]) {
 	t.Helper()
 	bc := m.getBaseClient()
-	flow := bc.listeners.flow
-	flow.mu.Lock()
-	changes := flow.changes
-	flow.mu.Unlock()
-	if changes != 0 {
-		t.Fatalf("%d listener operations still bypassing callback backpressure", changes)
+	if len(bc.listeners.set.changes) != 0 {
+		t.Fatal("listener operation still pending")
 	}
 	if manager := bc.session.v1StreamManagerCache; manager != nil {
 		manager.mutex.Lock()
@@ -536,6 +540,8 @@ func requireNoPendingListener(t *testing.T, m NamedMap[int, string]) {
 			t.Fatalf("%d pending requests", len(manager.requests))
 		}
 	} else {
+		bc.mutex.RLock()
+		defer bc.mutex.RUnlock()
 		bc.eventManager.mutex.RLock()
 		defer bc.eventManager.mutex.RUnlock()
 		if bc.eventManager.pending != nil {

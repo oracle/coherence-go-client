@@ -387,7 +387,20 @@ run various scenarios to perform aggregations.
 
 The Coherence Go client provides the ability to add a [MapListener] that will receive events (inserts, updates, deletes)
 that occur against a [NamedMap] or [NamedCache]. You can listen for all events, events based upon a filter or
-vents based upon a key.
+events based upon a key.
+
+If the event stream ends, the client retries the acknowledged key and filter
+subscriptions, even when the underlying connection stays up. The v1 session
+shares one cache stream across maps and caches. Each v0 handle recovers its
+own stream. The near cache is cleared and bypassed until subscriptions are
+acknowledged again. Listener changes and v1 cache operations during a gap
+can return [ErrListenerUnavailable]. The client does not replay operations.
+
+Keep callbacks short. A handle queues up to 1024 pending callback deliveries.
+Overflow logs a warning and restarts the affected stream. A running callback
+may finish after the gap. Events lost during an interruption cannot be
+replayed. Applications maintaining local state should reconcile with the
+server or use a [ContinuousQueryCache] with optional verification.
 
 	// in your main code, create a new NamedMap and register the listener
 	namedMap, err := coherence.GetNamedMap[int, Person](session, "people")

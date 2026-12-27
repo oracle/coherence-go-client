@@ -602,6 +602,10 @@ func newMapEventManager[K comparable, V any](namedMap *NamedMap[K, V], bc *baseC
 }
 
 func openMapEvents[K comparable, V any](parent context.Context, namedMap NamedMap[K, V], bc *baseClient[K, V], view *viewObserver) (*mapEventManager[K, V], error) {
+	return startMapEvents(parent, namedMap, bc, view, nil)
+}
+
+func startMapEvents[K comparable, V any](parent context.Context, namedMap NamedMap[K, V], bc *baseClient[K, V], view *viewObserver, restore context.Context) (*mapEventManager[K, V], error) {
 	ctx, cancel := context.WithCancel(parent)
 	stream, err := bc.client.Events(ctx)
 	if err != nil {
@@ -618,7 +622,25 @@ func openMapEvents[K comparable, V any](parent context.Context, namedMap NamedMa
 		cancel()
 		return nil, err
 	}
-	go manager.receive()
+	if restore != nil {
+		init := &pendingListenerOp{uid: req.Uid, subscribe: true, ack: make(chan error, 1)}
+		manager.pending = init
+		go manager.receive()
+		select {
+		case err = <-init.ack:
+		case <-manager.eventStream.done:
+			err = manager.eventStream.err
+		case <-restore.Done():
+			err = restore.Err()
+		}
+		if err != nil {
+			cancel()
+			<-manager.eventStream.done
+			return nil, err
+		}
+	} else {
+		go manager.receive()
+	}
 	return manager, nil
 }
 
@@ -731,6 +753,8 @@ func (m *mapEventManager[K, V]) receive() {
 				m.view.lifecycle(Destroyed)
 				continue
 			}
+			m.bc.destroyed.Store(true)
+			m.bc.listeners.set.recovery.stop()
 			m.dispatch(Destroyed, func() MapLifecycleEvent[K, V] { return newMapLifecycleEvent(m.namedMap, Destroyed) })
 		}
 	}
@@ -759,64 +783,6 @@ func (m *mapEventManager[K, V]) dispatch(eventType MapLifecycleEventType, creato
 			(*l).getEmitter().emit(eventType, event)
 		}
 	}
-}
-
-func reRegisterListeners[K comparable, V any](ctx context.Context, namedMap *NamedMap[K, V], bc *baseClient[K, V]) error {
-	// Follow the same lock order as Release and near-cache construction.
-	bc.session.mapMutex.Lock()
-	defer bc.session.mapMutex.Unlock()
-	if bc.released.Load() || bc.destroyed.Load() || bc.session.IsClosed() {
-		return nil
-	}
-	r := bc.listeners
-	r.changes <- struct{}{}
-	defer func() { <-r.changes }()
-	r.flow.beginChange()
-	defer r.flow.endChange()
-	if bc.getProtocolVersion() == 0 {
-		old := bc.eventManager
-		old.close()
-		manager, err := newMapEventManager(namedMap, bc)
-		if err != nil {
-			return err
-		}
-		bc.mutex.Lock()
-		old.mutex.RLock()
-		listeners := slices.Clone(old.lifecycleListeners)
-		old.mutex.RUnlock()
-		for _, l := range listeners {
-			manager.addLifecycleListener(*l)
-		}
-		bc.eventManager = manager
-		bc.mutex.Unlock()
-	}
-
-	// The change token keeps membership stable while events continue to flow.
-	register := func(group *listenerGroup[K, V]) error {
-		for listener := range group.listeners {
-			waitCtx, cancel := bc.session.ensureContext(ctx)
-			if cancel != nil {
-				defer cancel()
-			}
-			op, err := bc.sendListener(group, listener, true, group.lite)
-			if err != nil {
-				return err
-			}
-			return op.wait(waitCtx)
-		}
-		return nil
-	}
-	for _, group := range r.keys {
-		if err := register(group); err != nil {
-			return err
-		}
-	}
-	for _, group := range r.filters {
-		if err := register(group); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // generateRequestID generates a unique request ID for a listener registration.
