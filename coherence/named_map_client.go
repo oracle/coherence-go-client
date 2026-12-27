@@ -735,6 +735,11 @@ func (nm *NamedMapClient[K, V]) PutAll(ctx context.Context, entries map[K]V) err
 	return executePutAll(ctx, nm.baseClient, entries, 0)
 }
 
+// PutAllWithExpiry follows [NamedCacheClient.PutAllWithExpiry].
+func (nm *NamedMapClient[K, V]) PutAllWithExpiry(ctx context.Context, entries map[K]V, ttl time.Duration) error {
+	return executePutAll(ctx, nm.baseClient, entries, ttl)
+}
+
 // PutIfAbsent adds the specified mapping if the key is not already associated with a value in the [NamedMap]
 // and returns nil, else returns the current value.
 func (nm *NamedMapClient[K, V]) PutIfAbsent(ctx context.Context, key K, value V) (*V, error) {

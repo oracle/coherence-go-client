@@ -141,7 +141,8 @@ type NamedMap[K comparable, V any] interface {
 	// PutAll copies all the mappings from the specified map to the NamedMap.
 	PutAll(ctx context.Context, entries map[K]V) error
 
-	// PutAllWithExpiry copies all the mappings from the specified map to the NamedMap and set the ttl.
+	// PutAllWithExpiry behaves like PutAll for zero ttl. For nonzero ttl it
+	// returns [ErrBulkExpiryUnsupported] or an error wrapping it before writing.
 	PutAllWithExpiry(ctx context.Context, entries map[K]V, ttl time.Duration) error
 
 	// PutIfAbsent adds the specified mapping if the key is not already associated with a value in the NamedMap.

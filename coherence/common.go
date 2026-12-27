@@ -69,6 +69,10 @@ const (
 )
 
 var (
+	// ErrBulkExpiryUnsupported indicates that a nonzero PutAllWithExpiry
+	// request was rejected locally before sending any entries.
+	ErrBulkExpiryUnsupported = errors.New("this Coherence cluster version does not support PutAllWithExpiry")
+
 	// ErrDestroyed indicates that the NamedMap or NamedCache has been destroyed and can no-longer be used.
 	ErrDestroyed = errors.New("the NamedMap or NamedCache has been destroyed and is not usable")
 
@@ -1214,8 +1218,13 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 		return err
 	}
 
-	if bc.session.GetProtocolVersion() == 0 && ttl > 0 {
-		return errors.New("this Coherence cluster version does not support PutAllWithExpiry")
+	if ttl != 0 {
+		if bc.session.GetProtocolVersion() == 0 {
+			return ErrBulkExpiryUnsupported
+		}
+		// oracle/coherence#234: Complete and containsKey can both succeed
+		// while the proxy has stored null for every key in the request.
+		return fmt.Errorf("%w: affected v1 proxies can store null values", ErrBulkExpiryUnsupported)
 	}
 
 	newCtx, cancel := bc.session.ensureContext(ctx)

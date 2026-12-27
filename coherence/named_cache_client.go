@@ -379,27 +379,10 @@ func (nc *NamedCacheClient[K, V]) PutAll(ctx context.Context, entries map[K]V) e
 	return executePutAll(ctx, nc.baseClient, entries, 0)
 }
 
-// PutAllWithExpiry copies all the mappings from the specified map to this [NamedCache] and sets the ttl for each entry.
-// This is the most efficient way to add multiple entries into a [NamedCache] as it
-// is carried out in parallel and no previous values are returned.
-//
-//	var peopleData = map[int]Person{
-//	    1: {ID: 1, Name: "Tim", Age: 21},
-//	    2: {ID: 2, Name: "Andrew", Age: 44},
-//	    3: {ID: 3, Name: "Helen", Age: 20},
-//	    4: {ID: 4, Name: "Alexa", Age: 12},
-//	}
-//
-//	namedCache, err := coherence.GetNamedCache[int, Person](session, "people")
-//	if err != nil {
-//	    log.Fatal(err)
-//	}
-//
-//	if err = namedCache.PutAll(ctx, peopleData, time.Duration(5) * time.Second); err != nil {
-//	    log.Fatal(err)
-//	}
-//
-// Note: If PutAllWithExpiry is not supported by the Coherence server, an error will be thrown
+// PutAllWithExpiry writes entries like PutAll when ttl is zero.
+// A nonzero ttl returns [ErrBulkExpiryUnsupported] or an error wrapping it.
+// Some v1 proxies acknowledge bulk expiry writes but store null values.
+// Use [NamedCacheClient.PutWithExpiry] for individual expiring entries.
 func (nc *NamedCacheClient[K, V]) PutAllWithExpiry(ctx context.Context, entries map[K]V, ttl time.Duration) error {
 	return executePutAll(ctx, nc.baseClient, entries, ttl)
 }
