@@ -146,7 +146,7 @@ class alias cannot register a POF control. Use `errors.Is` to check the error.
 | Extractors | `Identity`, `Universal`, `Chained`, `Extract`, `Multi` | Parameterized extractors |
 | Comparators | `Safe` (natural order), `ExtractorComparator`, `NewSafeComparator` | Custom comparators |
 | Processors | `Extractor`, `ExtractWith` | `ConditionalPut`, `ConditionalPutAll`, `ConditionalRemove`, `Increment`, `Multiply`, `Preload`, `Touch`, `Update`, `InvokeAccessor`, `InvokeMutator`, `VersionedPut`, `VersionedPutAll`, `When`, `AndThen` |
-| Aggregators | `Count` | `Average`, `Distinct`, `GroupBy`, `Max`, `Min`, `Priority`, `QueryRecorder`, `Reducer`, `Sum`, `TopN`, `AndThen` |
+| Aggregators | `Count`, `Average`, `Sum`, `Min`, `Max`, `Distinct`, `TopN`, `TopValues`, `GroupBy`, `GroupByWhen`, `Priority`, `Reduce`, `Reducer`, `Composite` | `QueryRecorder`, `AndThen`, multi-property grouping keys, scripts |
 
 Use built-in values for comparison operands. Match the Java numeric width,
 including for zero. Only `Count` widens its Java Integer result to the Go
@@ -207,6 +207,58 @@ Reproduce them with `java -cp "$(cat "$work/cp")" QueryFixtures.java > query.hex
 compare v0 and v1 query, index and processor fields, and decode a Java projection.
 [Live checks](query_controls_live_test.go) use Go collections and arrays
 inserted by the Java storage member on both storage formats.
+
+### POF aggregations
+
+Use the same builders with `Aggregate`, `AggregateKeys` and `AggregateFilter`.
+For example, to obtain the count and total balance per currency and the
+two largest balances from a cache of Accounts, use
+
+```go
+balance := extractors.Extract[int64]("balance")
+currency := extractors.Extract[string]("currency")
+stats := aggregators.Composite(aggregators.Count(), aggregators.Sum(balance))
+totals, err := coherence.Aggregate(ctx, cache, aggregators.GroupBy(currency, stats))
+if err != nil {
+    return err
+}
+for _, row := range totals.Entries {
+    fmt.Println(row.Key, row.Value[0], row.Value[1])
+}
+highest, err := coherence.Aggregate(ctx, cache, aggregators.TopValues(balance, 2))
+```
+
+* `Composite` preserves result order and Java types. In the example each
+  group contains an `int32` and a `pof.Decimal` with the exact unscaled
+  integer and scale. Empty input to the composite returns `[int32(0), nil]`.
+  Use `Composite` for mixed results because `AndThen` declares a single
+  result type. Inside a composite, Java arrays use `pof.ResultArray`,
+  collections use `[]any` and maps use `pof.ResultMap`.
+* Standalone `Sum` and `Average` return the exact value of the received
+  decimal as a `big.Rat`. Java controls rounding. The tested releases return
+  1.66666667 for 5/3 and convert Long operands through double for decimal
+  sums. Adding 2^60+1 and 2^60 therefore returns 2^61. `Max` returns the
+  original Long exactly. Empty numeric aggregations return nil.
+* `TopN` returns original objects ranked by the extracted property.
+  Register the object type in the session. `TopValues` returns extracted
+  values in descending order. `Distinct` has no ordering guarantee.
+* `GroupByWhen` applies a filter to each aggregate on the server.
+  `Reduce[K]` projects typed values by cache key. `Reducer[K]` returns
+  slices for multi-property projections. Use `any` for nullable keys or
+  values and for keys that mix Java Integer and Long. A null cannot be
+  represented by a concrete Go string or number.
+* `Priority` takes execution and request timeouts in milliseconds and
+  scheduling priority 0, 1 or 2. Use 0 for default timeouts or -1 for none.
+  Unsupported children and `QueryRecorder` fail before dispatch. The Java
+  plan result (type 260) has no Go binding.
+
+The [22 frames](testdata/aggregation.hex) come from
+[AggregationFixtures.java](https://github.com/oracle/coherence-py-client/blob/22cb3099ddfb419274f14eaa0e8188048c7885dd/tests/fixtures/pof/AggregationFixtures.java).
+Run `java -cp "$(cat "$work/cp")" AggregationFixtures.java > aggregation.hex`.
+[Scripted tests](aggregation_test.go) verify SHA-256
+`18ee6426fb639e2e6d655b04ee82907fbf5991b4e2e76a1f4dce65d63831f357`,
+both protocols' request fields and the result encodings.
+[Live tests](aggregation_live_test.go) exercise POF and Java storage.
 
 ## Cache keys
 

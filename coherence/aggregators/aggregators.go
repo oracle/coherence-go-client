@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2024 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -104,6 +104,33 @@ type averageAggregator[E any] struct {
 type compositeAggregator[R any] struct {
 	*abstractAggregator[R]
 	Aggregators []Aggregator[R] `json:"aggregators,omitempty"`
+}
+
+// Composite collects heterogeneous results in constructor order. Each argument
+// must be an aggregator. In POF the result retains Java boxed widths, Decimal,
+// ResultArray and ResultMap values, even when nested inside a group.
+func Composite(components ...any) Aggregator[[]any] {
+	a := &orderedComposite{Aggregators: append([]any(nil), components...)}
+	a.abstractAggregator = newAbstractAggregator[[]any](compositeAggregatorType, a)
+	return a
+}
+
+type orderedComposite struct {
+	*abstractAggregator[[]any]
+	Aggregators []any `json:"aggregators"`
+}
+
+// Reduce returns key/value pairs for a scalar or structured projection.
+// Reducer retains its existing slice-valued API for multi-property projections.
+func Reduce[K comparable, V any](extractor extractors.ValueExtractor[any, V]) Aggregator[AggregationResult[K, V]] {
+	a := &projection[K, V]{Extractor: extractor}
+	a.abstractAggregator = newAbstractAggregator[AggregationResult[K, V]](reducerAggregatorType, a)
+	return a
+}
+
+type projection[K comparable, V any] struct {
+	*abstractAggregator[AggregationResult[K, V]]
+	Extractor extractors.ValueExtractor[any, V] `json:"extractor"`
 }
 
 type countAggregator struct {
@@ -234,8 +261,8 @@ func Priority[R any](executionTimeout, requestTimeout, schedulingPriority int64,
 
 type topNAggregator[E, R any] struct {
 	*abstractTopNAggregatorWithExtractor[R, []R]
-	Comparator *extractors.SafeComparator[E] `json:"comparator,omitempty"`
-	Results    int                           `json:"results"`
+	Comparator extractors.Comparator[E] `json:"comparator,omitempty"`
+	Results    int                      `json:"results"`
 }
 
 type abstractTopNAggregatorWithExtractor[E, R any] struct {
@@ -243,7 +270,16 @@ type abstractTopNAggregatorWithExtractor[E, R any] struct {
 	Extractor *extractors.ValueExtractor[any, E] `json:"extractor,omitempty"`
 }
 
-// The TopN aggregates the top N extracted values into an array.
+// TopValues returns the highest n extracted values in natural descending order.
+// Use TopN to return the original objects ranked by a property.
+func TopValues[E any](extractor extractors.ValueExtractor[any, E], n int) Aggregator[[]E] {
+	t := &topNAggregator[E, E]{Results: n, Comparator: extractors.Safe[E](true),
+		abstractTopNAggregatorWithExtractor: &abstractTopNAggregatorWithExtractor[E, []E]{Extractor: &extractor}}
+	t.abstractAggregator = newAbstractAggregator[[]E](topAggregatorType, t)
+	return t
+}
+
+// TopN returns the original entries' values ranked by the extracted property.
 // The extracted values must not be null, but do not need to be unique.
 // The type parameters are E = the type of the extracted value and R = the type of the result.
 func TopN[E, R any](extractor extractors.ValueExtractor[any, E], ascending bool, results int) Aggregator[[]R] {
@@ -276,7 +312,12 @@ func TopN[E, R any](extractor extractors.ValueExtractor[any, E], ascending bool,
 //	salaryResult, err = coherence.Aggregate(ctx, namedMap,
 //	    aggregators.GroupBy(extractors.Extract[string]("department"), aggregators.Max(extractors.Extract[float32]("salary"))))
 func GroupBy[G comparable, T any](extractor extractors.ValueExtractor[any, G], agg Aggregator[T]) Aggregator[AggregationResult[G, T]] {
-	aa := &groupByAggregatorImpl[G, T]{Agg: agg}
+	return GroupByWhen(extractor, agg, nil)
+}
+
+// GroupByWhen applies having to the result of each group on the server.
+func GroupByWhen[G comparable, T any](extractor extractors.ValueExtractor[any, G], agg Aggregator[T], having filters.Filter) Aggregator[AggregationResult[G, T]] {
+	aa := &groupByAggregatorImpl[G, T]{Agg: agg, Fltr: having}
 	aa.abstractAggregatorWithExtractor = newAbstractAggregatorWithExtractor[G, AggregationResult[G, T]](groupAggregatorType, extractor, aa)
 	return aa
 }

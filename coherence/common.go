@@ -888,9 +888,7 @@ func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClien
 	}
 
 	if bc.format == "pof" {
-		if decoder, ok := aggr.(interface{ DecodePOFResult([]byte) (*R, error) }); ok {
-			return decoder.DecodePOFResult(result.Value)
-		}
+		return aggregators.DecodePOFResult(aggr, bc.session.pofCodec, result.Value)
 	}
 	return resultSerializer.Deserialize(result.Value)
 }

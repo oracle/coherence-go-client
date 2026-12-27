@@ -43,11 +43,21 @@ func (w *writer) control(value any, depth int) error {
 	for i, v := range binding.Fields {
 		// Default primitive properties are sparse. Preserve the original
 		// index of each later property and keep boxed false/zero/null.
-		switch v {
-		case ctl.PrimitiveBool(false), ctl.PrimitiveChar(0):
+		keep := true
+		switch x := v.(type) {
+		case ctl.Omit:
 			continue
-		case ctl.PrimitiveBool(true):
-			v = compactBool(true)
+		case ctl.PrimitiveChar:
+			keep = x != 0
+		case ctl.PrimitiveBool:
+			v, keep = propertyValue(bool(x), false)
+		case ctl.PrimitiveInt:
+			v, keep = propertyValue(int32(x), false)
+		case ctl.PrimitiveLong:
+			v, keep = propertyValue(int64(x), false)
+		}
+		if !keep {
+			continue
 		}
 		obj.fields = append(obj.fields, property{int32(i), v})
 	}
