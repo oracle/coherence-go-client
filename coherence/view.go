@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"maps"
 	"sync"
+	"time"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	ctl "github.com/oracle/coherence-go-client/v2/internal/pofcontrol"
@@ -30,23 +31,49 @@ var (
 type ViewState string
 
 const (
-	ViewStarting ViewState = "starting"
-	ViewReady    ViewState = "ready"
-	ViewFailed   ViewState = "failed"
-	ViewClosed   ViewState = "closed"
+	ViewStarting   ViewState = "starting"
+	ViewReady      ViewState = "ready"
+	ViewRecovering ViewState = "recovering"
+	ViewFailed     ViewState = "failed"
+	ViewClosed     ViewState = "closed"
 )
 
-// ViewStatus is a point-in-time snapshot. Bytes counts encoded keys and values.
+// ViewStatus reports committed rows and encoded bytes. PendingKeys counts
+// distinct keys, including work in flight. QueueHighWater is its lifetime
+// maximum. PendingBytes includes queued, in-flight and staged repair frames. ResyncCount
+// counts successful replacements, excluding initial load and failed attempts.
+// LastError retains the latest gap or failure after a successful recovery.
 type ViewStatus struct {
-	State                       ViewState
-	Generation                  uint64
-	Entries, Bytes, PendingKeys int
-	LastError                   error
+	State                        ViewState
+	Generation, ResyncCount      uint64
+	PendingBytes, QueueHighWater int
+	Entries, Bytes, PendingKeys  int
+	LastError                    error
 }
 
 // ViewOption configures a read-only ContinuousQueryCache.
 type ViewOption func(*viewOptions)
-type viewOptions struct{ entries, bytes, dirty int }
+type viewOptions struct {
+	entries, bytes, dirty, buffer, attempts int
+	recoveryTimeout, verification           time.Duration
+}
+
+// WithViewVerification requests periodic comparison with a full filtered
+// query. A mismatch on a quiet view triggers a rebuild. Zero (the default)
+// disables verification. This is best effort and adds server traffic.
+func WithViewVerification(interval time.Duration) ViewOption {
+	return func(o *viewOptions) { o.verification = interval }
+}
+
+// WithViewRecovery sets a single timeout and a maximum number of attempts
+// for rebuilding after each detected gap. Defaults are 30s and five attempts.
+func WithViewRecovery(timeout time.Duration, attempts int) ViewOption {
+	return func(o *viewOptions) { o.recoveryTimeout, o.attempts = timeout, attempts }
+}
+
+// WithViewBufferBytes bounds queued events, in-flight changes and staged live
+// repairs together. The default is 8 MiB.
+func WithViewBufferBytes(n int) ViewOption { return func(o *viewOptions) { o.buffer = n } }
 
 // WithViewCapacity bounds the number of matching entries and their combined
 // serialized key/value bytes. Defaults are 10,000 entries and 64 MiB.
@@ -105,14 +132,17 @@ func NewContinuousQueryCache[K comparable, V any](ctx context.Context, source Na
 	if !filters.IsViewPredicate(predicate) {
 		return nil, fmt.Errorf("unsupported view predicate %T", predicate)
 	}
-	opt := viewOptions{entries: 10000, bytes: 64 << 20, dirty: 1024}
+	opt := viewOptions{entries: 10000, bytes: 64 << 20, dirty: 1024, buffer: 8 << 20, recoveryTimeout: 30 * time.Second, attempts: 5}
 	for _, option := range options {
 		if option == nil {
 			return nil, errors.New("nil view option")
 		}
 		option(&opt)
 	}
-	if opt.entries < 1 || opt.bytes < 1 || opt.dirty < 1 {
+	if opt.verification < 0 {
+		return nil, errors.New("view verification interval cannot be negative")
+	}
+	if opt.entries < 1 || opt.bytes < 1 || opt.dirty < 1 || opt.buffer < 1 || opt.recoveryTimeout <= 0 || opt.attempts < 1 {
 		return nil, errors.New("view limits must be positive")
 	}
 	bc := source.getBaseClient()
@@ -147,6 +177,10 @@ func (c *ContinuousQueryCache[K, V]) signalLocked() {
 func (c *ContinuousQueryCache[K, V]) terminate(state ViewState, cause error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.terminateLocked(state, cause)
+}
+
+func (c *ContinuousQueryCache[K, V]) terminateLocked(state ViewState, cause error) {
 	if c.status.State == ViewClosed || c.status.State == ViewFailed {
 		return
 	}
@@ -171,7 +205,7 @@ func (c *ContinuousQueryCache[K, V]) Status() ViewStatus {
 	s := c.status
 	s.Entries, s.Bytes = len(c.image.rows), c.image.bytes
 	if c.active != nil {
-		s.PendingKeys = c.active.pending
+		s.PendingKeys, s.PendingBytes = c.active.pending, c.active.pendingBytes
 	}
 	return s
 }
@@ -199,7 +233,7 @@ func (c *ContinuousQueryCache[K, V]) WaitReady(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if state != ViewStarting {
+		if state != ViewStarting && state != ViewRecovering {
 			return err
 		}
 		select {
