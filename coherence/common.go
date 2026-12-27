@@ -59,7 +59,11 @@ const (
 	// Integer.MAX_VALUE on Java
 	integerMaxValue = 2147483647
 
+	// ListenAll refreshes resident entries on updates and evicts them on deletion.
 	ListenAll InvalidationStrategyType = 0
+	// ListenAllInvalidate evicts entries on any observed change. It requires
+	// a positive HighUnits or HighUnitsMemory budget.
+	ListenAllInvalidate InvalidationStrategyType = 1
 
 	panicWarning = "recovered from panic, possible connection closed while received channel data: %v"
 )
@@ -78,26 +82,25 @@ var (
 	ErrShutdown = errors.New("gRPC channel has been shutdown")
 )
 
-// InvalidationStrategyType described the type if invalidation strategies for near cache.
+// InvalidationStrategyType selects how a near cache processes change events.
 type InvalidationStrategyType int
 
 // baseClient is a struct that is used for both NamedMap and NamedCache
 type baseClient[K comparable, V any] struct {
-	session                    *Session
-	name                       string                     // Name of the NamedMap or NamedCache
-	sessionOpts                *SessionOptions            // Options for the sessions
-	cacheOpts                  *CacheOptions              // Options for the cache or map
-	client                     pb.NamedCacheServiceClient // original v0 client
-	format                     string
-	keySerializer              Serializer[K]
-	valueSerializer            Serializer[V]
-	eventManager               *mapEventManager[K, V]
-	destroyed                  atomic.Bool
-	released                   atomic.Bool
-	mutex                      *sync.RWMutex
-	nearCache                  *localCacheImpl[K, V]
-	nearCacheListener          *namedCacheNearCacheListener[K, V]
-	nearCacheLifecycleListener *namedCacheNearLifestyleListener[K, V]
+	session           *Session
+	name              string                     // Name of the NamedMap or NamedCache
+	sessionOpts       *SessionOptions            // Options for the sessions
+	cacheOpts         *CacheOptions              // Options for the cache or map
+	client            pb.NamedCacheServiceClient // original v0 client
+	format            string
+	keySerializer     Serializer[K]
+	valueSerializer   Serializer[V]
+	eventManager      *mapEventManager[K, V]
+	destroyed         atomic.Bool
+	released          atomic.Bool
+	mutex             *sync.RWMutex
+	nearCache         *localCacheImpl[K, V]
+	nearCacheListener MapListener[K, V]
 
 	listeners            *listenerRegistry[K, V]
 	lifecycleListenersV1 []*MapLifecycleListener[K, V]
@@ -117,10 +120,12 @@ type NearCacheOptions struct {
 	// HighUnits is the maximum number of cache entries to keep in the near cache.
 	HighUnits int64
 
-	// HighUnitsMemory is the maximum amount of memory to use for entries in the near cache.
+	// HighUnitsMemory limits encoded key and value bytes for [ListenAllInvalidate].
+	// [ListenAll] uses an estimate of entry memory.
 	HighUnitsMemory int64
 
-	InvalidationStrategy InvalidationStrategyType // currently only supports ListenAll
+	// InvalidationStrategy defaults to [ListenAll].
+	InvalidationStrategy InvalidationStrategyType
 
 	// PruneFactor indicates the percentage of the total number of units that will remain
 	// after the cache manager prunes the near cache(i.e. this is the "low watermark" value)
@@ -163,6 +168,7 @@ func executeClear[K comparable, V any](ctx context.Context, bc *baseClient[K, V]
 		defer cancel()
 	}
 
+	defer bc.session.fenceNear(bc.name)()
 	if bc.session.GetProtocolVersion() > 0 {
 		err = bc.session.v1StreamManagerCache.clearCache(newCtx, bc.name)
 	} else {
@@ -281,6 +287,7 @@ func executeTruncate[K comparable, V any](ctx context.Context, bc *baseClient[K,
 		defer cancel()
 	}
 
+	defer bc.session.fenceNear(bc.name)()
 	if bc.session.GetProtocolVersion() > 0 {
 		err = bc.session.v1StreamManagerCache.truncateCache(newCtx, bc.name)
 		if err != nil {
@@ -312,6 +319,7 @@ func executeDestroy[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 		defer cancel()
 	}
 
+	defer bc.session.fenceNear(bc.name)()
 	if bc.session.GetProtocolVersion() > 0 {
 		err = bc.session.v1StreamManagerCache.destroyCache(newCtx, bc.name)
 		if err != nil {
@@ -588,6 +596,7 @@ func executeGet[K comparable, V any](ctx context.Context, bc *baseClient[K, V], 
 
 		if fill != nil {
 			fill.value = v
+			fill.wireBytes = int64(len(binKey) + len(result.Value))
 		}
 		return v, nil
 	}
@@ -664,7 +673,7 @@ func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 				return err
 			}
 			if batch.pending != nil {
-				if err = batch.stage(*key, value); err != nil {
+				if err = batch.stage(*key, value, int64(len(k)+len(v))); err != nil {
 					return err
 				}
 			}
@@ -698,8 +707,12 @@ func (bc *baseClient[K, V]) streamGetAll(ctx context.Context, keys [][]byte, emi
 	if err != nil {
 		return err
 	}
+	return receiveEntries(ctx, stream.Recv, emit)
+}
+
+func receiveEntries(ctx context.Context, recv func() (*pb.Entry, error), emit func([]byte, []byte) error) error {
 	for {
-		row, err := stream.Recv()
+		row, err := recv()
 		if err == io.EOF {
 			return ctx.Err()
 		}
@@ -717,19 +730,6 @@ func (bc *baseClient[K, V]) streamGetAll(ctx context.Context, keys [][]byte, emi
 func drainResponses[T any](responses <-chan T) {
 	for range responses {
 	}
-}
-
-// executeInvokeAllFilterOrKeysV1 executes an invokeAll() when connected to v1 gRPC proxy.
-func executeInvokeAllFilterOrKeysV1[K comparable, V any, R any](ctx context.Context, bc *baseClient[K, V], agent []byte, binKeys [][]byte, binFilter []byte, ch chan *StreamedEntry[K, R]) {
-	keysOrFilter := ensureKeysOrFilterGrpcV1(binKeys, binFilter)
-	chInvoke, err := bc.session.v1StreamManagerCache.invoke(ctx, bc.name, agent, keysOrFilter)
-
-	if err != nil {
-		ch <- &StreamedEntry[K, R]{Err: err}
-		return
-	}
-
-	getStreamedEntry[K, V, R](bc, ch, chInvoke)
 }
 
 // executeKeySetFilterV1 executes an keySet with filter when connected to v1 gRPC proxy.
@@ -775,37 +775,6 @@ func getStreamedKeys[K comparable, V any](bc *baseClient[K, V], chResponse chan 
 		}
 
 		chResponse <- &StreamedKey[K]{Key: *key}
-	}
-}
-
-// getStreamedValues returns the binary key and value for an entry processor, but will just return the key
-func getStreamedEntry[K comparable, V any, R any](bc *baseClient[K, V], chResponse chan *StreamedEntry[K, R], ch <-chan BinaryKeyAndValue) {
-	defer drainResponses(ch)
-	var (
-		key   *K
-		value *R
-		err   error
-	)
-
-	for v := range ch {
-		if v.Err != nil {
-			chResponse <- &StreamedEntry[K, R]{Err: v.Err}
-			return
-		}
-
-		// deserialize key and value
-		resultSerializer := sessionSerializer[R](bc.session)
-		if value, err = resultSerializer.Deserialize(v.Value); err != nil {
-			chResponse <- &StreamedEntry[K, R]{Err: err}
-			return
-		}
-
-		if key, err = bc.keySerializer.Deserialize(v.Key); err != nil {
-			chResponse <- &StreamedEntry[K, R]{Err: err}
-			return
-		}
-
-		chResponse <- makeStreamedEntry[K, R](key, value, err)
 	}
 }
 
@@ -987,6 +956,7 @@ func executeInvoke[K comparable, V any, R any](ctx context.Context, bc *baseClie
 		return zeroValue, err
 	}
 
+	defer bc.session.fenceNear(bc.name, binKey)()
 	if bc.session.GetProtocolVersion() > 0 {
 		value, err := bc.session.v1StreamManagerCache.invokeOne(newCtx, bc.name, binKey, binProcessor)
 		if err != nil {
@@ -1010,7 +980,7 @@ func executeInvoke[K comparable, V any, R any](ctx context.Context, bc *baseClie
 // executeInvokeAll executes the InvokeAll operation with filter or keys, against a baseClient.
 func executeInvokeAllFilterOrKeys[K comparable, V any, R any](ctx context.Context, bc *baseClient[K, V], fltr filters.Filter, keys []K, proc processors.Processor) <-chan *StreamedEntry[K, R] {
 	var (
-		err          = bc.ensureClientConnection()
+		err          = bc.ensureClientConnectionContext(ctx)
 		binFilter    = make([]byte, 0)
 		binProcessor = make([]byte, 0)
 		binKeys      = make([][]byte, 0)
@@ -1036,74 +1006,68 @@ func executeInvokeAllFilterOrKeys[K comparable, V any, R any](ctx context.Contex
 		}
 	}
 
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	ch := make(chan *StreamedEntry[K, R])
+	ctx, cancel := bc.session.ensureContext(ctx)
+	out := make(chan *StreamedEntry[K, R], 1)
+	targets := bc.session.nearTargets(bc.name)
+	finish := targets.fence(binKeys...)
 	go func() {
-		defer func() {
-			// catch panic of closed channel read in rare circumstances
-			if r := recover(); r != nil {
-				logMessage(WARNING, panicWarning, r)
-				return
-			}
-		}()
-
+		defer close(out)
 		if cancel != nil {
 			defer cancel()
 		}
-
-		if bc.session.GetProtocolVersion() > 0 {
-			executeInvokeAllFilterOrKeysV1(newCtx, bc, binProcessor, binKeys, binFilter, ch)
-			close(ch)
-			return
-		}
-
-		request := pb.InvokeAllRequest{Cache: bc.name, Filter: binFilter, Keys: binKeys,
-			Processor: binProcessor, Format: bc.format, Scope: bc.sessionOpts.Scope}
-		valuesClient, err1 := bc.client.InvokeAll(newCtx, &request)
-		resultSerializer := sessionSerializer[R](bc.session)
-
-		if err1 != nil {
-			ch <- &StreamedEntry[K, R]{Err: err1}
-			close(ch)
-			return
-		}
-
-		for {
-			var (
-				m        = new(pb.Entry)
-				key      *K
-				response *R
-			)
-			err1 = valuesClient.RecvMsg(m)
-			if err1 == io.EOF {
-				// end of stream
-				close(ch)
-				return
-			} else if err1 != nil {
-				ch <- &StreamedEntry[K, R]{Err: err1}
-				close(ch)
-				return
+		result := sessionSerializer[R](bc.session)
+		err := bc.streamInvokeAll(ctx, binProcessor, binKeys, binFilter, func(k, v []byte) error {
+			// A row is observable before the terminal response.
+			targets.evict(k)
+			key, err := bc.keySerializer.Deserialize(k)
+			if err != nil {
+				return err
 			}
-
-			response, err1 = resultSerializer.Deserialize(m.Value)
-
-			if err1 != nil {
-				ch <- &StreamedEntry[K, R]{Err: err1}
-				close(ch)
-				return
+			value, err := result.Deserialize(v)
+			if err != nil {
+				return err
 			}
-			key, err1 = bc.keySerializer.Deserialize(m.Key)
-			if err1 != nil {
-				ch <- &StreamedEntry[K, R]{Err: err1}
-				close(ch)
-				return
+			select {
+			case out <- makeStreamedEntry(key, value, nil):
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
 			}
-
-			ch <- makeStreamedEntry(key, response, nil)
+		})
+		// Retire all affected fills before the caller observes the terminal
+		// error or channel close, even if the server sent no results.
+		finish()
+		if err != nil {
+			sendEntryError(ctx, out, err)
 		}
 	}()
+	return out
+}
 
-	return ch
+func (bc *baseClient[K, V]) streamInvokeAll(ctx context.Context, agent []byte, keys [][]byte, filter []byte, emit func([]byte, []byte) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !bc.listenerActive() {
+		return ErrReleased
+	}
+	if bc.getProtocolVersion() > 0 {
+		manager := bc.session.v1StreamManagerCache
+		req, err := manager.newInvokeRequest(bc.name, agent, ensureKeysOrFilterGrpcV1(keys, filter))
+		if err != nil {
+			return err
+		}
+		return manager.streamEntries(ctx, req, pb1.NamedCacheRequestType_Invoke, emit)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := bc.client.InvokeAll(ctx, &pb.InvokeAllRequest{
+		Cache: bc.name, Filter: filter, Keys: keys, Processor: agent, Format: bc.format, Scope: bc.sessionOpts.Scope,
+	})
+	if err != nil {
+		return err
+	}
+	return receiveEntries(ctx, stream.Recv, emit)
 }
 
 // executeKeySet executes the KeySet operation against a baseClient.
@@ -1275,6 +1239,13 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 		counterPutAll++
 	}
 
+	if targets := bc.session.nearTargets(bc.name); len(e) != 0 && targets != (nearTargets{}) {
+		keys := make([][]byte, len(e))
+		for i, entry := range e {
+			keys[i] = entry.Key
+		}
+		defer targets.fence(keys...)()
+	}
 	if bc.session.GetProtocolVersion() > 0 {
 		v1Entries := make([]*pb1.BinaryKeyAndValue, counterPutAll)
 		for k, v := range e {
@@ -1295,7 +1266,7 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 	}
 
 	// if we have near cache and the entry exists then update (gRPC v0)
-	if bc.session.GetProtocolVersion() == 0 && nearCache != nil {
+	if bc.session.GetProtocolVersion() == 0 && nearCache != nil && !nearCache.invalidates() {
 		for k, v := range entries {
 			bc.withNearCache(generation, func() { nearCache.change(k, &v) })
 		}
@@ -1334,6 +1305,7 @@ func executePutIfAbsent[K comparable, V any](ctx context.Context, bc *baseClient
 		return zeroValue, err
 	}
 
+	defer bc.session.fenceNear(bc.name, binKey)()
 	if bc.session.GetProtocolVersion() > 0 {
 		bytesResult, err = bc.session.v1StreamManagerCache.putIfAbsent(newCtx, bc.name, binKey, binValue)
 		if err != nil {
@@ -1390,6 +1362,7 @@ func executePutWithExpiry[K comparable, V any](ctx context.Context, bc *baseClie
 		return zeroValue, err
 	}
 
+	defer bc.session.fenceNear(bc.name, binKey)()
 	if bc.session.GetProtocolVersion() > 0 {
 		bytesResult, err = bc.session.v1StreamManagerCache.put(newCtx, bc.name, binKey, binValue, ttl)
 		if err != nil {
@@ -1408,7 +1381,7 @@ func executePutWithExpiry[K comparable, V any](ctx context.Context, bc *baseClie
 
 	// if we have near cache and the entry exists then update this as well because we do
 	// not use synchronous listener in gRPC v0
-	if bc.session.GetProtocolVersion() == 0 && nearCache != nil {
+	if bc.session.GetProtocolVersion() == 0 && nearCache != nil && !nearCache.invalidates() {
 		bc.withNearCache(generation, func() { nearCache.change(key, &value) })
 	}
 
@@ -1460,6 +1433,7 @@ func executeRemove[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 		return zeroValue, err
 	}
 
+	defer bc.session.fenceNear(bc.name, binKey)()
 	if bc.session.GetProtocolVersion() > 0 {
 		bytesResult, err = bc.session.v1StreamManagerCache.remove(newCtx, bc.name, binKey)
 		if err != nil {
@@ -1475,7 +1449,7 @@ func executeRemove[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 		}
 	}
 
-	if bc.session.GetProtocolVersion() == 0 && nearCache != nil {
+	if bc.session.GetProtocolVersion() == 0 && nearCache != nil && !nearCache.invalidates() {
 		nearCache.Remove(key)
 	}
 
@@ -1512,6 +1486,7 @@ func executeRemoveMapping[K comparable, V any](ctx context.Context, bc *baseClie
 		return false, err
 	}
 
+	defer bc.session.fenceNear(bc.name, binKey)()
 	if bc.session.GetProtocolVersion() > 0 {
 		removed, err = bc.session.v1StreamManagerCache.removeMapping(newCtx, bc.name, binKey, binValue)
 		if err != nil {
@@ -1527,7 +1502,7 @@ func executeRemoveMapping[K comparable, V any](ctx context.Context, bc *baseClie
 		}
 	}
 
-	if bc.session.GetProtocolVersion() == 0 && result.Value && nearCache != nil {
+	if bc.session.GetProtocolVersion() == 0 && result.Value && nearCache != nil && !nearCache.invalidates() {
 		nearCache.Remove(key)
 	}
 
@@ -1563,6 +1538,7 @@ func executeReplace[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 		return zeroValue, err
 	}
 
+	defer bc.session.fenceNear(bc.name, binKey)()
 	if bc.session.GetProtocolVersion() > 0 {
 		bytesResult, err = bc.session.v1StreamManagerCache.replace(newCtx, bc.name, binKey, binValue)
 		if err != nil {
@@ -1618,6 +1594,7 @@ func executeReplaceMapping[K comparable, V any](ctx context.Context, bc *baseCli
 		return false, err
 	}
 
+	defer bc.session.fenceNear(bc.name, binKey)()
 	if bc.session.GetProtocolVersion() > 0 {
 		replaced, err = bc.session.v1StreamManagerCache.replaceMapping(newCtx, bc.name, binKey, binPrevValue, binNewValue)
 		if err != nil {
@@ -1634,7 +1611,7 @@ func executeReplaceMapping[K comparable, V any](ctx context.Context, bc *baseCli
 		}
 	}
 
-	if bc.session.GetProtocolVersion() == 0 && nearCache != nil && result.Value {
+	if bc.session.GetProtocolVersion() == 0 && nearCache != nil && !nearCache.invalidates() && result.Value {
 		bc.withNearCache(generation, func() { nearCache.change(key, &newValue) })
 	}
 	return result.Value, nil
@@ -1889,6 +1866,7 @@ func (bc *baseClient[K, V]) getProtocolVersion() int32 {
 // generateMapLifecycleEvent emits the [MapLifeCycleEvent] for v1 clients.
 func (bc *baseClient[K, V]) generateMapLifecycleEvent(client interface{}, eventType MapLifecycleEventType) {
 	if namedMap, ok := client.(NamedMap[K, V]); ok || client == nil {
+		bc.nearLifecycle(eventType)
 		bc.mutex.RLock()
 		listeners := slices.Clone(bc.lifecycleListenersV1)
 		bc.mutex.RUnlock()
@@ -2009,8 +1987,11 @@ func ensureError(err error) error {
 }
 
 func getInvalidationStrategyString(strategy InvalidationStrategyType) string {
-	if strategy == ListenAll {
+	switch strategy {
+	case ListenAll:
 		return "ListenAll"
+	case ListenAllInvalidate:
+		return "ListenAllInvalidate"
 	}
 	return "UNKNOWN"
 }

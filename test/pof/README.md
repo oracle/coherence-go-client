@@ -304,7 +304,8 @@ with `-run '^TestLiveListenerRecovery'`. It interrupts all event streams three
 times while keeping the client connection up, then restarts the loopback
 proxy three times with a write during each outage. It checks two cache names,
 same-name map and cache handles, six active listeners, one removed listener,
-two independent CQCs and a warmed near cache for JSON. The relay counts
+two independent CQCs and a warmed near cache for each JSON strategy
+(`ListenAll` and `ListenAllInvalidate`). The relay counts
 replacement streams. Each round checks the new value and sends a further
 update to detect missing or duplicate callbacks. Backoff cannot guarantee
 delivery after a silent server-side loss such as [Coherence #231](https://github.com/oracle/coherence/issues/231).
@@ -316,6 +317,13 @@ for the corresponding listener event before releasing the response. Cases
 include a newer read of the same key, remote clear and truncate, expiry,
 delete and reinsert, duplicate and missing keys, and cancellation before
 completion. The client uses JSON for this test with both storage formats.
+
+Run `-run '^TestLiveNearInvalidate$'` for the [invalidate-on-change cases](near_invalidation_live_test.go).
+The relay delays a real update event until after a local write and a second
+read. The tests check the same handle and a same-name sibling, peer writes,
+conditional failures, key and filter processors, a shared full listener,
+expiry, truncate and destroy. Use `-run '^TestLiveNear'` for both near-cache
+tests and `-run '^TestLiveListenerRecovery/json-invalidate'` for the outage cases.
 
 The separate driver takes `HOST PORT CACHE OP`. Build it once from the
 repository root. Each invocation uses a fresh client session, performs one

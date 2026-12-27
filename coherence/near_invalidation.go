@@ -1,0 +1,152 @@
+/*
+ * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+package coherence
+
+import (
+	"context"
+	"errors"
+	"reflect"
+)
+
+func (bc *baseClient[K, V]) subscribeNearCache() error {
+	cache := bc.nearCache
+	bc.nearCacheListener = NewMapListener[K, V]().OnAny(func(e MapEvent[K, V]) {
+		if err := processNearCacheEvent(cache, e); err != nil {
+			logMessage(WARNING, "near cache event for %s: %v", bc.name, err)
+		}
+	})
+	bc.nearCacheListener.SetSynchronous()
+	action := addFull
+	if cache.invalidates() {
+		action = addLite
+	}
+	err := bc.changeListener(context.Background(), bc.nearCacheListener, nil, nil, action)
+	if err == nil && bc.session.IsClosed() {
+		return ErrClosed
+	}
+	return err
+}
+
+func (l *localCacheImpl[K, V]) invalidates() bool {
+	return l != nil && l.options.InvalidationStrategy == ListenAllInvalidate
+}
+
+// A key that cannot be identified makes subsequent invalidation unreliable.
+// Bypass this near cache until the caller releases and reacquires the handle.
+func (l *localCacheImpl[K, V]) disable() {
+	l.Lock()
+	defer l.Unlock()
+	l.disabled = true
+	l.clearLocked()
+}
+
+// Apply lifecycle changes before notifying application listeners.
+func (bc *baseClient[K, V]) nearLifecycle(event MapLifecycleEventType) {
+	if bc.nearCache == nil {
+		return
+	}
+	switch event {
+	case Truncated:
+		bc.nearCache.Clear()
+	case Destroyed, Released:
+		bc.nearCache.disable()
+	}
+}
+
+func processNearCacheEvent[K comparable, V any](l *localCacheImpl[K, V], e MapEvent[K, V]) error {
+	key, err := e.Key()
+	if err != nil || key == nil || !reflect.ValueOf(*key).Comparable() {
+		if l.invalidates() {
+			l.disable()
+		} else {
+			l.Clear()
+		}
+		if err == nil {
+			err = errors.New("missing or unusable event key")
+		}
+		return err
+	}
+	// A shared subscription can be upgraded to full by a public listener.
+	// Ignore the payload in invalidate mode even when one was supplied.
+	var value *V
+	if !l.invalidates() && (e.Type() == EntryInserted || e.Type() == EntryUpdated) {
+		value, err = e.NewValue()
+		if err != nil {
+			value = nil
+		}
+	}
+	l.change(*key, value)
+	return err
+}
+
+// A session can have both a NamedMap and a NamedCache for the same name,
+// with different Go key types. Use the actual serialized request keys.
+// An empty selection (including filter processors) has unbounded scope.
+type nearInvalidator interface {
+	usesInvalidation() bool
+	invalidateNear(keys [][]byte)
+}
+
+func (bc *baseClient[K, V]) usesInvalidation() bool {
+	return bc.nearCache.invalidates() && bc.listenerActive()
+}
+
+func (bc *baseClient[K, V]) invalidateNear(keys [][]byte) {
+	l := bc.nearCache
+	if !bc.listenerActive() {
+		return
+	}
+	if len(keys) == 0 {
+		l.Clear()
+		return
+	}
+	for _, raw := range keys {
+		key, err := bc.keySerializer.Deserialize(raw)
+		if err != nil || key == nil || !reflect.ValueOf(*key).Comparable() {
+			l.Clear()
+			return
+		}
+		l.Remove(*key)
+	}
+}
+
+// Snapshot both eligible handles. A late response must not invalidate a
+// replacement created under the same name after a release or destroy.
+type nearTargets [2]nearInvalidator
+
+func (s *Session) nearTargets(name string) (targets nearTargets) {
+	s.clientMutex.RLock()
+	defer s.clientMutex.RUnlock()
+	for i, client := range [2]any{s.maps[name], s.caches[name]} {
+		if target, ok := client.(nearInvalidator); ok && target.usesInvalidation() {
+			targets[i] = target
+		}
+	}
+	return targets
+}
+
+func (targets nearTargets) evict(keys ...[]byte) {
+	for _, target := range targets {
+		if target != nil {
+			target.invalidateNear(keys)
+		}
+	}
+}
+
+// Evict before dispatch and again when the request finishes, including
+// timeouts or failed conditions. A read can have started during the RPC.
+func (targets nearTargets) fence(keys ...[]byte) func() {
+	if targets == (nearTargets{}) {
+		return func() {}
+	}
+	targets.evict(keys...)
+	return func() { targets.evict(keys...) }
+}
+
+func (s *Session) fenceNear(name string, keys ...[]byte) func() {
+	return s.nearTargets(name).fence(keys...)
+}

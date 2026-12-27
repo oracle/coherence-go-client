@@ -69,6 +69,7 @@ type localCacheImpl[K comparable, V any] struct {
 	data                map[K]*localCacheEntry[K, V]
 	fills               map[K]*nearFill[V]
 	activeFills         int
+	disabled            bool
 	expiryMap           map[int64]*[]K
 	nextExpiry          time.Time
 	cacheHits           int64
@@ -91,6 +92,7 @@ type localCacheEntry[K comparable, V any] struct {
 	insertTime time.Time
 	lastAccess time.Time
 	expiresAt  time.Time
+	wireBytes  int64
 }
 
 type pair[K comparable] struct {
@@ -125,16 +127,27 @@ func (l *localCacheImpl[K, V]) Put(key K, value V) *V {
 func (l *localCacheImpl[K, V]) PutWithExpiry(key K, value V, ttl time.Duration) *V {
 	l.Lock()
 	defer l.Unlock()
-	return l.putLocked(key, value, ttl)
+	return l.putLocked(key, value, ttl, 0)
 }
 
-func (l *localCacheImpl[K, V]) putLocked(key K, value V, ttl time.Duration) *V {
+func (l *localCacheImpl[K, V]) putLocked(key K, value V, ttl time.Duration, wireBytes int64) *V {
 	delete(l.fills, key)
 
+	if l.disabled {
+		return nil
+	}
+	incoming := int64(1)
+	if l.invalidates() {
+		if limit := l.options.HighUnitsMemory; limit > 0 && wireBytes > limit {
+			return nil
+		}
+		incoming = wireBytes
+	}
 	l.registerPut()
-	l.pruneEntries()
+	l.pruneEntries(incoming)
 
 	newEntry := newLocalCacheEntry[K, V](key, value, ttl)
+	newEntry.wireBytes = wireBytes
 
 	l.updateEntrySize(newEntry, 1)
 	l.registerExpiry(newEntry)
@@ -242,10 +255,14 @@ func (l *localCacheImpl[K, V]) Clear() {
 	l.Lock()
 	defer l.Unlock()
 
+	l.clearLocked()
+}
+
+func (l *localCacheImpl[K, V]) clearLocked() {
 	clear(l.fills)
 	l.data = make(map[K]*localCacheEntry[K, V], 0)
 	l.expiryMap = make(map[int64]*[]K, 0)
-	l.updateCacheMemory(0)
+	atomic.StoreInt64(&l.cacheMemory, 0)
 }
 
 // Release releases the cache.
@@ -313,7 +330,7 @@ func (l *localCacheImpl[K, V]) expireEntries() {
 }
 
 // pruneEntries goes through the map to see if any entries have expired or size is reached and remove them.
-func (l *localCacheImpl[K, V]) pruneEntries() {
+func (l *localCacheImpl[K, V]) pruneEntries(incoming int64) {
 	var (
 		currentCacheSize   = int64(len(l.data))
 		currentCacheMemory = l.cacheMemory
@@ -324,7 +341,7 @@ func (l *localCacheImpl[K, V]) pruneEntries() {
 	start := time.Now()
 
 	highUnitsPrune := l.options.HighUnits > 0 && currentCacheSize+1 > l.options.HighUnits
-	highUnitsMemoryPrune := l.options.HighUnitsMemory > 0 && currentCacheMemory+1 > l.options.HighUnitsMemory
+	highUnitsMemoryPrune := l.options.HighUnitsMemory > 0 && incoming > l.options.HighUnitsMemory-currentCacheMemory
 
 	// if highUnits or highUnitsMemory are set then check
 	if highUnitsPrune || highUnitsMemoryPrune {
@@ -340,7 +357,7 @@ func (l *localCacheImpl[K, V]) pruneEntries() {
 		if highUnitsPrune {
 			entriesToDelete = int(math.Round(float64(float32(currentCacheSize) * (1 - l.options.PruneFactor))))
 		} else {
-			targetMemory = int64(math.Round(float64(float32(currentCacheMemory) * l.options.PruneFactor)))
+			targetMemory = min(l.options.HighUnitsMemory-incoming, int64(math.Round(float64(float32(currentCacheMemory)*l.options.PruneFactor))))
 		}
 
 		// prune to default of l.options.PruneFactor % of the cache size.
@@ -579,6 +596,9 @@ func (l *localCacheImpl[K, V]) updateEntrySize(entry *localCacheEntry[K, V], sig
 		int64(unsafe.Sizeof(entry.lastAccess)) + int64(unsafe.Sizeof(entry.ttl)) +
 		int64(unsafe.Sizeof(entry.insertTime)) + int64(unsafe.Sizeof(entry.expiresAt)) +
 		int64(unsafe.Sizeof(entry))
+	if entry.wireBytes != 0 && l.invalidates() {
+		size = entry.wireBytes
+	}
 	l.updateCacheMemory(int64(sign) * size)
 }
 

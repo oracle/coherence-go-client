@@ -464,15 +464,6 @@ func (nm *NamedMapClient[K, V]) Release() {
 		return
 	}
 
-	// remove near cache Lifecycle Listener
-	if nm.baseClient.nearCacheLifecycleListener != nil {
-		if nm.getBaseClient().getProtocolVersion() > 0 {
-			nm.getBaseClient().removeLifecycleListener(nm.baseClient.nearCacheLifecycleListener.listener)
-		} else {
-			nm.RemoveLifecycleListener(nm.baseClient.nearCacheLifecycleListener.listener)
-		}
-	}
-
 	nm.detachListeners(true)
 	executeRelease[K, V](nm.baseClient, nm.NamedMap)
 
@@ -928,7 +919,7 @@ func getNamedMap[K comparable, V any](session *Session, name string, sOpts *Sess
 	if err := checkCacheFormat[V](format, cacheOptions); err != nil {
 		return nil, err
 	}
-	err := ensureNearCacheOptions(cacheOptions.NearCacheOptions)
+	err := cacheOptions.configureNearCache()
 	if err != nil {
 		return nil, err
 	}
@@ -988,11 +979,9 @@ func getNamedMap[K comparable, V any](session *Session, name string, sOpts *Sess
 	session.maps[name] = newMap
 	session.clientMutex.Unlock()
 
-	// if near cache then add listener and lifecycle listener
+	// Wait for the server to acknowledge the near-cache subscription.
 	if newMap.baseClient.nearCache != nil {
-		nearCacheListener := newNearNamedMapMapLister[K, V](*newMap, newMap.baseClient.nearCache)
-		newMap.baseClient.nearCacheListener = nearCacheListener
-		err = newMap.AddListener(context.Background(), newMap.baseClient.nearCacheListener.listener)
+		err = newMap.subscribeNearCache()
 		if err != nil {
 			session.clientMutex.Lock()
 			delete(session.maps, name)
@@ -1000,10 +989,6 @@ func getNamedMap[K comparable, V any](session *Session, name string, sOpts *Sess
 			newMap.baseClient.rollbackListenerSetup()
 			return nil, fmt.Errorf("unable to add listener to near cache: %w", err)
 		}
-
-		nearCacheLifecycleListener := newNamedMapNearLifecycleListener[K, V](*newMap, newMap.baseClient.nearCache)
-		newMap.baseClient.nearCacheLifecycleListener = nearCacheLifecycleListener
-		newMap.AddLifecycleListener(newMap.baseClient.nearCacheLifecycleListener.listener)
 	}
 	if session.GetProtocolVersion() == 0 {
 		m := newMap.eventManager
@@ -1030,64 +1015,17 @@ func newBaseClient[K comparable, V any](session *Session, name string, format st
 
 	// if near cache options specified then setup internal local cache
 	if bc.cacheOpts.NearCacheOptions != nil {
-		var options = make([]func(localCache *localCacheOptions), 0)
-		if bc.cacheOpts.NearCacheOptions.TTL != 0 {
-			options = append(options, withLocalCacheExpiry(bc.cacheOpts.NearCacheOptions.TTL))
-		}
-		if bc.cacheOpts.NearCacheOptions.HighUnits != 0 {
-			options = append(options, withLocalCacheHighUnits(bc.cacheOpts.NearCacheOptions.HighUnits))
-		}
-		if bc.cacheOpts.NearCacheOptions.HighUnitsMemory != 0 {
-			options = append(options, withLocalCacheHighUnitsMemory(bc.cacheOpts.NearCacheOptions.HighUnitsMemory))
-		}
-
-		// default prune to defaultPruneFactor (80%) if not set
-		if bc.cacheOpts.NearCacheOptions.PruneFactor == 0 {
-			bc.cacheOpts.NearCacheOptions.PruneFactor = defaultPruneFactor
-		}
-
-		options = append(options, withPruneFactor(bc.cacheOpts.NearCacheOptions.PruneFactor))
-
-		nearCache := newLocalCache[K, V](bc.name, options...)
-		bc.nearCache = nearCache
+		o := bc.cacheOpts.NearCacheOptions
+		bc.nearCache = newLocalCache[K, V](bc.name,
+			withLocalCacheExpiry(o.TTL), withLocalCacheHighUnits(o.HighUnits),
+			withLocalCacheHighUnitsMemory(o.HighUnitsMemory), withPruneFactor(o.PruneFactor),
+			withInvalidationStrategy(o.InvalidationStrategy))
 	}
 
 	return &bc
 }
 
-func newNearNamedMapMapLister[K comparable, V any](nc NamedMapClient[K, V], cache *localCacheImpl[K, V]) *namedCacheNearCacheListener[K, V] {
-	listener := namedCacheNearCacheListener[K, V]{
-		listener:  NewMapListener[K, V](),
-		nearCache: cache,
-	}
-
-	// ensure this is a synchronous MapListener, so we receive events before the result of mutations
-	listener.listener.SetSynchronous()
-
-	listener.listener.OnAny(func(e MapEvent[K, V]) {
-		err := processNearCacheEvent(nc.baseClient.nearCache, e)
-		if err != nil {
-			logMessage(WARNING, "Error processing near cache MapEvent: %v", e)
-		}
-	})
-
-	return &listener
-}
-
-func newNamedMapNearLifecycleListener[K comparable, V any](nc NamedMapClient[K, V], cache *localCacheImpl[K, V]) *namedCacheNearLifestyleListener[K, V] {
-	listener := namedCacheNearLifestyleListener[K, V]{
-		listener:  NewMapLifecycleListener[K, V](),
-		nearCache: cache,
-	}
-
-	listener.listener.OnAny(func(e MapLifecycleEvent[K, V]) {
-		processNearCacheLifecycleEvent(nc.baseClient.nearCache, e.Type())
-	})
-
-	return &listener
-}
-
-// getExistingError returns an error indicating a [NamedMap] or [NamedCache] exists with different type parameters.
+// getExistingError reports conflicting type parameters for the same name.
 func getExistingError(cacheType, name string) error {
 	return fmt.Errorf(mapOrCacheExists, cacheType, name)
 }

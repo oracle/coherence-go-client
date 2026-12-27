@@ -25,7 +25,7 @@ func TestLiveListenerRecovery(t *testing.T) {
 	if address == "" {
 		t.Skip("requires an isolated conversion fixture")
 	}
-	for _, format := range []string{"json", "pof"} {
+	for _, format := range []string{"json", "json-invalidate", "pof"} {
 		for _, storage := range []string{"pof", "java"} {
 			t.Run(format+"/"+storage, func(t *testing.T) { testListeners(t, address, format, storage) })
 		}
@@ -33,6 +33,11 @@ func TestLiveListenerRecovery(t *testing.T) {
 }
 
 func testListeners(t *testing.T, address, format, storage string) {
+	strategy := coherence.ListenAll
+	if format == "json-invalidate" {
+		format = "json"
+		strategy = coherence.ListenAllInvalidate
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()
 	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -67,7 +72,7 @@ func testListeners(t *testing.T, address, format, storage string) {
 	name := storage + "-listeners-" + uuid.NewString()
 	var options []func(*coherence.CacheOptions)
 	if format == "json" {
-		options = append(options, coherence.WithNearCache(&coherence.NearCacheOptions{HighUnits: 10}))
+		options = append(options, coherence.WithNearCache(&coherence.NearCacheOptions{HighUnits: 10, InvalidationStrategy: strategy}))
 	}
 	cache, err := coherence.GetNamedCache[string, int32](reader, name, options...)
 	if err != nil {

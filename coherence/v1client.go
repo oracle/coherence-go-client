@@ -331,25 +331,42 @@ func (m *streamManagerV1) processResponse(reqID int64, resp *responseMessage) {
 			return
 		}
 
-		// Both handle types can reference the same v1 cache ID. Do not
-		// let a cache shadow the map's independently typed listeners.
-		for _, client := range []any{m.session.getNamedCacheClient(*cacheName), m.session.getNamedMapClient(*cacheName)} {
-			if eventSubmitter, ok := client.(EventSubmitter); ok {
-				switch resp.namedCacheResponse.Type {
-				case pb1.ResponseType_Destroyed:
-					eventSubmitter.generateMapLifecycleEvent(client, Destroyed)
-					m.session.debugConnection("id: %v %v %v", reqID, Destroyed, resp)
-				case pb1.ResponseType_Truncated:
-					eventSubmitter.generateMapLifecycleEvent(client, Truncated)
-					m.session.debugConnection("id: %v %v %v", reqID, Truncated, resp)
+		// Both handles can share a v1 cache ID. Invalidate the sibling
+		// before the first handle can deliver a reentrant user callback.
+		cache := m.session.getNamedCacheClient(*cacheName)
+		namedMap := m.session.getNamedMapClient(*cacheName)
+		kind := resp.namedCacheResponse.Type
+		var event *pb1.MapEventMessage
+		if kind == pb1.ResponseType_MapEvent {
+			var err error
+			event, err = unwrapMapEvent(resp.namedCacheResponse)
+			if err != nil {
+				logMessage(WARNING, "unable to unwrap MapEvent: %v", err)
+				// A corrupt envelope is a gap. Restore subscriptions before
+				// permitting local reads again.
+				m.session.cacheRecovery.disconnect()
+				return
+			}
+		}
+		if cache != nil {
+			if target, ok := namedMap.(nearInvalidator); ok && target.usesInvalidation() {
+				switch kind {
 				case pb1.ResponseType_MapEvent:
-					mapEventMessage, err1 := unwrapMapEvent(resp.namedCacheResponse)
-					if err1 != nil {
-						logMessage(WARNING, "unable to unwrap MapEvent: %v", err1)
-					} else {
-						m.session.debugConnection("received mapEvent: %v", mapEventMessage)
-						eventSubmitter.generateMapEvent(client, mapEventMessage)
-					}
+					target.invalidateNear([][]byte{event.Key})
+				case pb1.ResponseType_Truncated, pb1.ResponseType_Destroyed:
+					target.invalidateNear(nil)
+				}
+			}
+		}
+		for _, client := range []any{cache, namedMap} {
+			if submitter, ok := client.(EventSubmitter); ok {
+				switch kind {
+				case pb1.ResponseType_Destroyed:
+					submitter.generateMapLifecycleEvent(client, Destroyed)
+				case pb1.ResponseType_Truncated:
+					submitter.generateMapLifecycleEvent(client, Truncated)
+				case pb1.ResponseType_MapEvent:
+					submitter.generateMapEvent(client, event)
 				}
 			}
 		}
@@ -1581,6 +1598,9 @@ func unwrapBytes(result *anypb.Any) (*[]byte, error) {
 
 func unwrapMapEvent(result *pb1.NamedCacheResponse) (*pb1.MapEventMessage, error) {
 	var message = &pb1.MapEventMessage{}
+	if result.GetMessage() == nil {
+		return nil, fmt.Errorf("missing map event")
+	}
 
 	if err := result.Message.UnmarshalTo(message); err != nil {
 		err = getUnmarshallError("unwrapMapEvent", err)

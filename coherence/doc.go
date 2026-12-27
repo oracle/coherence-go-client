@@ -849,9 +849,41 @@ Verification is disabled by default. Reads are not linearizable.
 # Using Near Caches
 
 A near cache serves repeated reads of a [NamedMap] or [NamedCache] from
-local memory. A listener refreshes resident entries on insert or update
-and removes them on delete or expiry. During listener recovery, reads
-bypass local state until the subscriptions are acknowledged again.
+local memory in a JSON session. The default strategy, [ListenAll], refreshes
+resident entries on insert or update and removes them on delete or expiry.
+It accepts a TTL alone.
+
+Choose [ListenAllInvalidate] to evict on every observed change. The next
+read fetches the value from the server. This strategy requests key-only
+events and ignores values even when another listener requires them.
+
+	customers, err := coherence.GetNamedCache[int, string](session, "customers",
+		coherence.WithNearCache(&coherence.NearCacheOptions{
+			InvalidationStrategy: coherence.ListenAllInvalidate,
+			HighUnits:            1000,
+			TTL:                  30 * time.Second,
+		}))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer customers.Release()
+
+For [ListenAllInvalidate], set either HighUnits or HighUnitsMemory to a
+positive value. TTL is optional. HighUnitsMemory counts the encoded key and
+value bytes, including format markers. It excludes Go object overhead.
+Oversized entries bypass admission. Treat returned values as read-only.
+
+Local writes invalidate the affected keys before and after the request,
+even on a failed condition or timeout. This covers both handles of the same
+name in the session. A processor with no explicit key set clears the entire
+near cache. Drain the results or cancel the context to finish a streamed
+invocation. Changes from other sessions rely on event delivery.
+
+During listener recovery, reads bypass local state until the subscriptions
+are acknowledged again. Truncation clears the near cache. If an event key
+cannot be decoded, [ListenAllInvalidate] bypasses local storage until you
+release and reacquire the handle. Notifications are not replayed and a
+silently lost event can leave a stale value until expiry or invalidation.
 
 Get, GetOrDefault and GetAll can return a value read before a concurrent
 change. Once the client observes the change, an older response cannot put
