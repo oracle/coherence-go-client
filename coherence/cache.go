@@ -68,11 +68,14 @@ type NamedMap[K comparable, V any] interface {
 	Truncate(ctx context.Context) error
 
 	// Destroy releases and destroys this instance of NamedMap.
+	// On v1, Destroy waits for proxy completion. Cancellation after dispatch
+	// leaves the outcome uncertain. A Destroyed event invalidates the handle
+	// even if the request later fails.
 	// Warning This method is used to completely destroy the specified
 	// NamedMap across the cluster. All references in the entire cluster to this
 	// cache will be invalidated, the data will be cleared, and all
 	// internal resources will be released.
-	// Note: the removal of entries caused by this truncate operation will not be observable.
+	// Note: the removal of entries caused by this operation will not be observable.
 	Destroy(ctx context.Context) error
 
 	// Release releases the instance of NamedMap.

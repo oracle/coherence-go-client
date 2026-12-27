@@ -102,6 +102,9 @@ func (nc *NamedCacheClient[K, V]) Truncate(ctx context.Context) error {
 func (nc *NamedCacheClient[K, V]) Destroy(ctx context.Context) error {
 	bc := nc.baseClient
 	s := bc.session
+	if s.GetProtocolVersion() > 0 {
+		return bc.destroyV1(ctx)
+	}
 
 	// protect updates to maps
 	s.mapMutex.Lock()
@@ -131,20 +134,18 @@ func (nc *NamedCacheClient[K, V]) Release() {
 	// protect updates to maps
 	s.mapMutex.Lock()
 	defer s.mapMutex.Unlock()
+	s.clientMutex.Lock()
 	if s.caches[nc.name] != nc {
+		s.clientMutex.Unlock()
 		return
 	}
+	delete(s.caches, nc.name)
+	last := s.maps[nc.name] == nil
+	s.clientMutex.Unlock()
 
 	nc.detachListeners(true)
 	executeRelease[K, V](nc.baseClient, nc.NamedCache)
-
-	// remove the NamedCache from the session.cache map
-	s.clientMutex.Lock()
-	delete(s.caches, nc.Name())
-	s.clientMutex.Unlock()
-
-	// remove the cacheID mapping
-	if s.GetProtocolVersion() > 0 && s.maps[nc.name] == nil {
+	if s.GetProtocolVersion() > 0 && last {
 		s.cacheIDMap.Remove(nc.name)
 	}
 }
@@ -558,7 +559,6 @@ func getNamedCache[K comparable, V any](session *Session, name string, sOpts *Se
 	var (
 		format        = sOpts.Format
 		existingCache interface{}
-		ok            bool
 	)
 
 	if session.IsClosed() {
@@ -587,7 +587,7 @@ func getNamedCache[K comparable, V any](session *Session, name string, sOpts *Se
 	}
 
 	// check to see if we already have an entry for the cache
-	if existingCache, ok = session.caches[name]; ok && existingCache.(listenerHandle).listenerActive() {
+	if existingCache = session.getNamedCacheClient(name); existingCache != nil && existingCache.(listenerHandle).listenerActive() {
 		existing, ok2 := existingCache.(*NamedCacheClient[K, V])
 		if !ok2 {
 			// the casting failed so return an error indicating the cache exists with different type mappings
@@ -635,6 +635,10 @@ func getNamedCache[K comparable, V any](session *Session, name string, sOpts *Se
 
 	// Make the handle visible to the event receiver before subscribing.
 	session.clientMutex.Lock()
+	if session.GetProtocolVersion() > 0 && session.getCacheID(name) == nil {
+		session.clientMutex.Unlock()
+		return nil, ErrDestroyed
+	}
 	session.caches[name] = newCache
 	session.clientMutex.Unlock()
 

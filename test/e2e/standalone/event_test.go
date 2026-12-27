@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -938,7 +938,10 @@ func runMultipleLifecycleTests(g *gomega.WithT, cache coherence.NamedMap[string,
 
 	g.Eventually(func() int32 {
 		return listener1.releaseCount()
-	}).Should(gomega.Equal(int32(1)), "truncateCount to equal 1")
+	}).Should(gomega.Equal(int32(1)), "releaseCount to equal 1")
+	if cache.GetSession().GetProtocolVersion() > 0 {
+		g.Expect(atomic.LoadInt32(&listener1.destCount)).To(gomega.Equal(int32(1)))
+	}
 }
 
 func runTestExpiringEvents(g *gomega.WithT, cache coherence.NamedCache[string, string]) {
@@ -1055,11 +1058,11 @@ type CountingLifecycleListener[K comparable, V any] struct {
 }
 
 func (cll *CountingLifecycleListener[K, V]) truncateCount() int32 {
-	return cll.truncCount
+	return atomic.LoadInt32(&cll.truncCount)
 }
 
 func (cll *CountingLifecycleListener[K, V]) releaseCount() int32 {
-	return cll.relCount
+	return atomic.LoadInt32(&cll.relCount)
 }
 
 func NewCountingLifecycleListener[K comparable, V any](name string) *CountingLifecycleListener[K, V] {
@@ -1069,8 +1072,8 @@ func NewCountingLifecycleListener[K comparable, V any](name string) *CountingLif
 	}
 
 	countingListener.listener.OnTruncated(func(_ coherence.MapLifecycleEvent[K, V]) {
-		atomic.AddInt32(&countingListener.truncCount, 1)
-		log.Printf("%s: Truncated, count=%d", name, countingListener.truncCount)
+		count := atomic.AddInt32(&countingListener.truncCount, 1)
+		log.Printf("%s: Truncated, count=%d", name, count)
 	}).OnDestroyed(func(_ coherence.MapLifecycleEvent[K, V]) {
 		atomic.AddInt32(&countingListener.destCount, 1)
 	}).OnReleased(func(_ coherence.MapLifecycleEvent[K, V]) {

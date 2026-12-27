@@ -34,6 +34,7 @@ type listenerRecovery struct {
 }
 
 type listenerHandle interface {
+	markDestroyed()
 	listenerState() *listenerSet
 	listenerActive() bool
 	listenerGap()

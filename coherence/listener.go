@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 )
@@ -44,10 +45,11 @@ type listenerRegistry[K comparable, V any] struct {
 // A map and a cache with the same name share one v1 server subscription
 // per encoded selector. Each handle retains its own typed callback groups.
 type listenerSet struct {
-	name     string
-	changes  chan struct{}
-	routes   map[selector]*subscription
-	recovery *listenerRecovery
+	destroying atomic.Bool
+	name       string
+	changes    chan struct{}
+	routes     map[selector]*subscription
+	recovery   *listenerRecovery
 }
 type selector struct{ key, filter string }
 type subscription struct {
@@ -86,7 +88,7 @@ func newListenerRegistry[K comparable, V any](session *Session, name string) *li
 	set := &listenerSet{name: name, changes: make(chan struct{}, 1), routes: make(map[selector]*subscription), recovery: &listenerRecovery{}}
 	if session.GetProtocolVersion() > 0 {
 		set.recovery = &session.cacheRecovery
-		for _, client := range []any{session.maps[name], session.caches[name]} {
+		for _, client := range []any{session.getNamedMapClient(name), session.getNamedCacheClient(name)} {
 			if other, ok := client.(listenerHandle); ok && other.listenerActive() {
 				set = other.listenerState()
 			}
@@ -560,7 +562,7 @@ func (bc *baseClient[K, V]) sendListener(group *listenerGroup[K, V], listener Ma
 func (bc *baseClient[K, V]) rollbackListenerSetup() {
 	if bc.eventManager != nil {
 		bc.eventManager.close()
-	} else if bc.session.maps[bc.name] == nil && bc.session.caches[bc.name] == nil {
+	} else if bc.session.getNamedMapClient(bc.name) == nil && bc.session.getNamedCacheClient(bc.name) == nil {
 		bc.session.cacheIDMap.Remove(bc.name)
 	}
 }
