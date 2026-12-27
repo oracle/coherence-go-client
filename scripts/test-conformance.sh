@@ -28,3 +28,12 @@ for protocol in 0 1; do
         --ce "${COHERENCE_VERSION:?}" --driver "$work/driver" --test-binary "$work/pof.test" \
         | tee "$out/v$protocol.jsonl"
 done
+
+# Use a fresh member pair for the independent S4 peer tests. The proxy
+# offers both protocols. The v0 role refuses v1 on its own local relay.
+export GO_S4_REVISION
+GO_S4_REVISION=$(git rev-parse HEAD)
+export GORACE=atexit_sleep_ms=0
+go -C test build -buildvcs=true -race -o "$work/peer" ./conformance
+python3 -B test/conformance/matrix.py "$live" "$work/cp" "$work/peer" \
+    --ce "$COHERENCE_VERSION" | tee "$out/peer.jsonl"

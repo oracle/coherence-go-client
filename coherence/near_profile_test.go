@@ -43,14 +43,24 @@ func (c *nearProfileClient) Get(context.Context, *pb.GetRequest, ...grpc.CallOpt
 // followed by nine hot reads. Count actual calls at the client RPC boundary
 // without including network latency in the allocation comparison.
 func BenchmarkNearReads(b *testing.B) {
-	for name, mode := range map[string]InvalidationStrategyType{"update": ListenAll, "invalidate": ListenAllInvalidate} {
+	for name, mode := range map[string]*InvalidationStrategyType{"off": nil, "update": new(ListenAll), "invalidate": new(ListenAllInvalidate)} {
 		b.Run(name+"/string", func(b *testing.B) { benchmarkNearReads[string](b, mode, "\"value-1000\"") })
 		b.Run(name+"/nested", func(b *testing.B) { benchmarkNearReads[map[string][]int](b, mode, "{\"scores\":[10,20,30]}") })
 	}
 }
 
-func benchmarkNearReads[V any](b *testing.B, mode InvalidationStrategyType, payload string) {
-	m := nearValueMap[V](b, mode)
+func benchmarkNearReads[V any](b *testing.B, mode *InvalidationStrategyType, payload string) {
+	var m NamedMap[int, V]
+	if mode == nil {
+		session, _ := newListenerSession(b, "v0", false)
+		uncached, err := GetNamedMap[int, V](session, "uncached")
+		if err != nil {
+			b.Fatal(err)
+		}
+		m = uncached
+	} else {
+		m = nearValueMap[V](b, *mode)
+	}
 	bc := m.getBaseClient()
 	rpc := &nearProfileClient{NamedCacheServiceClient: bc.client, reply: &pb.OptionalValue{Present: true, Value: []byte("\x15" + payload)}}
 	bc.client = rpc
@@ -62,5 +72,7 @@ func benchmarkNearReads[V any](b *testing.B, mode InvalidationStrategyType, payl
 		}
 	}
 	b.ReportMetric(float64(rpc.calls), "RPCs")
-	b.ReportMetric(100*float64(m.GetNearCacheStats().GetCacheHits())/float64(b.N), "hit%")
+	if mode != nil {
+		b.ReportMetric(100*float64(m.GetNearCacheStats().GetCacheHits())/float64(b.N), "hit%")
+	}
 }

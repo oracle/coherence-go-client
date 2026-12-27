@@ -319,3 +319,35 @@ func TestViewVerification(t *testing.T) {
 		t.Fatal(status)
 	}
 }
+
+func TestTruncateDuringViewBootstrap(t *testing.T) {
+	p, s := startViewProxy(t)
+	m, err := coherence.GetNamedCache[string, int32](s, "truncate-bootstrap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	done := createView(ctx, m, aboveTen())
+	_, up, scan := p.scan(t)
+	scan.row(t, "old", "12")
+	up.lifecycle(t, v1.ResponseType_Truncated)
+	_, _, replacement := p.scan(t)
+	select {
+	case result := <-done:
+		t.Fatalf("published retired view: %+v", result)
+	default:
+	}
+	replacement.row(t, "new", "13")
+	replacement.ack(t)
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		defer r.view.Close()
+		awaitView(t, r.view, map[string]int32{"new": 13})
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
