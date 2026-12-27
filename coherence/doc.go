@@ -848,12 +848,23 @@ Verification is disabled by default. Reads are not linearizable.
 
 # Using Near Caches
 
-The Coherence Go client allows you to specify a near cache to cache frequently accessed data in your Go application.
-When you access data using Get() or GetAll() operations, returned entries are stored in the near cache and subsequent data
-access for keys in the near cache is almost instant where without a near cache each operation above always results in a network call.
+A near cache serves repeated reads of a [NamedMap] or [NamedCache] from
+local memory. A listener refreshes resident entries on insert or update
+and removes them on delete or expiry. During listener recovery, reads
+bypass local state until the subscriptions are acknowledged again.
 
-On creating a near cache, Coherence automatically adds a [MapListener] to your [NamedMap] or [NamedCache] which listens on
-all cache events and updates or invalidates entries in the near cache that have been changed or removed on the server.
+Get, GetOrDefault and GetAll can return a value read before a concurrent
+change. Once the client observes the change, an older response cannot put
+that value back in the near cache. GetAll streams rows to the caller but
+waits for successful completion before caching any new entries. Cancel
+the context if you stop reading the result channel early.
+
+Each handle tracks up to 256 pending cache fills across all reads. Concurrent
+misses have independent requests and cancellation. Additional misses still
+reach the server and bypass local storage. A key that changes identity on
+a JSON round trip also bypasses the near cache, including the entire GetAll
+request when one of its keys is unstable. Missing values and caller-supplied
+defaults are never cached.
 
 To manage the amount of memory used by the near cache, the following options are supported when creating one:
 

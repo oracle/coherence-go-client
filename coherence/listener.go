@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"sync"
 
@@ -491,7 +492,9 @@ func (bc *baseClient[K, V]) dispatchMapEvent(event *mapEvent[K, V], ids []int64)
 			}
 		}
 	}
-	if key != nil {
+	// A JSON object decoded into an interface key is not hashable.
+	// Still deliver filter events so the near cache can invalidate.
+	if key != nil && reflect.ValueOf(*key).Comparable() {
 		collect(r.keys[*key])
 	}
 	for _, id := range ids {
@@ -502,7 +505,10 @@ func (bc *baseClient[K, V]) dispatchMapEvent(event *mapEvent[K, V], ids []int64)
 	if len(async) != 0 {
 		r.enqueue(listenerDelivery[K, V]{listeners: async, events: []mapEvent[K, V]{*event}})
 	}
-	if nearCache != nil && !r.paused {
+	// The last ACK opens the near-cache gate before every handle's
+	// callback worker has resumed. Process changes as soon as reads can
+	// start, including in that interval.
+	if nearCache != nil && r.set.recovery.available() {
 		nearCache.dispatch(event)
 	}
 	r.mu.Unlock()

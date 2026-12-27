@@ -737,31 +737,21 @@ func newNamedCacheNearLifecycleListener[K comparable, V any](nc NamedCacheClient
 // ProcessEvent processes a map event and carries out the appropriate action. error is non nil
 // if there are any deserialization issues.
 func processNearCacheEvent[K comparable, V any](l *localCacheImpl[K, V], e MapEvent[K, V]) error {
-	var value *V
-
 	key, err := e.Key()
-	if err != nil {
+	if err != nil || key == nil {
+		// We cannot tell which key changed.
+		l.Clear()
 		return err
 	}
-
+	var value *V
 	if e.Type() == EntryInserted || e.Type() == EntryUpdated {
 		value, err = e.NewValue()
 		if err != nil {
-			return err
+			value = nil
 		}
-		// check to see if the near cache contains this key and if it does then update
-		localCacheValue := l.Get(*key)
-		if localCacheValue != nil {
-			l.Put(*key, *value)
-		}
-
-		return nil
 	}
-
-	// type must be EntryDeleted, so delete if the near cache contains the entry
-	l.Remove(*key)
-
-	return nil
+	l.change(*key, value)
+	return err
 }
 
 // processNearCacheLifecycleEvent processes a lifecycle event and updates the near cache.
