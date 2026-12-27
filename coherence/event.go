@@ -582,6 +582,7 @@ func (l *mapListener[K, V]) OnAny(callback func(MapEvent[K, V])) MapListener[K, 
 // mapEventManager handles a single v0 event stream. Listener changes on a
 // handle are serialized, so at most one operation awaits an acknowledgement.
 type mapEventManager[K comparable, V any] struct {
+	view               *viewObserver
 	bc                 *baseClient[K, V]
 	namedMap           NamedMap[K, V]
 	eventStream        *eventStream
@@ -597,14 +598,18 @@ type pendingListenerOp struct {
 }
 
 func newMapEventManager[K comparable, V any](namedMap *NamedMap[K, V], bc *baseClient[K, V]) (*mapEventManager[K, V], error) {
-	ctx, cancel := context.WithCancel(context.Background())
+	return openMapEvents(context.Background(), *namedMap, bc, nil)
+}
+
+func openMapEvents[K comparable, V any](parent context.Context, namedMap NamedMap[K, V], bc *baseClient[K, V], view *viewObserver) (*mapEventManager[K, V], error) {
+	ctx, cancel := context.WithCancel(parent)
 	stream, err := bc.client.Events(ctx)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
 	manager := &mapEventManager[K, V]{
-		bc: bc, namedMap: *namedMap,
+		bc: bc, namedMap: namedMap, view: view,
 		eventStream: &eventStream{grpcStream: stream, cancel: cancel, listenerStream: newListenerStream()},
 	}
 	req := manager.newSubscribeRequest("init")
@@ -691,6 +696,9 @@ func (m *mapEventManager[K, V]) receive() {
 	stream := m.eventStream
 	defer stream.cancel()
 	defer close(stream.done)
+	if m.view != nil {
+		defer func() { m.view.lost(stream.err) }()
+	}
 	for {
 		response, err := stream.grpcStream.Recv()
 		if err != nil {
@@ -700,7 +708,11 @@ func (m *mapEventManager[K, V]) receive() {
 		switch response.ResponseType.(type) {
 		case *proto.MapListenerResponse_Event:
 			event := response.GetEvent()
-			m.bc.dispatchMapEvent(newMapEvent(m.namedMap, event), event.FilterIds)
+			if m.view != nil {
+				m.view.event(event.FilterIds, event.Id, event.Key, event.NewValue)
+			} else {
+				m.bc.dispatchMapEvent(newMapEvent(m.namedMap, event), event.FilterIds)
+			}
 		case *proto.MapListenerResponse_Subscribed:
 			m.acknowledge(response.GetSubscribed().GetUid(), true, nil)
 		case *proto.MapListenerResponse_Unsubscribed:
@@ -709,8 +721,16 @@ func (m *mapEventManager[K, V]) receive() {
 			failure := response.GetError()
 			m.acknowledge(failure.GetUid(), false, fmt.Errorf("listener request failed (%d): %s", failure.GetCode(), failure.GetMessage()))
 		case *proto.MapListenerResponse_Truncated:
+			if m.view != nil {
+				m.view.lifecycle(Truncated)
+				continue
+			}
 			m.dispatch(Truncated, func() MapLifecycleEvent[K, V] { return newMapLifecycleEvent(m.namedMap, Truncated) })
 		case *proto.MapListenerResponse_Destroyed:
+			if m.view != nil {
+				m.view.lifecycle(Destroyed)
+				continue
+			}
 			m.dispatch(Destroyed, func() MapLifecycleEvent[K, V] { return newMapLifecycleEvent(m.namedMap, Destroyed) })
 		}
 	}
@@ -745,7 +765,7 @@ func reRegisterListeners[K comparable, V any](ctx context.Context, namedMap *Nam
 	// Follow the same lock order as Release and near-cache construction.
 	bc.session.mapMutex.Lock()
 	defer bc.session.mapMutex.Unlock()
-	if bc.released || bc.destroyed || bc.session.IsClosed() {
+	if bc.released.Load() || bc.destroyed.Load() || bc.session.IsClosed() {
 		return nil
 	}
 	r := bc.listeners

@@ -27,6 +27,10 @@ func (c *Codec) MarshalControl(value any) ([]byte, error) {
 }
 
 func (w *writer) control(value any, depth int) error {
+	if frozen, ok := value.(interface{ FrozenPredicate() ctl.Frozen }); ok {
+		// The caller already charged the child item.
+		return w.appendRoot([]byte(frozen.FrozenPredicate()), depth)
+	}
 	e, ok := value.(ctl.Encoder)
 	if !ok || w.controls == nil || (reflect.ValueOf(e).Kind() == reflect.Pointer && reflect.ValueOf(e).IsNil()) {
 		return fmt.Errorf("%w: control %T", ErrUnsupported, value)
@@ -74,16 +78,25 @@ func (w *writer) controlKeys(keys ctl.Keys, depth int) error {
 		seen[string(frame)] = true
 		// Copy the exact root. Decoding and re-encoding could expand a
 		// compact true in a portable property into a boxed Boolean.
-		root := frame[1:]
-		if len(root) > maxBytes-len(w.data) {
-			return errLimit
-		}
-		r := reader{data: root, validateOnly: true, budget: w.budget}
-		if _, err := r.value(depth + 1); err != nil {
+		if err := w.appendRoot(frame[1:], depth+1); err != nil {
 			return err
 		}
-		w.budget = r.budget
-		w.data = append(w.data, root...)
 	}
+	return nil
+}
+
+func (w *writer) appendRoot(root []byte, depth int) error {
+	if len(root) > maxBytes-len(w.data) {
+		return errLimit
+	}
+	r := reader{data: root, validateOnly: true, budget: w.budget}
+	if _, err := r.value(depth); err != nil {
+		return err
+	}
+	if len(r.data) != 0 {
+		return errInvalid
+	}
+	w.budget = r.budget
+	w.data = append(w.data, root...)
 	return nil
 }

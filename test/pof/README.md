@@ -281,6 +281,13 @@ server or decoding error never triggers this fallback. When consuming
 `EntrySetFilter` directly, drain the channel or cancel the context if stopping
 early. A terminal error invalidates any previously delivered rows.
 
+The [CQC live tests](view_live_test.go) use separate reader and writer sessions
+for each protocol, client format and storage service. The [v1 timing test](view_barrier_test.go)
+holds the actual terminal responses for both listener registrations, the full
+scan and the first repair. It mutates the same key through the independent
+writer and forwards each event before releasing the response. Run the same
+fixture command with `-run '^TestLiveCQC'` to select just these tests.
+
 The separate driver takes `HOST PORT CACHE OP`. Build it once from the
 repository root. Each invocation uses a fresh client session, performs one
 operation and checks the result. It prints the actual gRPC message payloads

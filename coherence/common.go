@@ -24,6 +24,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -91,8 +92,8 @@ type baseClient[K comparable, V any] struct {
 	keySerializer              Serializer[K]
 	valueSerializer            Serializer[V]
 	eventManager               *mapEventManager[K, V]
-	destroyed                  bool
-	released                   bool
+	destroyed                  atomic.Bool
+	released                   atomic.Bool
 	mutex                      *sync.RWMutex
 	nearCache                  *localCacheImpl[K, V]
 	nearCacheListener          *namedCacheNearCacheListener[K, V]
@@ -333,13 +334,15 @@ func executeDestroy[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 	}
 
 	// make the baseClient as destroyed as it can no longer be used
-	bc.destroyed = true
+	bc.destroyed.Store(true)
 
 	return nil
 }
 
 // executeRelease releases a NamedCache or NamedMap.
 func executeRelease[K comparable, V any](bc *baseClient[K, V], nm NamedMap[K, V]) {
+	// A concurrent view either observes this flag or receives Released.
+	bc.released.Store(true)
 	if bc.session.GetProtocolVersion() == 0 {
 		bc.eventManager.dispatch(Released, func() MapLifecycleEvent[K, V] {
 			return newMapLifecycleEvent(nm, Released)
@@ -351,7 +354,6 @@ func executeRelease[K comparable, V any](bc *baseClient[K, V], nm NamedMap[K, V]
 	} else {
 		bc.generateMapLifecycleEvent(nm, Released)
 	}
-	bc.released = true
 }
 
 // executeContainsKey executes the containsKey operation against a baseClient.
@@ -1979,10 +1981,10 @@ func (bc *baseClient[K, V]) ensureClientConnectionContext(ctx context.Context) e
 		session = bc.session
 		err     error
 	)
-	if bc.destroyed {
+	if bc.destroyed.Load() {
 		return ErrDestroyed
 	}
-	if bc.released {
+	if bc.released.Load() {
 		return ErrReleased
 	}
 

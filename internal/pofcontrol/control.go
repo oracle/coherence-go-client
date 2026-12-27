@@ -40,3 +40,10 @@ func Children[T any](children []T) Array {
 	}
 	return a
 }
+
+// Frozen holds one complete, previously encoded predicate root (no external
+// marker). It can be nested in a listener or key restriction without reading
+// the caller's original predicate again.
+type Frozen string
+
+func (f Frozen) FrozenPredicate() Frozen { return f }

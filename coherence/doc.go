@@ -775,6 +775,42 @@ Lastly, when you create a Customer object you must set the Class value matching 
 	    log.Fatal(err)
 	}
 
+# Continuous Query Caches
+
+[NewContinuousQueryCache] creates a read-only local view of the entries in a [NamedMap]
+or [NamedCache] that match a stateless server predicate. For example, given a cache
+with string keys and int32 values:
+
+	view, err := coherence.NewContinuousQueryCache(ctx, cache,
+	    filters.Greater(extractors.Identity[int32](), 10),
+	    coherence.WithViewCapacity(10_000, 64<<20),
+	    coherence.WithViewDirtyKeys(1024))
+	if err != nil {
+	    return err
+	}
+	defer view.Close()
+
+	value, present, err := view.Get("a")
+	if err != nil {
+	    return err
+	}
+	if present {
+	    fmt.Println(value)
+	}
+
+The constructor freezes the predicate, waits for both listener acknowledgements,
+scans the backing service and rechecks keys changed during the scan. The context
+limits construction. Canceling it after success does not close the view. Use a
+separate timeout for [ContinuousQueryCache.WaitReady] when checking availability.
+
+Each view uses one private stream on the source connection and one worker.
+[ContinuousQueryCache.Snapshot] and [ContinuousQueryCache.Get] return detached
+values. A present null has a true presence flag and the zero value of V. Reads
+are local and asynchronous changes can lag a writer. Closing one view is
+idempotent and leaves the source and other views usable. A detected gap makes
+reads return [ErrViewUnavailable]. Check [ContinuousQueryCache.Status] for the
+cause. There is no event replay, silent gap detection or linearizable read guarantee.
+
 # Using Near Caches
 
 The Coherence Go client allows you to specify a near cache to cache frequently accessed data in your Go application.
