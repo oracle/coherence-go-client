@@ -89,6 +89,31 @@ jobs:
           for example in crud contains struct struct_keys; do
             go run -race "./examples/basic/$example"
           done
+      - name: Check out the pinned Java conformance fixtures
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          repository: oracle/coherence
+          ref: a2163b9e3d960a980196788d77a8d71c0c643625
+          path: .java-tck
+          persist-credentials: false
+          sparse-checkout: |
+            prj/test/functional/grpc-client-tck/fixtures
+            prj/test/functional/grpc-client-tck/src/main
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # actions/setup-java@v6.3.0
+        with:
+          java-version: ${{ matrix.release.jdk }}
+          distribution: zulu
+      - name: Run independent Java and Go peers on the selected server libraries
+        env:
+          COHERENCE_VERSION: ${{ matrix.release.version }}
+          COHERENCE_IMAGE: ${{ matrix.release.image }}
+        run: bash scripts/test-conformance.sh .java-tck "$RUNNER_TEMP/conformance"
+      - name: Archive split-member evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
+        with:
+          name: conformance-${{ matrix.release.version }}-${{ matrix.go-version }}
+          path: ${{ runner.temp }}/conformance
       - name: Show server logs
         if: failure()
         run: docker logs coherence-ce

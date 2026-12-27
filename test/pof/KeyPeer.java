@@ -16,6 +16,7 @@ import com.tangosol.util.Binary;
 import com.tangosol.util.ExternalizableHelper;
 import grpc.client.interop.conversion.Account;
 import grpc.client.interop.conversion.LiveMemberFixture;
+import grpc.client.interop.recovery.RecoveryCommands;
 
 import java.util.HexFormat;
 import java.util.Objects;
@@ -23,8 +24,15 @@ import java.util.Objects;
 /** S2 test peer using the same four keys as the Python client's TypedMember. */
 public final class KeyPeer {
     public static void main(String[] args) throws Exception {
+        var barrier = new SnapshotBarrier();
         LiveMemberFixture.run((factory, line) -> {
             String[] fields = line.split(" ");
+            if ("snapshot".equals(fields[0])) {
+                return barrier.command(factory, fields);
+            }
+            if ("recovery".equals(fields[0])) {
+                return "INTEROP RECOVERY " + new RecoveryCommands(factory).execute(line);
+            }
             if (fields.length != 5 || !fields[0].equals("exchange") || !fields[1].startsWith("pof-")) {
                 throw new IllegalArgumentException(line);
             }
