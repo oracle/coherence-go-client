@@ -922,12 +922,12 @@ func ensureKeyOrFilterGrpcV1(binKey []byte, binFilter []byte) *pb1.KeyOrFilter {
 // executeInvoke executes the Invoke operation against a baseClient.
 func executeInvoke[K comparable, V any, R any](ctx context.Context, bc *baseClient[K, V], key K, proc processors.Processor) (*R, error) {
 	var (
-		err              = bc.ensureClientConnection()
-		binKey           []byte
-		binProcessor     []byte
-		result           *wrapperspb.BytesValue
-		resultSerializer = sessionSerializer[R](bc.session)
-		zeroValue        *R
+		err          = bc.ensureClientConnection()
+		binKey       []byte
+		binProcessor []byte
+		result       *wrapperspb.BytesValue
+		decode       = processorDecoder[R](bc.session)
+		zeroValue    *R
 	)
 	if err != nil {
 		return zeroValue, err
@@ -954,7 +954,7 @@ func executeInvoke[K comparable, V any, R any](ctx context.Context, bc *baseClie
 		if err != nil {
 			return nil, err
 		}
-		return resultSerializer.Deserialize(value)
+		return decode(value)
 	}
 
 	// gRPC v0
@@ -966,7 +966,7 @@ func executeInvoke[K comparable, V any, R any](ctx context.Context, bc *baseClie
 		return zeroValue, err
 	}
 
-	return resultSerializer.Deserialize(result.Value)
+	return decode(result.Value)
 }
 
 // executeInvokeAll executes the InvokeAll operation with filter or keys, against a baseClient.
@@ -1007,7 +1007,7 @@ func executeInvokeAllFilterOrKeys[K comparable, V any, R any](ctx context.Contex
 		if cancel != nil {
 			defer cancel()
 		}
-		result := sessionSerializer[R](bc.session)
+		decode := processorDecoder[R](bc.session)
 		err := bc.streamInvokeAll(ctx, binProcessor, binKeys, binFilter, func(k, v []byte) error {
 			// A row is observable before the terminal response.
 			targets.evict(k)
@@ -1015,7 +1015,7 @@ func executeInvokeAllFilterOrKeys[K comparable, V any, R any](ctx context.Contex
 			if err != nil {
 				return err
 			}
-			value, err := result.Deserialize(v)
+			value, err := decode(v)
 			if err != nil {
 				return err
 			}

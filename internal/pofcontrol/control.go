@@ -55,3 +55,15 @@ func Children[T any](children []T) Array {
 type Frozen string
 
 func (f Frozen) FrozenPredicate() Frozen { return f }
+
+// Operand embeds application data rather than another built-in control.
+type Operand struct {
+	Value       any
+	Versionable bool
+}
+
+type Entry struct{ Key, Value any }
+type Entries struct {
+	Pairs       []Entry
+	Versionable bool
+}

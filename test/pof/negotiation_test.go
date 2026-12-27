@@ -260,12 +260,12 @@ func checkUnsupportedStreams(t *testing.T, ctx context.Context, m coherence.Name
 		done <- (<-entries).Err
 		values := m.ValuesFilter(ctx, unsupported)
 		done <- (<-values).Err
-		invokes := coherence.InvokeAll[string, int64, any](ctx, m, processors.Touch())
+		invokes := coherence.InvokeAll[string, int64, any](ctx, m, processors.InvokeAccessor("toString"))
 		done <- (<-invokes).Err
 		done <- coherence.AddIndex(ctx, m, extractors.Multi("owner,"), false)
 		_, err := coherence.Aggregate(ctx, m, aggregators.QueryRecorder(aggregators.Explain))
 		done <- err
-		_, err = coherence.Invoke[string, int64, any](ctx, m, "a", processors.Touch())
+		_, err = coherence.Invoke[string, int64, any](ctx, m, "a", processors.InvokeAccessor("toString"))
 		done <- err
 		done <- m.AddFilterListener(ctx, coherence.NewMapListener[string, int64](), filters.Always().AssociatedWith("a"))
 	}()

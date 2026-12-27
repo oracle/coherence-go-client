@@ -144,6 +144,10 @@ func (w *writer) value(v any, depth int) error {
 				return err
 			}
 		}
+	case ctl.Operand:
+		return w.operand(x, depth)
+	case ctl.Entries:
+		return w.processorEntries(x, depth)
 	case ctl.Child:
 		return w.control(x.Value, depth)
 	case ctl.Keys:

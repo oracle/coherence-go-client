@@ -94,7 +94,7 @@ def main():
             recovery / "InteropReferenceCache.java", recovery / "RecoveryCommands.java",
             JAVA / "SnapshotBarrier.java", HERE / "KeyPeer.java",
         ])
-        # Supplement S2 with only S1's key. Keep the instrumented Account.
+        # Keep the instrumented S2 Account and add S1's key and the test-only Versionable.
         config = root / "grpc/client/interop/conversion/pof-config.xml"
         mapping = ET.parse(config)
         types = mapping.find("{*}user-type-list")
@@ -104,6 +104,10 @@ def main():
         if types is None or key is None:
             raise ValueError("Missing S1 composite key or S2 type registry")
         types.append(key)
+        ns = "{http://xmlns.oracle.com/coherence/coherence-pof-config}"
+        item = ET.SubElement(types, ns + "user-type")
+        ET.SubElement(item, ns + "type-id").text = "10005"
+        ET.SubElement(item, ns + "class-name").text = "grpc.client.interop.KeyPeer$Item"
         ET.register_namespace("", "http://xmlns.oracle.com/coherence/coherence-pof-config")
         ET.register_namespace("xsi", "http://www.w3.org/2001/XMLSchema-instance")
         config.chmod(0o600)  # The temporary copy can inherit a read-only checkout mode.
@@ -117,7 +121,7 @@ def main():
             required = {"TestLivePOF", "TestLiveRawValues", "TestJavaSnapshotBarrier", "TestJavaKeyExchange",
                         "TestJavaAccountExample", "TestLivePOFEvolution", "TestLivePOFExpiry",
                         "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLiveAggregators",
-                        "TestLiveNearPOF",
+                        "TestLiveProcessors", "TestLiveNearPOF",
                         "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
             pattern = "^(" + "|".join(sorted(required)) + ")$" if args.driver else (
                 "^Test(Live|JavaKeyExchange|JavaSnapshotBarrier|JavaAccountExample)"
@@ -133,7 +137,7 @@ def main():
                         if line.startswith("PEER "):
                             command = line.split()[1]
                             kind = {"exchange": "KEY", "snapshot": "SNAPSHOT", "recovery": "RECOVERY",
-                                    "account": "ACCOUNT", "arrays": "ARRAYS"}[command]
+                                    "account": "ACCOUNT", "arrays": "ARRAYS", "scores": "SCORES"}[command]
                             reply = storage.request(line[5:].strip(), kind)
                             print(reply, file=process.stdin, flush=True)
                     if process.wait(timeout=10):

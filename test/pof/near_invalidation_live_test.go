@@ -150,26 +150,25 @@ func liveInvalidate(t *testing.T, address, store, kind, format string) {
 	put("a", 8)
 	read("a", 8, false)
 	if format == "pof" {
-		// Only extraction processors are supported with POF. Even a
-		// read-only processor fences its declared mutation scope.
+		// Even a read-only processor fences its declared mutation scope.
 		_, err = coherence.Invoke[string, int32, int32](ctx, m, "a", processors.ExtractWith(extractors.Identity[int32]()))
 		check(err)
 		read("a", 8, false)
 		read("b", 2, true)
 		check(coherence.InvokeAllFilterBlind(ctx, m, filters.Never(), processors.ExtractWith(extractors.Identity[int32]())))
-	} else {
-		_, err = coherence.Invoke[string, int32, any](ctx, m, "a", processors.ConditionalPut(filters.Always(), int32(9)))
-		check(err)
-		observed("a")
-		read("a", 9, false)
-		check(coherence.InvokeAllKeysBlind(ctx, sibling, []string{"a"}, processors.ConditionalRemove(filters.Always())))
-		observed("a")
-		read("a", -1, false)
-		read("b", 2, true)
-
-		// No result or event can tell the client which keys a filter covered.
-		check(coherence.InvokeAllFilterBlind(ctx, m, filters.Never(), processors.ConditionalRemove(filters.Always())))
+		read("b", 2, false)
 	}
+	_, err = coherence.Invoke[string, int32, any](ctx, m, "a", processors.ConditionalPut(filters.Always(), int32(9)))
+	check(err)
+	observed("a")
+	read("a", 9, false)
+	check(coherence.InvokeAllKeysBlind(ctx, sibling, []string{"a"}, processors.ConditionalRemove(filters.Always())))
+	observed("a")
+	read("a", -1, false)
+	read("b", 2, true)
+
+	// No result or event can tell the client which keys a filter covered.
+	check(coherence.InvokeAllFilterBlind(ctx, m, filters.Never(), processors.ConditionalRemove(filters.Always())))
 	read("b", 2, false)
 	// Request a full payload on the same subscription. The internal
 	// listener must still evict instead of installing the new value.

@@ -27,6 +27,7 @@ stock image and receives startup coverage only.
 | [External frames](binary_test.go) | Yes | Yes | Use `pof.RawValue` for values with typed keys. CRUD and bulk operations preserve POF frames on compatible storage. |
 | [Portable values](evolution_test.go) | Yes | Yes | Use a fixed or evolvable schema. Use only [stable keys](#cache-keys). |
 | [Queries, indexes and extraction](controls_live_test.go) | Subset | Subset | See [POF controls](#pof-controls). The result type must match Java's boxed width. |
+| [Entry processors](#pof-entry-processors) | Subset | Subset | Use registered Versionable types for optimistic updates. |
 | Ordered property queries on the reference builds | Excluded | Java storage only | [Proxy sorting](https://github.com/oracle/coherence/issues/228) needs a fixed server for other cases. |
 | [Key and filter events](account_example_test.go) | Yes | Yes | Await registration and the actual event. The server may convert full values. |
 | [Bounded near-cache invalidation](near_pof_live_test.go) | Yes | Yes | Select `ListenAllInvalidate` and a positive entry or byte budget. |
@@ -145,7 +146,7 @@ class alias cannot register a POF control. Use `errors.Is` to check the error.
 | Filters | `Always`, `Never`, `Present`, `Equal`, `NotEqual`, `Greater`, `GreaterEqual`, `Less`, `LessEqual`, `Between` (inclusive), `BetweenExclusive`, `IsNil`, `IsNotNil`, `In`, `Contains`, `ContainsAll`, `ContainsAny`, `Like`, `LikeWithEscape`, `Regex`, `All`, `Any`, `And`, `Or`, `Xor`, `Not`, `InKeySet` (outermost query only), `NewEventFilter`, `NewEventFilterFromFilter`, `NewEventFilterFromMask` | `AssociatedWith` |
 | Extractors | `Identity`, `Universal`, `Chained`, `Extract`, `Multi` | Parameterized extractors |
 | Comparators | `Safe` (natural order), `ExtractorComparator`, `NewSafeComparator` | Custom comparators |
-| Processors | `Extractor`, `ExtractWith` | `ConditionalPut`, `ConditionalPutAll`, `ConditionalRemove`, `Increment`, `Multiply`, `Preload`, `Touch`, `Update`, `InvokeAccessor`, `InvokeMutator`, `VersionedPut`, `VersionedPutAll`, `When`, `AndThen` |
+| Processors | `Extractor`, `ExtractWith`, `ConditionalPut`, `ConditionalPutReturning`, `ConditionalPutAll`, `ConditionalRemove`, `Increment`, `IncrementWith`, `Multiply`, `MultiplyWith`, `Nop`, `Preload`, `Touch`, `Update`, `VersionedPut`, `VersionedPutAll`, `When`, `AndThen` | `InvokeAccessor`, `InvokeMutator`, scripts |
 | Aggregators | `Count`, `Average`, `Sum`, `Min`, `Max`, `Distinct`, `TopN`, `TopValues`, `GroupBy`, `GroupByWhen`, `Priority`, `Reduce`, `Reducer`, `Composite` | `QueryRecorder`, `AndThen`, multi-property grouping keys, scripts |
 
 Use built-in values for comparison operands. Match the Java numeric width,
@@ -207,6 +208,55 @@ Reproduce them with `java -cp "$(cat "$work/cp")" QueryFixtures.java > query.hex
 compare v0 and v1 query, index and processor fields, and decode a Java projection.
 [Live checks](query_controls_live_test.go) use Go collections and arrays
 inserted by the Java storage member on both storage formats.
+
+### POF entry processors
+
+For a cache of Long values, increment one value and return the new Long.
+
+```go
+next, err := coherence.Invoke[string, int64, int64](ctx, cache, "a",
+    processors.Increment("", int64(1)))
+```
+
+An empty property selects the whole number. A single property name selects
+a field. Pass `true` as the last argument to `Increment` or `Multiply` to
+return the previous number. Use `IncrementWith` or `MultiplyWith` with
+`processors.PropertyManipulator{Name: "Score"}` for JavaBean access.
+`Update` also supports nested properties such as `nested.score`.
+
+* `ConditionalPutReturning` and `ConditionalRemove(filter, true)` return
+  the current value when the condition fails. Use `InvokeAllKeys` with
+  explicit keys to reach missing entries for a conditional insert.
+* `VersionedPut` and `VersionedPutAll` require `pof.RegisterVersionable`
+  and a corresponding Java type implementing `com.tangosol.util.Versionable`.
+  The version indicator is part of the application value. POF schema
+  evolution is independent. The [live test](processor_live_test.go) uses
+  test type 10005 on POF storage and checks stale updates and inserts together.
+* `AndThen` returns ordered results, including nulls. A Java Object[] is a
+  `pof.ResultArray` when the result type is `any`. You can also request
+  `[]any` explicitly. Use `any` for nullable bulk results. `Touch` returns
+  a row with a nil result per key. `Preload` can omit rows.
+* Read through the end of the stream and check each row's `Err`. A failed
+  operation can leave earlier changes committed. Avoid blind retries.
+  On CE 26.10, a v0 bulk increment over mixed numeric and string values
+  could return a successful empty stream after a partial update. The
+  [scripted tests](processor_test.go) exercise a row followed by a reported
+  error on both protocols.
+
+The [21 frames](testdata/processors.hex) include 20 requests and a composite
+result. To reproduce them, run the following from the
+[pinned Python checkout](https://github.com/oracle/coherence-py-client/tree/22cb3099ddfb419274f14eaa0e8188048c7885dd/tests/fixtures/pof)
+with the Coherence classpath in `cp`. The generator loads its test-only
+POF configuration relative to that checkout.
+
+```sh
+classes=$(mktemp -d)
+javac -proc:none -cp "$cp" -d "$classes" tests/fixtures/pof/ProcessorFixtures.java
+java -cp "$classes:$cp" grpc.client.interop.ProcessorFixtures > processors.hex
+shasum -a 256 processors.hex
+```
+
+Expected SHA-256 is `c6344fe1c1ab04111f74588a5f8d3a8fbe1a7762b9556cb03eeeeb6ec16abbe9`.
 
 ### POF aggregations
 

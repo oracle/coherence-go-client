@@ -15,10 +15,10 @@ import (
 )
 
 type reader struct {
-	data         []byte
-	codec        *Codec
-	validateOnly bool
-	aggregate    bool
+	data            []byte
+	codec           *Codec
+	validateOnly    bool
+	operationResult bool
 	budget
 }
 
@@ -114,7 +114,7 @@ func (r *reader) value(depth int) (any, error) {
 	case vEmptyCollection:
 		return []any{}, nil
 	case tDecimal32, tDecimal64, tDecimal128:
-		if !r.aggregate {
+		if !r.operationResult {
 			return nil, &UnsupportedTypeError{id}
 		}
 		return r.decimal(id)
@@ -185,7 +185,7 @@ func (r *reader) value(depth int) (any, error) {
 	case tUniformArray:
 		return r.array()
 	case tCollection, tArray:
-		if id == tArray && !r.validateOnly && !r.aggregate {
+		if id == tArray && !r.validateOnly && !r.operationResult {
 			return nil, &UnsupportedTypeError{id}
 		}
 		n, err := r.count(1)
@@ -295,7 +295,7 @@ func (r *reader) object(id int32, depth int) (any, error) {
 		return nil, errInvalid
 	}
 	obj := object{typeID: id, version: version}
-	if (depth == 0 || r.aggregate) && r.codec != nil {
+	if (depth == 0 || r.operationResult) && r.codec != nil {
 		if reg, ok := r.codec.byID[id]; ok && reg.lastIndex >= 0 {
 			obj.evolution = Evolution{typeID: id, version: reg.version, lastIndex: reg.lastIndex, dataVersion: version}
 		}
