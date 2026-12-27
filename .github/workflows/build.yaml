@@ -36,8 +36,10 @@ jobs:
             test/go.sum
       - name: Verify Java wire vectors and session negotiation
         run: |
-          go test -race ./internal/pofvectors ./coherence/pof
-          go -C test test -race ./pof/...
+          go test -race ./internal/pofvectors ./coherence/...
+          go -C test test -race ./pof/... ./conformance/...
+      - name: Capture local read latency, allocations and RPC counts
+        run: go test -run '^$' -bench '^BenchmarkNearReads$' -benchtime=1000x -benchmem -count=3 ./coherence
 
   startup:
     name: Server startup ${{ matrix.release.version }}

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -102,4 +102,15 @@ func RunKeyValueTest[K comparable, V any](g *gomega.WithT, cache coherence.Named
 	oldValue, err = cache.Remove(localCtx, key)
 	g.Expect(err).ShouldNot(gomega.HaveOccurred())
 	g.Expect(oldValue).To(gomega.Equal(result))
+}
+
+// The configured fixtures exercise the real client directly, including TLS.
+// S4's local interruption relay is deliberately plaintext and isolated.
+func TestScopedPOF(t *testing.T) {
+	g := gomega.NewWithT(t)
+	session, err := utils.GetSession(coherence.WithScope("test"), coherence.WithFormat("pof"))
+	g.Expect(err).ShouldNot(gomega.HaveOccurred())
+	defer session.Close()
+	t.Logf("scope=%s format=%s protocol=v%d", session.GetOptions().Scope, session.GetOptions().Format, session.GetProtocolVersion())
+	RunKeyValueTest(g, getNewNamedMap[string, int64](g, session, "s4-scoped"), "balance", int64(9007199254740993))
 }
