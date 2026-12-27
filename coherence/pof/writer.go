@@ -16,13 +16,18 @@ import (
 )
 
 type writer struct {
+	codec    *Codec
 	controls *Codec
 	data     []byte
 	budget
 }
 
 func marshalRaw(value any) ([]byte, error) {
-	w := writer{budget: budget{remaining: maxItems}}
+	return marshalRawWithCodec(value, nil)
+}
+
+func marshalRawWithCodec(value any, codec *Codec) ([]byte, error) {
+	w := writer{codec: codec, budget: budget{remaining: maxItems}}
 	if err := w.value(value, 0); err != nil {
 		return nil, err
 	}
@@ -96,6 +101,10 @@ func (w *writer) value(v any, depth int) error {
 			return fmt.Errorf("%w: invalid UTF-8", errInvalid)
 		}
 		w.data = append(w.data, x...)
+	case Vector:
+		return w.vector(x, depth)
+	case DocumentChunk:
+		return w.document(x, depth)
 	case binaryValue:
 		w.packed(tOctetString)
 		if err := w.size(len(x)); err != nil {
