@@ -135,15 +135,6 @@ func (nc *NamedCacheClient[K, V]) Release() {
 		return
 	}
 
-	// remove near cache Lifecycle Listener
-	if nc.baseClient.nearCacheLifecycleListener != nil {
-		if nc.getBaseClient().getProtocolVersion() > 0 {
-			nc.getBaseClient().removeLifecycleListener(nc.baseClient.nearCacheLifecycleListener.listener)
-		} else {
-			nc.RemoveLifecycleListener(nc.baseClient.nearCacheLifecycleListener.listener)
-		}
-	}
-
 	nc.detachListeners(true)
 	executeRelease[K, V](nc.baseClient, nc.NamedCache)
 
@@ -607,7 +598,7 @@ func getNamedCache[K comparable, V any](session *Session, name string, sOpts *Se
 	if err := checkCacheFormat[V](format, cacheOptions); err != nil {
 		return nil, err
 	}
-	err := ensureNearCacheOptions(cacheOptions.NearCacheOptions)
+	err := cacheOptions.configureNearCache()
 	if err != nil {
 		return nil, err
 	}
@@ -664,11 +655,9 @@ func getNamedCache[K comparable, V any](session *Session, name string, sOpts *Se
 	session.caches[name] = newCache
 	session.clientMutex.Unlock()
 
-	// if near cache then add listener for events and lifecycle
+	// Wait for the server to acknowledge the near-cache subscription.
 	if newCache.baseClient.nearCache != nil {
-		nearCacheListener := newNearNamedCacheMapLister[K, V](*newCache, newCache.baseClient.nearCache)
-		newCache.baseClient.nearCacheListener = nearCacheListener
-		err = newCache.AddListener(context.Background(), newCache.baseClient.nearCacheListener.listener)
+		err = newCache.subscribeNearCache()
 		if err != nil {
 			session.clientMutex.Lock()
 			delete(session.caches, name)
@@ -676,10 +665,6 @@ func getNamedCache[K comparable, V any](session *Session, name string, sOpts *Se
 			newCache.baseClient.rollbackListenerSetup()
 			return nil, fmt.Errorf("unable to add listener to near cache: %w", err)
 		}
-
-		nearCacheLifecycleListener := newNamedCacheNearLifecycleListener[K, V](*newCache, newCache.baseClient.nearCache)
-		newCache.baseClient.nearCacheLifecycleListener = nearCacheLifecycleListener
-		newCache.AddLifecycleListener(newCache.baseClient.nearCacheLifecycleListener.listener)
 	}
 	if session.GetProtocolVersion() == 0 {
 		m := newCache.eventManager
@@ -690,79 +675,18 @@ func getNamedCache[K comparable, V any](session *Session, name string, sOpts *Se
 	return newCache, nil
 }
 
-// namedCacheNearCacheListener is a [MapListener] to be called when invalidation events are received for a near cache.
-type namedCacheNearCacheListener[K comparable, V any] struct {
-	listener  MapListener[K, V]
-	nearCache *localCacheImpl[K, V]
-}
-
-// namedCacheNearLifecycleListener is a [MapLifecycleListener] to be called when truncate events are received for a near cache.
-type namedCacheNearLifestyleListener[K comparable, V any] struct {
-	listener  MapLifecycleListener[K, V]
-	nearCache *localCacheImpl[K, V]
-}
-
-func newNearNamedCacheMapLister[K comparable, V any](nc NamedCacheClient[K, V], cache *localCacheImpl[K, V]) *namedCacheNearCacheListener[K, V] {
-	listener := namedCacheNearCacheListener[K, V]{
-		listener:  NewMapListener[K, V](),
-		nearCache: cache,
-	}
-
-	// ensure this is a synchronous MapListener, so we receive events before the result of mutations
-	listener.listener.SetSynchronous()
-
-	listener.listener.OnAny(func(e MapEvent[K, V]) {
-		err := processNearCacheEvent(nc.baseClient.nearCache, e)
-		if err != nil {
-			logMessage(WARNING, "error processing near cache MapEvent: %v", e)
-		}
-	})
-
-	return &listener
-}
-
-func newNamedCacheNearLifecycleListener[K comparable, V any](nc NamedCacheClient[K, V], cache *localCacheImpl[K, V]) *namedCacheNearLifestyleListener[K, V] {
-	listener := namedCacheNearLifestyleListener[K, V]{
-		listener:  NewMapLifecycleListener[K, V](),
-		nearCache: cache,
-	}
-
-	listener.listener.OnAny(func(e MapLifecycleEvent[K, V]) {
-		processNearCacheLifecycleEvent(nc.baseClient.nearCache, e.Type())
-	})
-
-	return &listener
-}
-
-// ProcessEvent processes a map event and carries out the appropriate action. error is non nil
-// if there are any deserialization issues.
-func processNearCacheEvent[K comparable, V any](l *localCacheImpl[K, V], e MapEvent[K, V]) error {
-	key, err := e.Key()
-	if err != nil || key == nil {
-		// We cannot tell which key changed.
-		l.Clear()
-		return err
-	}
-	var value *V
-	if e.Type() == EntryInserted || e.Type() == EntryUpdated {
-		value, err = e.NewValue()
-		if err != nil {
-			value = nil
-		}
-	}
-	l.change(*key, value)
-	return err
-}
-
-// processNearCacheLifecycleEvent processes a lifecycle event and updates the near cache.
-func processNearCacheLifecycleEvent[K comparable, V any](l *localCacheImpl[K, V], e MapLifecycleEventType) {
-	if e == Truncated || e == Destroyed {
-		l.Clear()
-	}
-}
-
 func convertNamedCacheClient[K comparable, V any](client *NamedCacheClient[K, V]) NamedMap[K, V] {
 	return client
+}
+
+// Copy before normalizing, including for custom CacheOptions functions.
+func (o *CacheOptions) configureNearCache() error {
+	if o.NearCacheOptions == nil {
+		return nil
+	}
+	options := *o.NearCacheOptions
+	o.NearCacheOptions = &options
+	return ensureNearCacheOptions(&options)
 }
 
 func ensureNearCacheOptions(options *NearCacheOptions) error {
@@ -777,15 +701,19 @@ func ensureNearCacheOptions(options *NearCacheOptions) error {
 	// HighUnits
 	// HighUnitsMemory
 
-	if options.InvalidationStrategy != ListenAll {
-		return fmt.Errorf("the only invalidation strategy supported currently is %v", getInvalidationStrategyString(options.InvalidationStrategy))
+	if options.InvalidationStrategy != ListenAll && options.InvalidationStrategy != ListenAllInvalidate {
+		return fmt.Errorf("unknown near cache invalidation strategy %d", options.InvalidationStrategy)
 	}
 
 	if options.HighUnits < 0 || options.HighUnitsMemory < 0 {
 		return ErrNegativeNearCacheOptions
 	}
 
-	if options.PruneFactor != 0 && options.PruneFactor < 0.1 || options.PruneFactor > 1 {
+	if options.InvalidationStrategy == ListenAllInvalidate && options.HighUnits == 0 && options.HighUnitsMemory == 0 {
+		return fmt.Errorf("ListenAllInvalidate requires a positive HighUnits or HighUnitsMemory budget")
+	}
+
+	if options.PruneFactor != 0 && !(options.PruneFactor >= 0.1 && options.PruneFactor <= 1) {
 		return ErrInvalidPruneFactor
 	}
 

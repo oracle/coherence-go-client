@@ -31,7 +31,8 @@ import (
 // listener events on the same stream while a Complete is held.
 type nearBarrier struct {
 	gapRelay
-	next chan chan func() error
+	next  chan chan func() error
+	event chan chan func() error
 }
 
 type nearStream struct {
@@ -46,7 +47,7 @@ func (b *nearBarrier) serve(service any, down grpc.ServerStream) error {
 	stream := &nearStream{ServerStream: down, barrier: b, method: method}
 	err := b.forward(service, stream)
 	if err == nil && method == v0.NamedCacheService_GetAll_FullMethodName {
-		return stream.hold(nil)
+		return stream.hold(nil, b.next)
 	}
 	return err
 }
@@ -54,14 +55,27 @@ func (b *nearBarrier) serve(service any, down grpc.ServerStream) error {
 func (s *nearStream) SendMsg(msg any) error {
 	switch s.method {
 	case v0.NamedCacheService_Get_FullMethodName:
-		return s.hold(msg)
+		return s.hold(msg, s.barrier.next)
+	case v0.NamedCacheService_Events_FullMethodName:
+		if s.barrier.event != nil {
+			resp := new(v0.MapListenerResponse)
+			if err := proto.Unmarshal(msg.(proto.Message).ProtoReflect().GetUnknown(), resp); err != nil {
+				return err
+			}
+			if resp.GetEvent() != nil {
+				return s.hold(msg, s.barrier.event)
+			}
+		}
 	case v1.ProxyService_SubChannel_FullMethodName:
 		resp := new(v1.ProxyResponse)
 		if err := proto.Unmarshal(msg.(proto.Message).ProtoReflect().GetUnknown(), resp); err != nil {
 			return err
 		}
+		if resp.GetId() == 0 && resp.GetMessage() != nil && s.barrier.event != nil {
+			return s.hold(msg, s.barrier.event)
+		}
 		if resp.GetComplete() != nil {
-			return s.hold(msg)
+			return s.hold(msg, s.barrier.next)
 		}
 	}
 	return s.forward(msg)
@@ -73,9 +87,9 @@ func (s *nearStream) forward(msg any) error {
 	return s.ServerStream.SendMsg(msg)
 }
 
-func (s *nearStream) hold(msg any) error {
+func (s *nearStream) hold(msg any, next chan chan func() error) error {
 	select {
-	case held := <-s.barrier.next:
+	case held := <-next:
 		if s.method == v1.ProxyService_SubChannel_FullMethodName {
 			held <- func() error { return s.forward(msg) }
 			return nil
@@ -107,9 +121,10 @@ func TestLiveNearFill(t *testing.T) {
 	}
 }
 
-func liveNearFill(t *testing.T, address, store, kind string) {
+func nearSessions(t *testing.T, address, store, kind string, strategy coherence.InvalidationStrategyType) (context.Context, *nearBarrier, *coherence.Session, coherence.NamedMap[string, int32], coherence.NamedCache[string, int32]) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -118,12 +133,15 @@ func liveNearFill(t *testing.T, address, store, kind string) {
 	}
 	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	check(err)
-	defer func() { _ = conn.Close() }()
+	t.Cleanup(func() { _ = conn.Close() })
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	check(err)
 	barrier := &nearBarrier{gapRelay: gapRelay{conn: conn}, next: make(chan chan func() error, 1)}
+	if strategy == coherence.ListenAllInvalidate {
+		barrier.event = make(chan chan func() error, 1)
+	}
 	server := grpc.NewServer(grpc.UnknownServiceHandler(barrier.serve))
-	defer server.Stop()
+	t.Cleanup(server.Stop)
 	go func() { _ = server.Serve(l) }()
 	open := func(addr string) *coherence.Session {
 		s, err := coherence.NewSession(ctx, coherence.WithAddress(addr), coherence.WithPlainText())
@@ -132,12 +150,12 @@ func liveNearFill(t *testing.T, address, store, kind string) {
 		return s
 	}
 	reader, peer := open(l.Addr().String()), open(address)
-	defer peer.Close()
-	defer reader.Close()
+	t.Cleanup(peer.Close)
+	t.Cleanup(reader.Close)
 	name := store + "-near-" + uuid.NewString()
 	writer, err := coherence.GetNamedCache[string, int32](peer, name)
 	check(err)
-	opt := coherence.WithNearCache(&coherence.NearCacheOptions{HighUnits: 32})
+	opt := coherence.WithNearCache(&coherence.NearCacheOptions{HighUnits: 32, InvalidationStrategy: strategy})
 	var cache coherence.NamedMap[string, int32]
 	if kind == "map" {
 		cache, err = coherence.GetNamedMap[string, int32](reader, name, opt)
@@ -145,6 +163,17 @@ func liveNearFill(t *testing.T, address, store, kind string) {
 		cache, err = coherence.GetNamedCache[string, int32](reader, name, opt)
 	}
 	check(err)
+	return ctx, barrier, reader, cache, writer
+}
+
+func liveNearFill(t *testing.T, address, store, kind string) {
+	ctx, barrier, _, cache, writer := nearSessions(t, address, store, kind, coherence.ListenAll)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	events := make(chan string, 32)
 	listener := coherence.NewMapListener[string, int32]().OnAny(func(e coherence.MapEvent[string, int32]) {
 		k, err := e.Key()
@@ -325,7 +354,7 @@ func liveNearFill(t *testing.T, address, store, kind string) {
 	check(resume())
 	get("cancel", 10)
 	truncate()
-	_, err = writer.PutWithExpiry(ctx, "ttl", 10, time.Second)
+	_, err := writer.PutWithExpiry(ctx, "ttl", 10, time.Second)
 	check(err)
 	expect("ttl", coherence.EntryInserted)
 	delayed("ttl", false, func() { expect("ttl", coherence.EntryDeleted) })

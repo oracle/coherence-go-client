@@ -21,8 +21,9 @@ const maxNearFills = 256
 // overlapping misses revoke an older token by removing or replacing it.
 // Pointer identity avoids a permanent version table for nonresident keys.
 type nearFill[V any] struct {
-	stream *listenerStream
-	value  *V
+	stream    *listenerStream
+	wireBytes int64
+	value     *V
 }
 
 // Lookup and reservation form one critical section with change events.
@@ -32,6 +33,9 @@ func (bc *baseClient[K, V]) lookupNear(stream *listenerStream, key K) (hit *V, f
 		cache := bc.nearCache
 		cache.Lock()
 		defer cache.Unlock()
+		if cache.disabled {
+			return
+		}
 		hit = cache.getLocked(key)
 		if hit != nil {
 			return
@@ -65,7 +69,7 @@ func (bc *baseClient[K, V]) finishNear(ctx context.Context, key K, fill *nearFil
 	}
 	delete(cache.fills, key)
 	if success && fill.value != nil && ctx.Err() == nil && bc.listenerActive() && r.stream == fill.stream && r.availableLocked() {
-		cache.putLocked(key, *fill.value, cache.options.TTL)
+		cache.putLocked(key, *fill.value, cache.options.TTL, fill.wireBytes)
 	}
 }
 
@@ -84,7 +88,7 @@ func (l *localCacheImpl[K, V]) change(key K, value *V) {
 	}
 	delete(l.fills, key)
 	if l.getLocked(key) != nil {
-		l.putLocked(key, *value, l.options.TTL)
+		l.putLocked(key, *value, l.options.TTL, 0)
 	}
 }
 
@@ -153,7 +157,7 @@ func (bc *baseClient[K, V]) prepareNearBatch(stream *listenerStream, keys []K) (
 	return batch, misses
 }
 
-func (b nearBatch[K, V]) stage(key K, value *V) error {
+func (b nearBatch[K, V]) stage(key K, value *V, wireBytes int64) error {
 	if !reflect.ValueOf(key).Comparable() {
 		return errors.New("invalid GetAll key")
 	}
@@ -164,6 +168,7 @@ func (b nearBatch[K, V]) stage(key K, value *V) error {
 	delete(b.pending, key)
 	if f != nil {
 		f.value = value
+		f.wireBytes = wireBytes
 	}
 	return nil
 }

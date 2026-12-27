@@ -483,6 +483,9 @@ func (s *Session) Close() {
 		}
 		err := s.conn.Close()
 		s.mapMutex.Lock()
+		for _, handle := range s.listenerHandles() {
+			handle.listenerGap()
+		}
 		s.clientMutex.Lock()
 		s.maps = make(map[string]interface{}, 0)
 		s.caches = make(map[string]interface{}, 0)

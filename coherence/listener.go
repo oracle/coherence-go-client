@@ -334,7 +334,7 @@ func (bc *baseClient[K, V]) newListenerGroup(key *K, encodedKey []byte, filter f
 // issue requests on the stream that delivered the event. Only the internal
 // near-cache listener performs local maintenance inline on the receive loop.
 func (bc *baseClient[K, V]) isNearCacheListener(listener MapListener[K, V]) bool {
-	return bc.nearCacheListener != nil && listener == bc.nearCacheListener.listener
+	return bc.nearCacheListener != nil && listener == bc.nearCacheListener
 }
 
 // A delivery owns the listener snapshot taken by the receiver. Keep typed

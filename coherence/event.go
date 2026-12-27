@@ -774,6 +774,7 @@ func (m *mapEventManager[K, V]) newSubscribeRequest(requestType string) proto.Ma
 }
 
 func (m *mapEventManager[K, V]) dispatch(eventType MapLifecycleEventType, creator func() MapLifecycleEvent[K, V]) {
+	m.bc.nearLifecycle(eventType)
 	m.mutex.RLock()
 	listeners := slices.Clone(m.lifecycleListeners)
 	m.mutex.RUnlock()
