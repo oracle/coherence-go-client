@@ -47,7 +47,9 @@ func RegisterVersionable[T any](registry *Registry, id, version int32, write fun
 func register[T any](registry *Registry, id, version, lastIndex int32, versionable bool, write func(*Writer, T), read func(*Reader) T) error {
 	typ := reflect.TypeFor[T]()
 	builtin := typ == reflect.TypeFor[RawValue]() || typ == reflect.TypeFor[DocumentChunk]() || typ == reflect.TypeFor[QueryResult]() ||
-		typ == reflect.TypeFor[Compact]() || typ == reflect.TypeFor[UserType]()
+		typ == reflect.TypeFor[Compact]() || typ == reflect.TypeFor[UserType]() ||
+		typ == reflect.TypeFor[BigInteger]() || typ == reflect.TypeFor[Date]() ||
+		typ == reflect.TypeFor[Time]() || typ == reflect.TypeFor[Timestamp]()
 	if registry == nil || typ.Kind() != reflect.Struct || builtin || id < 1000 || version < 0 || write == nil || read == nil {
 		return fmt.Errorf("%w: invalid registration for %v (type %d, version %d)", errInvalid, typ, id, version)
 	}

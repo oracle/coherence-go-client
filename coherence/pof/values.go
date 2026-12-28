@@ -112,7 +112,7 @@ type mapKeys map[string]struct{}
 
 func (seen mapKeys) add(key any, frame []byte) error {
 	switch key.(type) {
-	case nil, bool, int, int16, int32, int64, Octet, float32, float64, Binary, string:
+	case nil, bool, int, int16, int32, int64, BigInteger, Octet, float32, float64, Binary, string:
 	default:
 		return fmt.Errorf("%w: expected scalar POF map key", ErrUnsupported)
 	}
@@ -132,3 +132,8 @@ func (Binary) MarshalJSON() ([]byte, error)   { return explicitJSON() }
 func (Compact) MarshalJSON() ([]byte, error)  { return explicitJSON() }
 func (Map) MarshalJSON() ([]byte, error)      { return explicitJSON() }
 func (UserType) MarshalJSON() ([]byte, error) { return explicitJSON() }
+
+func (BigInteger) MarshalJSON() ([]byte, error) { return explicitJSON() }
+func (Date) MarshalJSON() ([]byte, error)       { return explicitJSON() }
+func (Time) MarshalJSON() ([]byte, error)       { return explicitJSON() }
+func (Timestamp) MarshalJSON() ([]byte, error)  { return explicitJSON() }

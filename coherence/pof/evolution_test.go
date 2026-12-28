@@ -269,3 +269,52 @@ func TestOptionalProperty(t *testing.T) {
 		}
 	}
 }
+
+func TestFutureContainerBudgets(t *testing.T) {
+	s := accountCodec(t)
+	// Root + owner + future field + logical slots use the whole budget, even
+	// when a sparse array has no populated positions.
+	for _, tag := range []int64{tSparseArray, tUniformArray} {
+		record := appendPacked(fromHex(t, "15929c0103004e0341646102"), tag)
+		if tag == tUniformArray {
+			record = appendPacked(record, tInt64)
+		}
+		record = appendPacked(record, maxItems-3)
+		if tag == tSparseArray {
+			record = appendPacked(record, -1)
+		} else {
+			record = append(record, make([]byte, maxItems-3)...)
+		}
+		record = appendPacked(record, -1)
+		v, err := s.Deserialize(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := s.Serialize(*v)
+		if err != nil || !bytes.Equal(b, record) {
+			t.Fatalf("full budget: %v", err)
+		}
+		v.Balance = 1
+		if _, err = s.Serialize(*v); !errors.Is(err, errLimit) {
+			t.Fatalf("combined budget: %v", err)
+		}
+	}
+	var nested any = true
+	for range maxDepth - 2 {
+		nested = []any{nested}
+	}
+	frame, err := marshalFramed(object{typeID: 10002, version: 3, fields: []property{{2, nested}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.Deserialize(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Serialize(*v); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewSerializer[any](s.codec).Serialize([]any{*v}); !errors.Is(err, errLimit) {
+		t.Fatalf("nested remainder escaped depth limit: %v", err)
+	}
+}

@@ -17,7 +17,7 @@ import (
 type Evolution struct {
 	typeID, version, lastIndex, dataVersion int32
 	raw                                     string
-	items                                   int
+	items, depth                            int
 }
 
 // DataVersion reports the version originally read, or zero for a new value.
