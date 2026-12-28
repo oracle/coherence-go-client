@@ -149,7 +149,7 @@ def main():
             required = {"TestLivePOF", "TestLiveRawValues", "TestJavaSnapshotBarrier", "TestJavaKeyExchange",
                         "TestJavaAccountExample", "TestLivePOFEvolution", "TestLivePOFExpiry",
                         "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLivePathControls",
-                        "TestLiveKeyIdentity", "TestLiveLike", "TestLivePrimitiveTypes",
+                        "TestLiveKeyIdentity", "TestLiveLike", "TestLivePrimitiveTypes", "TestLiveTaggedContainers",
                         "TestLiveQueryParity", "TestLiveOrderedIndexes", "TestLiveAggregators",
                         "TestLiveProcessors", "TestLiveNearPOF", "TestLiveValueTypes",
                         "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}

@@ -188,7 +188,18 @@ func checkResultFrames(t *testing.T, frames map[string][]byte) {
 			t.Fatalf("%s: %v, %v", name, result, err)
 		}
 	}
-	for _, name := range []string{"sumResult", "topResult", "emptyDistinct", "emptyReduce"} {
+	// Cache reads retain the original decimal width and array encoding.
+	// Aggregation above still exposes the established operation result types.
+	for name, want := range map[string]any{
+		"sumResult": pof.BigDecimal{Unscaled: pof.BigIntegerOf(1250), Scale: 2, Bits: 32},
+		"topResult": pof.ObjectArray{int64(1), int64(0)},
+	} {
+		value, err := pof.NewSerializer[any](codec).Deserialize(frames[name])
+		if err != nil || value == nil || !reflect.DeepEqual(*value, want) {
+			t.Fatalf("%s cache value %v, want %v: %v", name, value, want, err)
+		}
+	}
+	for _, name := range []string{"emptyDistinct", "emptyReduce"} {
 		if _, err := pof.NewSerializer[any](codec).Deserialize(frames[name]); err == nil {
 			t.Fatalf("%s accepted as cache value", name)
 		}

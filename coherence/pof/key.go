@@ -118,7 +118,9 @@ func (s KeySerializer[K]) check(key K) error {
 // distinct Java key bytes. Reject those shapes even inside portable records.
 func stableKey(v reflect.Value) bool {
 	switch v.Type() {
-	case reflect.TypeFor[Date](), reflect.TypeFor[Time](), reflect.TypeFor[Timestamp]():
+	case reflect.TypeFor[Date](), reflect.TypeFor[Time](), reflect.TypeFor[Timestamp](),
+		reflect.TypeFor[Character](), reflect.TypeFor[BigDecimal](), reflect.TypeFor[YearMonthInterval](),
+		reflect.TypeFor[TimeInterval](), reflect.TypeFor[DayTimeInterval]():
 		return false
 	case reflect.TypeFor[Octet](), reflect.TypeFor[BigInteger]():
 		return true

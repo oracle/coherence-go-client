@@ -11,8 +11,9 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
-	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"math/big"
 	"strings"
 	"testing"
@@ -49,6 +50,10 @@ func checkFrames(t *testing.T, cases, digest string, visit func(string, []byte))
 
 func TestFutureFields(t *testing.T) {
 	expected := map[string]any{
+		"plain": "abc", "nul": "a\x00b", "emoji": "a🥁b", "bmp": "a€b",
+		"list": []any{int64(1), int64(2)}, "binary": pof.Binary{1, 2},
+		"double_nan":    math.Float64frombits(0x7ff8000000000000),
+		"mixed_map":     pof.Map{{Key: "a", Value: []any{int32(1), int64(2)}}},
 		"boolean_array": []bool{true, false}, "byte_array": []byte{1, 2},
 		"short_array": []int16{1, 5}, "int_array": []int32{1, 5},
 		"long_array": []int64{4, 5000000000}, "float_array": []float32{1.25, 2.5},
@@ -60,20 +65,47 @@ func TestFutureFields(t *testing.T) {
 		"time":            pof.Time{Hour: 3, Minute: 4, Second: 5, Zone: pof.ZoneUTC},
 		"timestamp":       pof.Timestamp{Date: pof.Date{Year: 2026, Month: 1, Day: 2}, Time: pof.Time{Hour: 3, Minute: 4, Second: 5, Nanosecond: 123000000, Zone: pof.ZoneUTC}},
 	}
-	s := pof.NewSerializer[account](pof.NewCodec(accountRegistry(t, 2)))
+	maps.Copy(expected, taggedValues(t))
+	maps.Copy(expected, intervalValues())
+	if len(expected) != 33 {
+		t.Fatal("expected 33 future field values")
+	}
+	checkEdit := accountEditor(t)
 	checkFrames(t, futureCases, "d7ebdeda3ab1970c5e2a8053f687f1b904ca551da93f2e73148d8b3cb6c17165", func(name string, b []byte) {
-		if want, ok := expected[name]; ok {
-			checkTypedRoot(t, name, b, want)
-		}
-		switch name {
-		case "sparse", "year_month", "time_interval", "day_time":
-			if _, err := pof.NewSerializer[any](nil).Deserialize(b); !errors.Is(err, pof.ErrUnsupported) {
-				t.Fatalf("%s should be opaque: %v", name, err)
-			}
-		}
-		if !strings.HasPrefix(name, "suffix_") {
+		if root, ok := strings.CutPrefix(name, "suffix_"); ok {
+			checkEdit("future", name, b, expected[root])
 			return
 		}
+		checkTypedRoot(t, name, b, expected[name])
+	})
+}
+
+// The Java v3 reader must see the same property bytes whether Go updates
+// through the v2 schema with an opaque suffix or builds a typed v3 record.
+func accountEditor(t *testing.T) func(string, string, []byte, any) {
+	t.Helper()
+	s := pof.NewSerializer[account](pof.NewCodec(accountRegistry(t, 2)))
+	type accountV3 struct {
+		Owner    string
+		Balance  int64
+		Currency string
+		Extra    any
+	}
+	var registry pof.Registry
+	err := pof.Register(&registry, 10002, 3, func(w *pof.Writer, v accountV3) {
+		w.Write(0, v.Owner)
+		w.Write(1, v.Balance)
+		w.Write(2, v.Currency)
+		w.WriteObject(3, v.Extra)
+	}, func(r *pof.Reader) accountV3 {
+		return accountV3{pof.Read[string](r, 0), pof.Read[int64](r, 1), pof.Read[string](r, 2), pof.Read[any](r, 3)}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	typed := pof.NewSerializer[accountV3](pof.NewCodec(&registry))
+	return func(group, name string, b []byte, extra any) {
+		t.Helper()
 		buf := bytes.Clone(b)
 		a, err := s.Deserialize(buf)
 		clear(buf)
@@ -90,6 +122,18 @@ func TestFutureFields(t *testing.T) {
 		if err != nil || !bytes.Equal(got, want) {
 			t.Fatalf("%s: edit %x, want %x, %v", name, got, want, err)
 		}
-		t.Logf("edited future %s: %x", name, got)
-	})
+		rebuilt, err := typed.Serialize(accountV3{"Ada", 43, "EUR", extra})
+		if err != nil || !bytes.Equal(got, rebuilt) {
+			t.Fatalf("%s: typed edit %x, want %x, %v", name, rebuilt, got, err)
+		}
+		read, err := typed.Deserialize(got)
+		if err != nil || read == nil {
+			t.Fatalf("%s: typed read %v", name, err)
+		}
+		again, err := typed.Serialize(*read)
+		if err != nil || !bytes.Equal(again, got) {
+			t.Fatalf("%s: typed readback %x, want %x, %v", name, again, got, err)
+		}
+		t.Logf("edited %s %s: %x", group, name, got)
+	}
 }

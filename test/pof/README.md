@@ -627,12 +627,17 @@ can be [cache keys](#cache-keys).
 | --- | --- |
 | `int16(1)`, `int32(1)`, `int64(1)` | Short, Integer, Long |
 | `float32(1)`, `float64(1)` | Float, Double, including whole numbers |
+| `pof.Character('€')` | Character, one non-surrogate BMP code point |
+| `pof.BigDecimal` | BigDecimal with an exact coefficient, scale and width |
 | `pof.Octet(255)` | One byte with bit pattern `ff` |
 | `pof.BigIntegerOf(1)` | BigInteger, signed 128-bit |
 | `pof.Binary{255}`, `[]byte{255}` | Binary, byte[] |
 | `[]bool`, `[]int16`, `[]int32`, `[]int64` | boolean[], short[], int[], long[] |
 | `[]float32`, `[]float64`, `[]uint16` | float[], double[], char[] |
 | `pof.Date`, `pof.Time`, `pof.Timestamp` | Calendar day, wall time, date-time |
+| `pof.YearMonthInterval`, `pof.TimeInterval`, `pof.DayTimeInterval` | POF raw intervals |
+| `pof.ObjectArray`, `pof.SparseArray` | Object[] and a sparse array with explicit indexes |
+| `pof.UniformCollection`, `pof.UniformArray`, `pof.UniformMap` | Containers with shared type declarations |
 | `[]any`, `pof.Map` | A list and an ordered slice of map entries |
 | `pof.Compact{Value: int32(1)}` | A compact constant without a boxed width |
 
@@ -662,7 +667,7 @@ while checking membership on both protocols.
 
 Use `pof.Map{{Key: int32(1), Value: "one"}, {Key: int64(1), Value: "long"}}`
 to preserve entry order on the wire. Map keys may be nil, strings, booleans,
-boxed numbers or `pof.Binary`. Duplicate encoded keys fail locally. A server
+characters, boxed numbers or `pof.Binary`. Duplicate encoded keys fail locally. A server
 may reorder map entries. Cache keys follow [stricter rules](#cache-keys).
 
 ### Primitive arrays, BigInteger and calendar values
@@ -707,6 +712,76 @@ Java storage can normalize time zones. Peer clients also observed rejected
 reads of `java.sql.Date`, `java.sql.Time` and `java.sql.Timestamp` after
 successful writes on 26.1, 26.10 and 27.01 build 74.
 
+### Tagged and uniform values
+
+Use `pof.Character` for one Java Character, including U+0000. Go runes
+encode as Integer. A supplementary character needs a string or a pair of
+UTF-16 units in a `[]uint16`.
+
+A `pof.BigDecimal` represents `Unscaled × 10^(-Scale)`. For example, the
+following value keeps both trailing zeros in 12.00.
+
+```go
+amount := pof.BigDecimal{Unscaled: pof.BigIntegerOf(1200), Scale: 2}
+items := pof.ObjectArray{pof.Character('€'), amount, nil}
+slots := pof.SparseArray{
+    Length: 8,
+    Entries: []pof.Field{{Index: 1, Value: nil}, {Index: 5, Value: items}},
+}
+```
+
+`Bits` defaults to the smallest exact width on write. Set it to 32, 64
+or 128 to request a specific encoding. Reads retain the actual width.
+The codec rejects overflow without rounding. Use `pof.NewBigInteger` for
+coefficients beyond an `int64`.
+
+| Bits | Maximum coefficient digits | Inclusive scale range |
+| --- | --- | --- |
+| 32 | 7 | −95 to 96 |
+| 64 | 16 | −383 to 384 |
+| 128 | 34 | −6143 to 6144 |
+
+`ObjectArray` retains individual tags, including nulls. Sparse indexes
+must increase strictly within the declared length. In the example, slot
+0 is absent and slot 1 is present with a null value. The item budget
+includes holes. Aggregators and processors keep their existing
+`pof.Decimal` and `pof.ResultArray` result types. Registered properties
+inside a result use the application's declared schema.
+
+Uniform containers declare the type once. Each declared slot requires
+a non-null value of that type, including the boxed number width. The
+declaration survives even when the container is empty.
+
+```go
+scores := pof.UniformCollection{
+    ElementType: pof.UniformLong, Values: []any{int64(0), int64(1)},
+}
+rows := pof.UniformMap{
+    KeyType: pof.UniformString,
+    Entries: pof.Map{{Key: "scores", Value: scores}, {Key: "next", Value: nil}},
+}
+```
+
+* Collections, sparse arrays and maps support `UniformBoolean`,
+  `UniformCharacter`, `UniformOctet`, `UniformShort`, `UniformInteger`,
+  `UniformLong`, `UniformBigInteger`, `UniformFloat`, `UniformDouble`,
+  `UniformString` and `UniformBinary` from package `pof`.
+* Use `pof.UniformArray` for String, Binary and BigInteger arrays. For
+  primitive declarations use the corresponding Go slice. Java uniform
+  Integer[] and int[] have the same wire representation.
+* Set `SparseArray.ElementType` to declare uniform entries. Leave it zero
+  for tagged entries. A `UniformMap` always requires `KeyType`. Leaving
+  `ValueType` zero permits mixed values, registered records and nulls.
+  Use `[]any`, `pof.ObjectArray` or `pof.Map` for fully tagged data.
+* Use POF storage to preserve uniform declarations. Java storage can
+  return individually tagged elements after conversion. A handle with
+  value type `any` accepts both shapes.
+
+Use POF storage for raw intervals. With zero years the month component
+must be between −11 and 11. For time and day-time intervals only the
+first nonzero component may be negative. Nanoseconds are stored directly.
+These values, decimals, characters and containers are cache values only.
+
 ### Indexed records without a registry
 
 Use `pof.Encode` to build an owned `pof.RawValue` from application data.
@@ -734,14 +809,6 @@ Java reserves 2147483647. The explicit fields retain zero, false and nil.
 empty strings or lists, and `float64` infinities and NaN. Neither compact
 constants nor unbound records can serve as cache keys. Use registered
 structs for typed reads or [forward the frame](#forwarding-pof-values).
-
-Frame validation also accepts tagged Java Object arrays, single BMP
-characters, bounded decimal32/64/128, year-month, time and day-time
-intervals, and tagged sparse arrays. Sparse holes count toward the item
-budget and populated indexes must strictly increase within the declared size.
-These additional wire forms can be forwarded even when `pof.Decode`
-has no application binding. Java decimal aggregation results remain
-available through the [aggregator API](aggregation_test.go).
 
 ## Cache keys
 
@@ -896,24 +963,31 @@ java -cp "$(cat "$work/cp")" EvolutionFixtures.java $(awk '/edited v3:/{print $N
 The [type tests](types_test.go) use [TypeFixtures.java](https://github.com/oracle/coherence-js-client/blob/4e3155dc933854649fdd41d49e213205f6c5122a/test/pof/TypeFixtures.java)
 from JS #248. The [future field tests](future_test.go) use
 [FutureFixtures.java](https://github.com/oracle/coherence-py-client/blob/16862ed56c6f4d663099dcb99c6155f8bce73b4e/tests/fixtures/pof/FutureFixtures.java)
-from Python #399. Both generated files are checked by digest. Each v3 Account
-is read and edited by a v2 binding. Only the balance changes, from 42 to 43.
+from Python #399. The [uniform container tests](containers_test.go) use
+[UniformFixtures.java](https://github.com/oracle/coherence-py-client/blob/802283090607261fac1620f2141b812b3bc1bb35/tests/fixtures/pof/UniformFixtures.java)
+from Python #403. All three generated files are checked by digest.
+The 33 future fields and 22 uniform examples each produce a v3 Account.
+The tests compare a v2 binding's edit with an independent typed v3 write.
+Only the balance changes, from 42 to 43.
 The original property bytes, including any unknown nested values, remain
 intact. The original byte, item and depth limits also apply when writing
 the edited record inside another collection.
 
-With both sources in `$work` and the CE classpath in `$work/cp`, run from
+With all three sources in `$work` and the CE classpath in `$work/cp`, run from
 the Go repository root using JDK 17 for CE 14/15 or JDK 21 for CE 26/27.
 
 ```sh
 cp=$(cat "$work/cp")
-javac -proc:none -cp "$cp" -d "$work" "$work/TypeFixtures.java" "$work/FutureFixtures.java"
+javac -proc:none -cp "$cp" -d "$work" "$work/TypeFixtures.java" "$work/FutureFixtures.java" "$work/UniformFixtures.java"
 java -cp "$work:$cp" grpc.client.interop.TypeFixtures > "$work/types.hex"
 java -cp "$work:$cp" grpc.client.interop.FutureFixtures > "$work/future.hex"
+java -cp "$work:$cp" grpc.client.interop.UniformFixtures > "$work/uniform.hex"
+cmp "$work/uniform.hex" test/pof/testdata/uniform.hex
 cmp "$work/types.hex" test/pof/testdata/types.hex
 cmp "$work/future.hex" test/pof/testdata/future.hex
-go -C test test -count=1 -v ./pof -run '^TestFutureFields$' > "$work/go-edits"
+go -C test test -count=1 -v ./pof -run '^Test(FutureFields|JavaUniformContainers)$' > "$work/go-edits"
 java -cp "$work:$cp" grpc.client.interop.FutureFixtures $(awk '/edited future /{print $NF}' "$work/go-edits")
+java -cp "$work:$cp" grpc.client.interop.UniformFixtures $(awk '/edited uniform /{print $NF}' "$work/go-edits")
 ```
 
 ## Offline and scripted tests

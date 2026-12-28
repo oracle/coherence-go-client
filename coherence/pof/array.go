@@ -75,10 +75,13 @@ func (r *reader) charUnit() (uint16, error) {
 	return uint16(ch), nil
 }
 
-func (r *reader) array() (any, error) {
+func (r *reader) array(depth int) (any, error) {
 	id, err := r.int32()
 	if err != nil {
 		return nil, err
+	}
+	if UniformType(id).objectArray() {
+		return r.sequence(tUniformArray, UniformType(id), depth)
 	}
 	switch id {
 	case tOctet:

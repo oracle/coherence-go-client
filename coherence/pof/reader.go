@@ -34,7 +34,7 @@ func decodeRaw(data []byte, codec *Codec) (any, error) {
 }
 
 // Validation walks lengths, tags, properties and nested values without
-// allocating the application data structures or copying opaque payloads.
+// constructing application records. Uniform maps also check key uniqueness.
 func readRoot(data []byte, codec *Codec, validateOnly bool) (any, error) {
 	r := reader{data: data, codec: codec, validateOnly: validateOnly}
 	return r.root()
@@ -100,15 +100,23 @@ func (r *reader) count(perItem int) (int, error) {
 }
 
 func (r *reader) value(depth int) (any, error) {
+	return r.element(depth, 0)
+}
+
+func (r *reader) element(depth int, declared UniformType) (any, error) {
 	if depth >= maxDepth {
 		return nil, errLimit
 	}
 	if r.validateOnly {
 		r.deepest = max(r.deepest, depth)
 	}
-	id, err := r.int32()
-	if err != nil {
-		return nil, err
+	id := int32(declared)
+	if declared == 0 {
+		var err error
+		id, err = r.int32()
+		if err != nil {
+			return nil, err
+		}
 	}
 	switch id {
 	case vNull:
@@ -126,9 +134,6 @@ func (r *reader) value(depth int) (any, error) {
 	case vNaN:
 		return r.constant(math.NaN()), nil
 	case tDecimal32, tDecimal64, tDecimal128:
-		if !r.operationResult && !r.validateOnly {
-			return nil, &UnsupportedTypeError{id}
-		}
 		return r.decimal(id)
 	case tBoolean:
 		return r.boolean()
@@ -160,20 +165,14 @@ func (r *reader) value(depth int) (any, error) {
 	case floatVectorID, byteVectorID, bitVectorID:
 		return r.vector(id, depth)
 	case tChar:
-		// Validate embedded control characters in raw and frozen predicates.
-		// A Java Character is not a Go int32 application value.
-		if !r.validateOnly {
-			return nil, &UnsupportedTypeError{id}
+		ch, err := r.charUnit()
+		if err != nil {
+			return nil, err
 		}
-		if !utf8.FullRune(r.data) {
-			return nil, errTruncated
-		}
-		ch, size := utf8.DecodeRune(r.data)
-		if (ch == utf8.RuneError && size == 1) || ch > 0xffff {
+		if !utf8.ValidRune(rune(ch)) {
 			return nil, errInvalid
 		}
-		r.data = r.data[size:]
-		return nil, nil
+		return Character(ch), nil
 	case tDate:
 		return r.date()
 	case tTime:
@@ -189,15 +188,9 @@ func (r *reader) value(depth int) (any, error) {
 		}
 		return Timestamp{d, t}, nil
 	case tYearMonthInterval, tTimeInterval, tDayTimeInterval:
-		if !r.validateOnly {
-			return nil, &UnsupportedTypeError{id}
-		}
-		return nil, r.skipInterval(id)
-	case tSparseArray:
-		if !r.validateOnly {
-			return nil, &UnsupportedTypeError{id}
-		}
-		return nil, r.skipSparse(depth)
+		return r.interval(id)
+	case tSparseArray, tUniformSparseArray:
+		return r.sparse(id, depth)
 	case tString:
 		b, err := r.blob()
 		if err != nil {
@@ -226,59 +219,17 @@ func (r *reader) value(depth int) (any, error) {
 		}
 		return Binary(bytes.Clone(b)), nil
 	case tUniformArray:
-		return r.array()
+		return r.array(depth)
 	case tCollection, tArray:
-		if id == tArray && !r.validateOnly && !r.operationResult {
-			return nil, &UnsupportedTypeError{id}
-		}
-		n, err := r.count(1)
+		return r.sequence(id, 0, depth)
+	case tUniformCollection:
+		typ, err := r.declaration()
 		if err != nil {
 			return nil, err
 		}
-		if r.validateOnly {
-			return nil, r.skipValues(n, depth+1)
-		}
-		values := make([]any, n)
-		for i := range values {
-			values[i], err = r.value(depth + 1)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if id == tArray {
-			return ResultArray(values), nil
-		}
-		return values, nil
-	case tMap:
-		n, err := r.count(2)
-		if err != nil {
-			return nil, err
-		}
-		if r.validateOnly {
-			return nil, r.skipValues(n*2, depth+1)
-		}
-		values := make(Map, n)
-		var seen mapKeys
-		if !r.operationResult {
-			seen = make(mapKeys, n)
-		}
-		for i := range values {
-			start := r.data
-			values[i].Key, err = r.value(depth + 1)
-			if err != nil {
-				return nil, err
-			}
-			if seen != nil {
-				if err = seen.add(values[i].Key, start[:len(start)-len(r.data)]); err != nil {
-					return nil, err
-				}
-			}
-			values[i].Value, err = r.value(depth + 1)
-			if err != nil {
-				return nil, err
-			}
-		}
-		return values, nil
+		return r.sequence(id, typ, depth)
+	case tMap, tUniformKeysMap, tUniformMap:
+		return r.mapping(id, depth)
 	}
 	if id <= vNegOne && id >= vTwentyTwo {
 		return r.constant(compactInt(vZero - id)), nil
@@ -287,15 +238,6 @@ func (r *reader) value(depth int) (any, error) {
 		return nil, &UnsupportedTypeError{id}
 	}
 	return r.object(id, depth)
-}
-
-func (r *reader) skipValues(n, depth int) error {
-	for range n {
-		if _, err := r.value(depth); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (r *reader) object(id int32, depth int) (any, error) {
@@ -312,7 +254,14 @@ func (r *reader) object(id int32, depth int) (any, error) {
 			obj.evolution = Evolution{typeID: id, version: reg.version, lastIndex: reg.lastIndex, dataVersion: version}
 		}
 	}
+	// The inside of an application record always uses its registered
+	// schema, even when the record is nested in an operation result.
+	result := r.operationResult
+	if id >= 1000 {
+		r.operationResult = false
+	}
 	err = r.properties(&obj, depth)
+	r.operationResult = result
 	if err != nil || r.validateOnly {
 		return nil, err
 	}
@@ -385,35 +334,6 @@ func (r *reader) properties(obj *object, depth int) error {
 		}
 		if tail == nil && !r.validateOnly {
 			obj.fields = append(obj.fields, property{index, v})
-		}
-		prev = index
-	}
-}
-
-// A sparse array declares its logical size, including holes. Charge that
-// size once and validate only the entries actually present on the wire.
-func (r *reader) skipSparse(depth int) error {
-	n, err := r.int32()
-	if err != nil {
-		return err
-	}
-	if err = r.consume(int(n)); err != nil {
-		return err
-	}
-	prev := int32(-1)
-	for {
-		index, err := r.int32()
-		if err != nil {
-			return err
-		}
-		if index == -1 {
-			return nil
-		}
-		if index <= prev || index >= n {
-			return errInvalid
-		}
-		if _, err = r.value(depth + 1); err != nil {
-			return err
 		}
 		prev = index
 	}

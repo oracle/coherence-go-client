@@ -76,7 +76,8 @@ func (s Serializer[T]) Deserialize(data []byte) (*T, error) {
 // field and a POF null represent a nil typed result. An explicit RawValue
 // keeps any present frame, including null.
 func (s Serializer[T]) DeserializeResult(data []byte) (*T, error) {
-	if reflect.TypeFor[T]() == reflect.TypeFor[RawValue]() || reflect.TypeFor[T]() == reflect.TypeFor[Compact]() {
+	switch reflect.TypeFor[T]() {
+	case reflect.TypeFor[RawValue](), reflect.TypeFor[Compact](), reflect.TypeFor[ObjectArray](), reflect.TypeFor[BigDecimal]():
 		return s.Deserialize(data)
 	}
 	v, err := s.codec.decodeResult(data)

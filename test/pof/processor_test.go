@@ -200,8 +200,14 @@ func TestProcessorOperandsAndResults(t *testing.T) {
 
 	s := pof.NewSerializer[any](c)
 	array := processorVectors(t)["results"]
-	if _, err := s.Deserialize(array); err == nil {
-		t.Fatal("processor result support leaked into ordinary data reads")
+	want := pof.ObjectArray{int32(1), int64(2), nil, false}
+	value, err := s.Deserialize(array)
+	if err != nil || value == nil || !reflect.DeepEqual(*value, want) {
+		t.Fatalf("ordinary array %v: %v", value, err)
+	}
+	result, err := s.DeserializeResult(array)
+	if err != nil || result == nil || !reflect.DeepEqual(*result, pof.ResultArray(want)) {
+		t.Fatalf("processor array %v: %v", result, err)
 	}
 	for _, bad := range [][]byte{array[:len(array)-1], append(array, 0), {0x15, 0x57, 1, 0x01, 0, 0x40}} {
 		if got, err := s.DeserializeResult(bad); got != nil || err == nil {

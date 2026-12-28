@@ -7,7 +7,6 @@
 package pof
 
 import (
-	"encoding/binary"
 	"fmt"
 	"math"
 	"reflect"
@@ -49,22 +48,34 @@ func (w *writer) size(n int) error {
 // int maps to Java Integer on every architecture. Use int64 explicitly
 // for Long, including for values that would fit in an Integer.
 func (w *writer) value(v any, depth int) error {
+	return w.element(v, depth, 0)
+}
+
+func (w *writer) element(v any, depth int, declared UniformType) error {
 	if depth >= maxDepth || len(w.data) >= maxBytes {
 		return errLimit
 	}
 	if err := w.consume(1); err != nil {
 		return err
 	}
+	tag := scalarType(v)
+	if declared != 0 {
+		if tag != declared {
+			return fmt.Errorf("%w: expected uniform type %d, got %T", errInvalid, declared, v)
+		}
+	} else if tag != 0 {
+		w.packed(int64(tag))
+	}
 	switch x := v.(type) {
 	case nil:
 		w.packed(vNull)
 	case bool:
-		w.packed(tBoolean)
-		if x {
-			w.packed(1)
-		} else {
-			w.packed(0)
+		w.putBool(x)
+	case Character:
+		if !utf8.ValidRune(rune(x)) || x > 0xffff {
+			return errInvalid
 		}
+		w.data = utf8.AppendRune(w.data, rune(x))
 	case compactInt:
 		w.packed(vZero - int64(x))
 	case compactBool:
@@ -77,25 +88,38 @@ func (w *writer) value(v any, depth int) error {
 		if x < math.MinInt32 || x > math.MaxInt32 {
 			return fmt.Errorf("%w: int exceeds Java Integer", errInvalid)
 		}
-		w.packed(tInt32)
 		w.packed(int64(x))
 	case int16:
-		w.packed(tInt16)
 		w.packed(int64(x))
 	case int32:
-		w.packed(tInt32)
 		w.packed(int64(x))
 	case BigInteger:
-		w.bigInteger(x)
+		w.packedInteger(x.BigInt())
+	case BigDecimal:
+		if err := w.decimal(x); err != nil {
+			return err
+		}
 	case int64:
-		w.packed(tInt64)
 		w.packed(x)
 	case float32:
-		w.packed(tFloat32)
-		w.data = binary.BigEndian.AppendUint32(w.data, math.Float32bits(x))
+		w.putFloat32(x)
 	case float64:
-		w.packed(tFloat64)
-		w.data = binary.BigEndian.AppendUint64(w.data, math.Float64bits(x))
+		w.putFloat64(x)
+	case YearMonthInterval:
+		if !x.valid() {
+			return errInvalid
+		}
+		w.packed(tYearMonthInterval)
+		w.packed(int64(x.Years))
+		w.packed(int64(x.Months))
+	case TimeInterval:
+		if err := w.interval(tTimeInterval, 0, x); err != nil {
+			return err
+		}
+	case DayTimeInterval:
+		if err := w.interval(tDayTimeInterval, x.Days, TimeInterval{x.Hours, x.Minutes, x.Seconds, x.Nanoseconds}); err != nil {
+			return err
+		}
 	case Date:
 		w.packed(tDate)
 		if err := w.date(x); err != nil {
@@ -115,7 +139,6 @@ func (w *writer) value(v any, depth int) error {
 			return err
 		}
 	case string:
-		w.packed(tString)
 		if err := w.size(len(x)); err != nil {
 			return err
 		}
@@ -128,7 +151,6 @@ func (w *writer) value(v any, depth int) error {
 	case DocumentChunk:
 		return w.document(x, depth)
 	case Octet:
-		w.packed(tOctet)
 		w.data = append(w.data, byte(x))
 	case Compact:
 		id, err := x.tag()
@@ -149,7 +171,6 @@ func (w *writer) value(v any, depth int) error {
 		}
 		return w.object(obj, depth)
 	case Binary:
-		w.packed(tOctetString)
 		if err := w.size(len(x)); err != nil {
 			return err
 		}
@@ -176,35 +197,25 @@ func (w *writer) value(v any, depth int) error {
 	case []uint16:
 		return writeArray(w, tChar, x, w.putCharUnit)
 	case []any:
-		if len(x) > w.remaining {
-			return errLimit
+		return writeSequence(w, tCollection, 0, x, depth)
+	case ObjectArray:
+		return writeSequence(w, tArray, 0, x, depth)
+	case UniformCollection:
+		return writeSequence(w, tUniformCollection, x.ElementType, x.Values, depth)
+	case UniformArray:
+		if !x.ElementType.objectArray() {
+			return fmt.Errorf("%w: uniform object array type %d", ErrUnsupported, x.ElementType)
 		}
-		w.packed(tCollection)
-		w.packed(int64(len(x)))
-		for _, item := range x {
-			if err := w.value(item, depth+1); err != nil {
-				return err
-			}
-		}
+		return writeSequence(w, tUniformArray, x.ElementType, x.Values, depth)
+	case SparseArray:
+		return w.sparse(x, depth)
 	case Map:
-		if len(x) > w.remaining/2 {
-			return errLimit
+		return w.mapping(0, 0, x, depth)
+	case UniformMap:
+		if x.KeyType == 0 {
+			return fmt.Errorf("%w: missing uniform key type", errInvalid)
 		}
-		w.packed(tMap)
-		w.packed(int64(len(x)))
-		seen := make(mapKeys, len(x))
-		for _, pair := range x {
-			start := len(w.data)
-			if err := w.value(pair.Key, depth+1); err != nil {
-				return err
-			}
-			if err := seen.add(pair.Key, w.data[start:]); err != nil {
-				return err
-			}
-			if err := w.value(pair.Value, depth+1); err != nil {
-				return err
-			}
-		}
+		return w.mapping(x.KeyType, x.ValueType, x.Entries, depth)
 	case ctl.Operand:
 		return w.operand(x, depth)
 	case ctl.Entries:
@@ -214,16 +225,7 @@ func (w *writer) value(v any, depth int) error {
 	case ctl.Keys:
 		return w.controlKeys(x, depth)
 	case ctl.Array:
-		if len(x) > w.remaining {
-			return errLimit
-		}
-		w.packed(tArray)
-		w.packed(int64(len(x)))
-		for _, item := range x {
-			if err := w.value(item, depth+1); err != nil {
-				return err
-			}
-		}
+		return writeSequence(w, tArray, 0, x, depth)
 	case ctl.PrimitiveChar:
 		switch {
 		case x <= 22:

@@ -159,32 +159,25 @@ func (r *reader) time() (Time, error) {
 	return t, nil
 }
 
-// Intervals are supported for opaque forwarding only. Java stores raw
-// nanoseconds here, and only the first nonzero duration part may be negative.
-func (r *reader) skipInterval(tag int32) error {
-	if tag == tYearMonthInterval {
-		var years, months int32
-		if err := r.readParts(&years, &months); err != nil {
-			return err
-		}
-		if years == 0 && (months < -11 || months > 11) {
-			return errInvalid
-		}
-		return nil
-	}
-	var days int32
-	if tag == tDayTimeInterval {
-		if err := r.readParts(&days); err != nil {
-			return err
-		}
-	}
-	var t Time
-	clock := []*int32{&t.Hour, &t.Minute, &t.Second, &t.Nanosecond}
-	if err := r.readParts(clock...); err != nil {
-		return err
-	}
+// YearMonthInterval is a Java RawYearMonthInterval. With zero years,
+// Months must be in [-11, 11].
+type YearMonthInterval struct{ Years, Months int32 }
+
+// TimeInterval is a Java RawTimeInterval. Only the first nonzero part
+// can be negative. Nanoseconds is the raw duration component.
+type TimeInterval struct{ Hours, Minutes, Seconds, Nanoseconds int32 }
+
+// DayTimeInterval is a Java RawDayTimeInterval. With nonzero Days all
+// remaining components must be nonnegative.
+type DayTimeInterval struct{ Days, Hours, Minutes, Seconds, Nanoseconds int32 }
+
+func (v YearMonthInterval) valid() bool {
+	return v.Years != 0 || (v.Months >= -11 && v.Months <= 11)
+}
+
+func (v TimeInterval) valid(days int32) bool {
 	if days == 0 {
-		for _, p := range clock {
+		for _, p := range []*int32{&v.Hours, &v.Minutes, &v.Seconds, &v.Nanoseconds} {
 			if *p != 0 {
 				if *p < 0 {
 					*p = -*p
@@ -193,8 +186,50 @@ func (r *reader) skipInterval(tag int32) error {
 			}
 		}
 	}
-	if !t.valid() {
+	return (Time{Hour: v.Hours, Minute: v.Minutes, Second: v.Seconds, Nanosecond: v.Nanoseconds}).valid()
+}
+
+func (w *writer) interval(tag int32, days int32, v TimeInterval) error {
+	if !v.valid(days) {
 		return errInvalid
 	}
+	w.packed(int64(tag))
+	if tag == tDayTimeInterval {
+		w.packed(int64(days))
+	}
+	w.packed(int64(v.Hours))
+	w.packed(int64(v.Minutes))
+	w.packed(int64(v.Seconds))
+	w.packed(int64(v.Nanoseconds))
 	return nil
+}
+
+func (r *reader) interval(tag int32) (any, error) {
+	if tag == tYearMonthInterval {
+		var v YearMonthInterval
+		if err := r.readParts(&v.Years, &v.Months); err != nil {
+			return nil, err
+		}
+		if !v.valid() {
+			return nil, errInvalid
+		}
+		return v, nil
+	}
+	var days int32
+	if tag == tDayTimeInterval {
+		if err := r.readParts(&days); err != nil {
+			return nil, err
+		}
+	}
+	var v TimeInterval
+	if err := r.readParts(&v.Hours, &v.Minutes, &v.Seconds, &v.Nanoseconds); err != nil {
+		return nil, err
+	}
+	if !v.valid(days) {
+		return nil, errInvalid
+	}
+	if tag == tDayTimeInterval {
+		return DayTimeInterval{days, v.Hours, v.Minutes, v.Seconds, v.Nanoseconds}, nil
+	}
+	return v, nil
 }

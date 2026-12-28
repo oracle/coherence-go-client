@@ -146,8 +146,13 @@ func TestPOFForwardingBoundaries(t *testing.T) {
 		if err != nil {
 			t.Fatal(root, err)
 		}
-		if _, err = Decode(frame); !errors.Is(err, ErrUnsupported) {
-			t.Fatalf("materialized %s: %v", root, err)
+		value, err := Decode(frame)
+		if err != nil {
+			t.Fatal(root, err)
+		}
+		again, err := Encode(value)
+		if err != nil || !bytes.Equal(again.Bytes(), frame.Bytes()) {
+			t.Fatalf("round trip %s: %x, %v", root, again.Bytes(), err)
 		}
 	}
 	for _, ch := range []rune{0, 127, 128, 0x7ff, 0x800, 0x20ac, 0xffff} {
