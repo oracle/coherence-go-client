@@ -217,13 +217,9 @@ func (w *writer) document(d DocumentChunk, depth int) error {
 	if len(d.Metadata) > w.remaining/2 {
 		return errLimit
 	}
-	metadata := make(orderedMap, 0, len(d.Metadata))
+	metadata := make(Map, 0, len(d.Metadata))
 	for _, key := range slices.Sorted(maps.Keys(d.Metadata)) {
-		v, err := w.codec.registeredValue(d.Metadata[key])
-		if err != nil {
-			return err
-		}
-		metadata = append(metadata, entry{key, v})
+		metadata = append(metadata, MapEntry{key, d.Metadata[key]})
 	}
 	var embedding any
 	if d.Vector != nil {
@@ -232,7 +228,7 @@ func (w *writer) document(d DocumentChunk, depth int) error {
 	return w.object(object{typeID: documentChunkID, fields: []property{{0, embedding}, {1, d.Text}, {2, metadata}}}, depth)
 }
 
-func (c *Codec) document(obj object) (DocumentChunk, error) {
+func (r *reader) document(obj object) (DocumentChunk, error) {
 	var d DocumentChunk
 	f := obj.fields
 	if obj.version != 0 || len(f) != 3 || f[0].index != 0 || f[1].index != 1 || f[2].index != 2 {
@@ -247,21 +243,25 @@ func (c *Codec) document(obj object) (DocumentChunk, error) {
 	if d.Text, ok = f[1].value.(string); !ok {
 		return DocumentChunk{}, errInvalid
 	}
-	entries, ok := f[2].value.(orderedMap)
+	entries, ok := f[2].value.(Map)
 	if !ok {
 		return DocumentChunk{}, errInvalid
 	}
 	d.Metadata = make(map[string]any, len(entries))
 	for _, e := range entries {
-		k, ok := e.key.(string)
+		k, ok := e.Key.(string)
 		if _, duplicate := d.Metadata[k]; !ok || duplicate {
 			return DocumentChunk{}, errInvalid
 		}
-		v, err := c.resultValue(e.value)
-		if err != nil {
-			return DocumentChunk{}, err
+		value := e.Value
+		if r.operationResult {
+			var err error
+			value, err = r.codec.resultValue(value)
+			if err != nil {
+				return DocumentChunk{}, err
+			}
 		}
-		d.Metadata[k] = v
+		d.Metadata[k] = value
 	}
 	return d, nil
 }

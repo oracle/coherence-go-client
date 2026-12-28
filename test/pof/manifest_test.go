@@ -7,10 +7,13 @@
 package pof_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
+	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 	"github.com/oracle/coherence-go-client/v2/internal/pofvectors"
 )
 
@@ -65,5 +68,44 @@ func TestJavaFixtureSchema(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Fatalf("missing schemas %v", want)
+	}
+}
+
+// Structural forwarding uses no type registry, including for Java-only
+// control objects and results that a typed cache would not materialize.
+func TestForwardJavaFrames(t *testing.T) {
+	pack, err := pofvectors.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(name, wire string) {
+		t.Helper()
+		frame := aggregateHex(t, wire)
+		v, err := pof.NewRawValue(frame)
+		if err != nil || !bytes.Equal(v.Bytes(), frame) {
+			t.Fatalf("%s: %x: %v", name, frame, err)
+		}
+	}
+	for _, v := range pack.Vectors {
+		check(v.ID, v.FramedHex)
+	}
+	for _, v := range pack.Portable.Vectors {
+		check(v.ID, v.FramedHex)
+	}
+	count := len(pack.Vectors) + len(pack.Portable.Vectors)
+	for _, suite := range [][]byte{controlFrames, queryFrames, aggregationFrames, processorFrames, vectorFrames} {
+		for line := range strings.Lines(string(suite)) {
+			name, wire, _ := strings.Cut(strings.TrimSpace(line), " ")
+			check(name, wire)
+			count++
+		}
+	}
+	if count != 183 || len(pack.Invalid) != 5 {
+		t.Fatal("unexpected frame count", count, len(pack.Invalid))
+	}
+	for _, v := range pack.Invalid {
+		if _, err := pof.NewRawValue(aggregateHex(t, v.FramedHex)); err == nil {
+			t.Fatal("accepted invalid frame", v.ID)
+		}
 	}
 }

@@ -35,24 +35,7 @@ func (s Serializer[T]) Serialize(value T) ([]byte, error) {
 		}
 		return raw.Bytes(), nil
 	}
-	root, err := s.codec.registeredValue(value)
-	if err != nil {
-		return nil, err
-	}
-	return marshalFramedWithCodec(root, s.codec)
-}
-
-// registeredValue prepares the portable record without starting a new
-// encoder. Document metadata shares its enclosing value's resource limits.
-func (c *Codec) registeredValue(value any) (any, error) {
-	if c != nil {
-		if reg, ok := c.byType[reflect.TypeOf(value)]; ok {
-			w := Writer{obj: object{typeID: reg.id, version: reg.version}}
-			reg.write(&w, value)
-			return w.obj, w.err
-		}
-	}
-	return value, nil
+	return marshalFramedWithCodec(value, s.codec)
 }
 
 // Deserialize treats a missing gRPC field as absent. Unknown portable types
@@ -93,7 +76,7 @@ func (s Serializer[T]) Deserialize(data []byte) (*T, error) {
 // field and a POF null represent a nil typed result. An explicit RawValue
 // keeps any present frame, including null.
 func (s Serializer[T]) DeserializeResult(data []byte) (*T, error) {
-	if reflect.TypeFor[T]() == reflect.TypeFor[RawValue]() {
+	if reflect.TypeFor[T]() == reflect.TypeFor[RawValue]() || reflect.TypeFor[T]() == reflect.TypeFor[Compact]() {
 		return s.Deserialize(data)
 	}
 	v, err := s.codec.decodeResult(data)
@@ -136,6 +119,14 @@ func as[T any](v any) (T, error) {
 	var zero T
 	if v == nil {
 		return zero, nil
+	}
+	// Compact constants retain the tag in mixed containers. A concrete
+	// property or handle supplies the expected primitive width.
+	if c, ok := v.(Compact); ok && reflect.TypeFor[T]() != reflect.TypeFor[Compact]() {
+		v = c.Value
+		if n, ok := v.(int32); ok {
+			v = compactInt(n)
+		}
 	}
 	if n, ok := v.(compactInt); ok {
 		switch reflect.TypeFor[T]() {

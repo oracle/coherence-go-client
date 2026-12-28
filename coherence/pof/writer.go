@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"reflect"
 	"unicode/utf8"
 
 	ctl "github.com/oracle/coherence-go-client/v2/internal/pofcontrol"
@@ -17,6 +18,7 @@ import (
 
 type writer struct {
 	codec    *Codec
+	unbound  bool
 	controls *Codec
 	data     []byte
 	budget
@@ -105,7 +107,28 @@ func (w *writer) value(v any, depth int) error {
 		return w.vector(x, depth)
 	case DocumentChunk:
 		return w.document(x, depth)
-	case binaryValue:
+	case Octet:
+		w.packed(tOctet)
+		w.data = append(w.data, byte(x))
+	case Compact:
+		id, err := x.tag()
+		if err != nil {
+			return err
+		}
+		w.packed(int64(id))
+	case UserType:
+		if !w.unbound || x.TypeID < 1000 {
+			return fmt.Errorf("%w: unbound record requires Encode and an application type ID", ErrUnsupported)
+		}
+		if len(x.Fields) > w.remaining {
+			return errLimit
+		}
+		obj := object{typeID: x.TypeID, version: x.Version, fields: make([]property, len(x.Fields))}
+		for i, f := range x.Fields {
+			obj.fields[i] = property{f.Index, f.Value}
+		}
+		return w.object(obj, depth)
+	case Binary:
 		w.packed(tOctetString)
 		if err := w.size(len(x)); err != nil {
 			return err
@@ -139,17 +162,22 @@ func (w *writer) value(v any, depth int) error {
 				return err
 			}
 		}
-	case orderedMap:
+	case Map:
 		if len(x) > w.remaining/2 {
 			return errLimit
 		}
 		w.packed(tMap)
 		w.packed(int64(len(x)))
+		seen := make(mapKeys, len(x))
 		for _, pair := range x {
-			if err := w.value(pair.key, depth+1); err != nil {
+			start := len(w.data)
+			if err := w.value(pair.Key, depth+1); err != nil {
 				return err
 			}
-			if err := w.value(pair.value, depth+1); err != nil {
+			if err := seen.add(pair.Key, w.data[start:]); err != nil {
+				return err
+			}
+			if err := w.value(pair.Value, depth+1); err != nil {
 				return err
 			}
 		}
@@ -185,6 +213,18 @@ func (w *writer) value(v any, depth int) error {
 	case object:
 		return w.object(x, depth)
 	default:
+		// Records in lists and maps share the enclosing writer's limits
+		// and the session registry. Unbound encoding never uses callbacks.
+		if w.codec != nil && w.controls == nil {
+			if reg, ok := w.codec.byType[reflect.TypeOf(v)]; ok {
+				out := Writer{obj: object{typeID: reg.id, version: reg.version}}
+				reg.write(&out, v)
+				if out.err != nil {
+					return out.err
+				}
+				return w.object(out.obj, depth)
+			}
+		}
 		return fmt.Errorf("%w: %T", ErrUnsupported, v)
 	}
 	if len(w.data) > maxBytes {
@@ -201,7 +241,7 @@ func (w *writer) object(x object, depth int) error {
 	w.packed(int64(x.version))
 	prev := int32(-1)
 	for _, field := range x.fields {
-		if field.index <= prev {
+		if field.index <= prev || field.index == math.MaxInt32 {
 			return fmt.Errorf("%w: unordered property", errInvalid)
 		}
 		w.packed(int64(field.index))

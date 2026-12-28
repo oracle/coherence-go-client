@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"reflect"
 	"unicode/utf8"
 )
 
@@ -19,6 +20,7 @@ type reader struct {
 	codec           *Codec
 	validateOnly    bool
 	operationResult bool
+	unbound         bool
 	budget
 }
 
@@ -108,13 +110,19 @@ func (r *reader) value(depth int) (any, error) {
 	case vNull:
 		return nil, nil
 	case vFalse, vTrue:
-		return id == vTrue, nil
+		return r.constant(id == vTrue), nil
 	case vEmptyString:
-		return "", nil
+		return r.constant(""), nil
 	case vEmptyCollection:
-		return []any{}, nil
+		return r.constant([]any{}), nil
+	case vPosInfinity:
+		return r.constant(math.Inf(1)), nil
+	case vNegInfinity:
+		return r.constant(math.Inf(-1)), nil
+	case vNaN:
+		return r.constant(math.NaN()), nil
 	case tDecimal32, tDecimal64, tDecimal128:
-		if !r.operationResult {
+		if !r.operationResult && !r.validateOnly {
 			return nil, &UnsupportedTypeError{id}
 		}
 		return r.decimal(id)
@@ -175,6 +183,12 @@ func (r *reader) value(depth int) (any, error) {
 			return nil, nil
 		}
 		return string(b), nil
+	case tOctet:
+		b, err := r.take(1)
+		if err != nil {
+			return nil, err
+		}
+		return Octet(b[0]), nil
 	case tOctetString:
 		b, err := r.blob()
 		if err != nil {
@@ -183,7 +197,7 @@ func (r *reader) value(depth int) (any, error) {
 		if r.validateOnly {
 			return nil, nil
 		}
-		return binaryValue(bytes.Clone(b)), nil
+		return Binary(bytes.Clone(b)), nil
 	case tUniformArray:
 		return r.array()
 	case tCollection, tArray:
@@ -216,13 +230,23 @@ func (r *reader) value(depth int) (any, error) {
 		if r.validateOnly {
 			return nil, r.skipValues(n*2, depth+1)
 		}
-		values := make(orderedMap, n)
+		values := make(Map, n)
+		var seen mapKeys
+		if !r.operationResult {
+			seen = make(mapKeys, n)
+		}
 		for i := range values {
-			values[i].key, err = r.value(depth + 1)
+			start := r.data
+			values[i].Key, err = r.value(depth + 1)
 			if err != nil {
 				return nil, err
 			}
-			values[i].value, err = r.value(depth + 1)
+			if seen != nil {
+				if err = seen.add(values[i].Key, start[:len(start)-len(r.data)]); err != nil {
+					return nil, err
+				}
+			}
+			values[i].Value, err = r.value(depth + 1)
 			if err != nil {
 				return nil, err
 			}
@@ -230,7 +254,7 @@ func (r *reader) value(depth int) (any, error) {
 		return values, nil
 	}
 	if id <= vNegOne && id >= vTwentyTwo {
-		return compactInt(vZero - id), nil
+		return r.constant(compactInt(vZero - id)), nil
 	}
 	if id < 0 {
 		return nil, &UnsupportedTypeError{id}
@@ -297,7 +321,7 @@ func (r *reader) object(id int32, depth int) (any, error) {
 		return nil, errInvalid
 	}
 	obj := object{typeID: id, version: version}
-	if (depth == 0 || r.operationResult) && r.codec != nil {
+	if r.codec != nil && !r.validateOnly {
 		if reg, ok := r.codec.byID[id]; ok && reg.lastIndex >= 0 {
 			obj.evolution = Evolution{typeID: id, version: reg.version, lastIndex: reg.lastIndex, dataVersion: version}
 		}
@@ -307,10 +331,25 @@ func (r *reader) object(id int32, depth int) (any, error) {
 		return nil, err
 	}
 	if id == documentChunkID {
-		return r.codec.document(obj)
+		return r.document(obj)
 	}
 	if id == queryResultID && r.operationResult {
 		return r.codec.queryResult(obj)
+	}
+	if r.unbound {
+		if id < 1000 {
+			return nil, &UnsupportedTypeError{id}
+		}
+		fields := make([]Field, len(obj.fields))
+		for i, f := range obj.fields {
+			fields[i] = Field{f.index, f.value}
+		}
+		return UserType{TypeID: id, Version: version, Fields: fields}, nil
+	}
+	// Root objects are checked against the handle's value type by
+	// Deserialize. Heterogeneous nested records have no static target.
+	if depth > 0 && r.codec != nil && !r.operationResult {
+		return r.codec.readObject(obj, reflect.TypeFor[any]())
 	}
 	return obj, nil
 }
@@ -334,11 +373,15 @@ func (r *reader) properties(obj *object, depth int) error {
 			}
 			return nil
 		}
-		if index <= prev {
+		if index <= prev || index == math.MaxInt32 {
 			return fmt.Errorf("%w: unordered property", errInvalid)
 		}
 		if tail == nil && obj.evolution.typeID != 0 && index > obj.evolution.lastIndex {
 			tail, remaining = start, r.remaining
+			// Future fields are opaque. Validate their structure without
+			// requiring bindings or invoking nested application readers.
+			r.validateOnly = true
+			defer func() { r.validateOnly = false }()
 		}
 		if err = r.consume(1); err != nil {
 			return err

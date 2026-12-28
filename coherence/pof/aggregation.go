@@ -94,14 +94,14 @@ func (c *Codec) resultValue(v any) (any, error) {
 		return x, c.resultItems(x)
 	case []any:
 		return x, c.resultItems(x)
-	case orderedMap:
+	case Map:
 		entries := make(ResultMap, len(x))
 		for i, pair := range x {
-			key, err := c.resultValue(pair.key)
+			key, err := c.resultValue(pair.Key)
 			if err != nil {
 				return nil, err
 			}
-			value, err := c.resultValue(pair.value)
+			value, err := c.resultValue(pair.Value)
 			if err != nil {
 				return nil, err
 			}

@@ -38,6 +38,9 @@ const (
 	vEmptyString     = -35
 	vEmptyCollection = -36
 	vNull            = -37
+	vPosInfinity     = -38
+	vNegInfinity     = -39
+	vNaN             = -40
 	vNegOne          = -41
 	vZero            = -42
 	vTwentyTwo       = -64
@@ -57,11 +60,6 @@ var (
 	ErrUnsupported = errors.New("unsupported POF form")
 )
 
-// The wire model preserves arbitrary map keys, entry order and the distinction
-// between a Java byte array and a Binary. No Go type is instantiated by ID.
-type binaryValue []byte
-type entry struct{ key, value any }
-type orderedMap []entry
 type property struct {
 	index int32
 	value any
