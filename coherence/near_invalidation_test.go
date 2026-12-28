@@ -372,16 +372,15 @@ func TestNearInvalidateMalformedEnvelope(t *testing.T) {
 	}
 }
 
-// Even a fully resident request must satisfy the same POF identity and
-// duplicate checks as a request sent to the server.
-func TestNearPOFKeys(t *testing.T) {
+func nearPOFMap[K comparable, V any](t *testing.T, reg *pof.Registry) (NamedMap[K, V], listenerCall) {
+	t.Helper()
 	s, calls := newListenerSession(t, "v0", false)
 	s.sessOpts.Format = "pof"
-	s.pofCodec = pof.NewCodec(nil)
-	var m NamedMap[any, []byte]
+	s.pofCodec = pof.NewCodec(reg)
+	var m NamedMap[K, V]
 	done := runListenerOp(func() error {
 		var err error
-		m, err = GetNamedMap[any, []byte](s, "typed", WithNearCache(&NearCacheOptions{
+		m, err = GetNamedMap[K, V](s, "typed", WithNearCache(&NearCacheOptions{
 			InvalidationStrategy: ListenAllInvalidate, HighUnits: 8,
 		}))
 		return err
@@ -392,7 +391,68 @@ func TestNearPOFKeys(t *testing.T) {
 	}
 	sub.send(t, "ack")
 	requireListenerSuccess(t, done)
+	return m, sub
+}
 
+func TestNearPOFIncompatibleKey(t *testing.T) {
+	type key struct{ ID int64 }
+	var reg pof.Registry
+	err := pof.Register(&reg, 10001, 0, func(w *pof.Writer, k key) {
+		w.Write(0, "west")
+		w.Write(1, k.ID)
+	}, func(r *pof.Reader) key { return key{pof.Read[int64](r, 1)} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, sub := nearPOFMap[key, string](t, &reg)
+	bc := m.getBaseClient()
+	rpc := &nearTestClient{NamedCacheServiceClient: bc.client, bulk: make(chan *nearTestRows)}
+	bc.client = rpc
+
+	// The writer expects primitive long. A boxed Long(1) decodes to the
+	// same Go ID but addresses a different entry in the backing cache.
+	boxed, err := pof.Encode(pof.UserType{TypeID: 10001, Fields: []pof.Field{
+		{Index: 0, Value: "west"}, {Index: 1, Value: int64(1)},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := boxed.Bytes()
+	good, err := bc.keySerializer.Serialize(key{42})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := m.GetAll(t.Context(), []key{{42}, {1}})
+	call := receiveListener(t, rpc.bulk)
+	value := []byte{0x15, 0x4e, 1, 'v'}
+	call.rows <- &pb.Entry{Key: good, Value: value}
+	if first := receiveListener(t, ch); first == nil || first.Err != nil || first.Value != "v" {
+		t.Fatal(first)
+	}
+	call.rows <- &pb.Entry{Key: bad, Value: value}
+	close(call.rows)
+	if last := receiveListener(t, ch); last == nil || !errors.Is(last.Err, pof.ErrUnsupported) {
+		t.Fatal("missing key error", last)
+	}
+	if receiveListener(t, ch) != nil || bc.nearCache.Size() != 0 {
+		t.Fatal("admitted rows from a failed batch")
+	}
+
+	bc.nearCache.Put(key{1}, "warm")
+	if bc.nearCache.Size() != 1 {
+		t.Fatal("failed to warm near cache")
+	}
+	event := &mapEvent[key, string]{source: m, keyBytes: &bad, eventType: EntryUpdated}
+	bc.dispatchMapEvent(event, []int64{sub.filterID})
+	if hit, fill := bc.lookupNear(bc.nearGeneration(), key{1}); hit != nil || fill != nil || bc.nearCache.Size() != 0 {
+		t.Fatal("continued caching after an incompatible listener key")
+	}
+}
+
+// Even a fully resident request must satisfy the same POF identity and
+// duplicate checks as a request sent to the server.
+func TestNearPOFKeys(t *testing.T) {
+	m, sub := nearPOFMap[any, []byte](t, nil)
 	bc := m.getBaseClient()
 	l := bc.nearCache
 	keys := []any{int32(1), int64(1), true, float64(0)}

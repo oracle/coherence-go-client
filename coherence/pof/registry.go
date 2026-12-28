@@ -100,6 +100,17 @@ type Writer struct {
 // first property, primitive integer zero, false and nil strings are omitted.
 // An untyped nil writes an explicit object null at every index.
 func (w *Writer) Write(index int32, value any) {
+	w.write(index, value, false)
+}
+
+// WriteObject adds an explicit property like Java PofWriter.writeObject.
+// It preserves boxed integer widths, zero, false and null at any index.
+// Use Write for a Java primitive property such as writeLong.
+func (w *Writer) WriteObject(index int32, value any) {
+	w.write(index, value, true)
+}
+
+func (w *Writer) write(index int32, value any, boxed bool) {
 	if w.err != nil {
 		return
 	}
@@ -110,7 +121,7 @@ func (w *Writer) Write(index int32, value any) {
 	w.next = int64(index) + 1
 	// Java writes the first property explicitly, even at a nonzero index.
 	// Subsequent primitive properties are sparse. Root values stay boxed.
-	value, keep := propertyValue(value, len(w.obj.fields) == 0)
+	value, keep := propertyValue(value, boxed || len(w.obj.fields) == 0)
 	if !keep {
 		return
 	}
@@ -121,14 +132,14 @@ func (w *Writer) Write(index int32, value any) {
 	w.obj.fields = append(w.obj.fields, property{index, value})
 }
 
-func propertyValue(value any, first bool) (any, bool) {
+func propertyValue(value any, explicit bool) (any, bool) {
 	if s, ok := value.(*string); ok {
 		if s == nil {
-			return nil, first
+			return nil, explicit
 		}
 		return *s, true
 	}
-	if first {
+	if explicit {
 		return value, true
 	}
 	switch v := value.(type) {

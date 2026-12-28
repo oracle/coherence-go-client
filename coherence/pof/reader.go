@@ -386,7 +386,12 @@ func (r *reader) properties(obj *object, depth int) error {
 		if err = r.consume(1); err != nil {
 			return err
 		}
-		v, err := r.value(depth + 1)
+		var v any
+		if obj.typeID == queryResultID && index == 0 && r.operationResult && !r.validateOnly {
+			v, err = r.queryResultKey(depth + 1)
+		} else {
+			v, err = r.value(depth + 1)
+		}
 		if err != nil {
 			return err
 		}

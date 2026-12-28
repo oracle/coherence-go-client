@@ -165,11 +165,12 @@ int32(0), int64(1))` matches a Java Integer zero or a Long one. An empty
 operand list matches every collection for `ContainsAll` and none for
 `ContainsAny`.
 
-`Like` uses no escape character. `LikeWithEscape` takes a single Go rune that
-fits in a non-surrogate Java char. Zero disables escaping and `'0'` means the
-literal digit. `Regex` takes a Java pattern string. The server evaluates
-patterns. Arbitrary Go callbacks, Java PredicateFilter and UniversalExtractor
-arguments have no POF binding.
+`Like` uses no escape character, so the pattern `"0%"` matches `"012"`.
+`LikeWithEscape` takes a single Go rune that fits in a non-surrogate Java
+char. Zero disables escaping. With the digit `'0'` as the escape character,
+`"0%"` matches only a literal percent sign. `Regex` takes a Java pattern
+string. The server evaluates patterns. Arbitrary Go callbacks, Java
+PredicateFilter and UniversalExtractor arguments have no POF binding.
 
 ```go
 owner := extractors.Extract[string]("owner")
@@ -703,7 +704,21 @@ is rejected on that handle. Use stable scalar keys or [fixed-schema
 structs](keys_test.go) whose fields determine their full wire identity.
 Portable readers and writers must be deterministic and lossless. The client
 checks Go equality after a round trip and verifies the exact bytes of keys
-received in pages, bulk results and events.
+received in pages, bulk results, events and similarity search results.
+
+Match the Java writer for every key property. For example, after writing
+the tenant at index 0, use `w.Write(1, id)` for Java `writeLong` and
+`w.WriteObject(1, id)` for Java `writeObject` with a boxed `Long` (Go
+`int64`). At index 1 the primitive writer omits zero and compacts one.
+The boxed writer preserves both as explicit Long values. A reader can
+decode either as the same Go number, but a key must re-encode exactly or
+the client returns `pof.ErrUnsupported`. Ordinary values retain their
+existing decoding behavior.
+
+The [nine key frames](testdata/key-identity.hex) cover both writers for
+0, 1, 42 and 9007199254740993, plus boxed null. To reproduce them, run
+[KeyIdentityFixtures.java](https://github.com/oracle/coherence-py-client/blob/883be59855bd660fa1ddfd07e61530faf0c340df/tests/fixtures/pof/KeyIdentityFixtures.java)
+with the CE classpath below and compare its output with the checked-in file.
 
 POF rejects pointers, slices, evolving records, interface fields, NaN,
 negative zero, missing or null keys and duplicate encoded bulk keys. A
@@ -805,8 +820,10 @@ Use `pof.ReadOptional[string]` to distinguish an empty string from a null or
 absent value. On write, pass a `*string` to match Java `writeString`. A nil
 string pointer writes null at the first property and omits it at later indexes.
 Passing an untyped `nil` matches `writeObject(index, null)` and always writes a
-null marker. The first primitive property is explicit. Later typed writes
-omit integer zero and false, and compact true and small integers.
+null marker. The first primitive property is explicit. Later primitive
+writes omit integer zero and false, and compact true and small integers.
+`WriteObject` always writes an explicit property, including zero, false
+and null. Both methods share the same increasing sequence of indexes.
 
 These Java encoding rules apply to both registration methods. They can change
 the bytes of a portable key written by the initial Go POF implementation,

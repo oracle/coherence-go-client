@@ -266,6 +266,23 @@ func (r *reader) document(obj object) (DocumentChunk, error) {
 	return d, nil
 }
 
+// SimpleQueryResult property 0 identifies a cache entry. Decode it with the
+// ordinary key bindings, preserving the enclosing reader's depth and budget.
+func (r *reader) queryResultKey(depth int) (any, error) {
+	start := r.data
+	r.operationResult = false
+	key, err := r.value(depth)
+	r.operationResult = true
+	if err != nil {
+		return nil, err
+	}
+	root := start[:len(start)-len(r.data)]
+	if err = NewKeySerializer[any](r.codec).validateRoot(key, root); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
 func (c *Codec) queryResult(obj object) (QueryResult, error) {
 	f := obj.fields
 	if obj.version != 0 || (len(f) != 2 && len(f) != 3) || f[0].index != 0 || f[len(f)-1].index != 2 {
@@ -285,20 +302,9 @@ func (c *Codec) queryResult(obj object) (QueryResult, error) {
 			return QueryResult{}, errInvalid
 		}
 	}
-	// A compact integer cannot identify the original boxed key type.
-	if _, ok := f[0].value.(compactInt); ok {
-		return QueryResult{}, errInvalid
-	}
-	key, err := c.resultValue(f[0].value)
-	if err != nil {
-		return QueryResult{}, err
-	}
-	if err = NewKeySerializer[any](c).check(key); err != nil {
-		return QueryResult{}, err
-	}
 	value, err := c.resultValue(f[len(f)-1].value)
 	if err != nil {
 		return QueryResult{}, err
 	}
-	return QueryResult{Key: key, Distance: distance, Value: value}, nil
+	return QueryResult{Key: f[0].value, Distance: distance, Value: value}, nil
 }

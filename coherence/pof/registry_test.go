@@ -76,6 +76,31 @@ func TestRegisteredKey(t *testing.T) {
 	wg.Wait()
 }
 
+func TestWriteObject(t *testing.T) {
+	var w Writer
+	w.Write(0, "west")
+	w.WriteObject(1, int64(0))
+	w.WriteObject(2, int32(1))
+	w.WriteObject(3, false)
+	w.WriteObject(4, true)
+	w.WriteObject(5, (*string)(nil))
+	w.WriteObject(6, nil)
+	w.Write(7, int32(0)) // primitive zero is still omitted
+	want := []any{"west", int64(0), int32(1), false, true, nil, nil}
+	if w.err != nil || len(w.obj.fields) != len(want) {
+		t.Fatalf("properties %v: %v", w.obj.fields, w.err)
+	}
+	for i, field := range w.obj.fields {
+		if int(field.index) != i || field.value != want[i] {
+			t.Fatalf("property %d: %+v, want %#v", i, field, want[i])
+		}
+	}
+	w.WriteObject(7, int32(1))
+	if w.err == nil {
+		t.Fatal("reused index of omitted primitive")
+	}
+}
+
 func TestLongPropertyEncoding(t *testing.T) {
 	var registry Registry
 	if err := Register(&registry, 10001, 0, writeKey, readKey); err != nil {

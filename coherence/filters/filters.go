@@ -146,7 +146,8 @@ func In[V any](extractor extractors.ValueExtractor[any, V], values []V) Filter {
 
 // Like creates a filter that compares the result of a method invocation based on the provided
 // property with a value for pattern match. A pattern can include regular characters
-// and wildcard characters '_' and '%'.
+// and wildcard characters '_' and '%'. Like disables escaping, so '0' is
+// an ordinary digit. Use LikeWithEscape to choose an escape character.
 //
 // During pattern matching, regular characters must exactly match the
 // characters in an evaluated string. Wildcard character '_' (underscore) can
