@@ -274,13 +274,13 @@ func TestFutureContainerBudgets(t *testing.T) {
 	s := accountCodec(t)
 	// Root + owner + future field + logical slots use the whole budget, even
 	// when a sparse array has no populated positions.
-	for _, tag := range []int64{tSparseArray, tUniformArray} {
+	for _, tag := range []int64{tSparseArray, tUniformSparseArray, tUniformArray, tUniformCollection} {
 		record := appendPacked(fromHex(t, "15929c0103004e0341646102"), tag)
-		if tag == tUniformArray {
+		if tag != tSparseArray {
 			record = appendPacked(record, tInt64)
 		}
 		record = appendPacked(record, maxItems-3)
-		if tag == tSparseArray {
+		if tag == tSparseArray || tag == tUniformSparseArray {
 			record = appendPacked(record, -1)
 		} else {
 			record = append(record, make([]byte, maxItems-3)...)

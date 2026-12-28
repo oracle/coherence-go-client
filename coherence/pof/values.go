@@ -11,6 +11,23 @@ import (
 	"math"
 )
 
+// Character is one BMP code point excluding UTF-16 surrogates.
+// Use []uint16 for a Java char[] containing arbitrary code units.
+type Character rune
+
+// ObjectArray is a Java Object[] with individually tagged elements.
+// Use []any for a collection.
+type ObjectArray []any
+
+// SparseArray stores strictly increasing indexes in [0, Length). A Field
+// with a nil value differs from an omitted index. ElementType zero selects
+// individually tagged entries, including explicit nulls.
+type SparseArray struct {
+	Length      int32
+	Entries     []Field
+	ElementType UniformType
+}
+
 // Octet is a single POF byte (0..255), distinct from a byte array.
 type Octet byte
 
@@ -18,7 +35,7 @@ type Octet byte
 type Binary []byte
 
 // Map preserves POF entry order and key widths. Keys may be nil, strings,
-// booleans, boxed numbers, or Binary. Duplicate wire keys are rejected.
+// booleans, characters, boxed numbers, or Binary. Duplicate wire keys are rejected.
 type Map []MapEntry
 
 // MapEntry is one key/value pair in a Map.
@@ -54,8 +71,7 @@ func Encode(value any) (RawValue, error) {
 }
 
 // Decode reads an owned frame as data, preserving explicit compact constants
-// and unbound application records. Some wire forms (for example decimals)
-// can be forwarded with RawValue without having an application binding.
+// and unbound application records.
 func Decode(frame RawValue) (any, error) {
 	if len(frame.frame) == 0 {
 		return nil, errFraming
@@ -112,7 +128,7 @@ type mapKeys map[string]struct{}
 
 func (seen mapKeys) add(key any, frame []byte) error {
 	switch key.(type) {
-	case nil, bool, int, int16, int32, int64, BigInteger, Octet, float32, float64, Binary, string:
+	case nil, bool, int, int16, int32, int64, BigInteger, Octet, Character, float32, float64, Binary, string:
 	default:
 		return fmt.Errorf("%w: expected scalar POF map key", ErrUnsupported)
 	}
@@ -133,7 +149,17 @@ func (Compact) MarshalJSON() ([]byte, error)  { return explicitJSON() }
 func (Map) MarshalJSON() ([]byte, error)      { return explicitJSON() }
 func (UserType) MarshalJSON() ([]byte, error) { return explicitJSON() }
 
-func (BigInteger) MarshalJSON() ([]byte, error) { return explicitJSON() }
-func (Date) MarshalJSON() ([]byte, error)       { return explicitJSON() }
-func (Time) MarshalJSON() ([]byte, error)       { return explicitJSON() }
-func (Timestamp) MarshalJSON() ([]byte, error)  { return explicitJSON() }
+func (BigInteger) MarshalJSON() ([]byte, error)        { return explicitJSON() }
+func (Date) MarshalJSON() ([]byte, error)              { return explicitJSON() }
+func (Time) MarshalJSON() ([]byte, error)              { return explicitJSON() }
+func (Timestamp) MarshalJSON() ([]byte, error)         { return explicitJSON() }
+func (Character) MarshalJSON() ([]byte, error)         { return explicitJSON() }
+func (BigDecimal) MarshalJSON() ([]byte, error)        { return explicitJSON() }
+func (YearMonthInterval) MarshalJSON() ([]byte, error) { return explicitJSON() }
+func (TimeInterval) MarshalJSON() ([]byte, error)      { return explicitJSON() }
+func (DayTimeInterval) MarshalJSON() ([]byte, error)   { return explicitJSON() }
+func (ObjectArray) MarshalJSON() ([]byte, error)       { return explicitJSON() }
+func (SparseArray) MarshalJSON() ([]byte, error)       { return explicitJSON() }
+func (UniformCollection) MarshalJSON() ([]byte, error) { return explicitJSON() }
+func (UniformArray) MarshalJSON() ([]byte, error)      { return explicitJSON() }
+func (UniformMap) MarshalJSON() ([]byte, error)        { return explicitJSON() }

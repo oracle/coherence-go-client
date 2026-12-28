@@ -53,9 +53,8 @@ func (b BigInteger) BigInt() *big.Int {
 
 func (b BigInteger) String() string { return b.BigInt().String() }
 
-func (w *writer) bigInteger(b BigInteger) {
-	w.packed(tInt128)
-	n := b.BigInt()
+// packedInteger consumes a private copy of the coefficient.
+func (w *writer) packedInteger(n *big.Int) {
 	var first byte
 	if n.Sign() < 0 {
 		first = 0x40

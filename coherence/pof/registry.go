@@ -49,7 +49,11 @@ func register[T any](registry *Registry, id, version, lastIndex int32, versionab
 	builtin := typ == reflect.TypeFor[RawValue]() || typ == reflect.TypeFor[DocumentChunk]() || typ == reflect.TypeFor[QueryResult]() ||
 		typ == reflect.TypeFor[Compact]() || typ == reflect.TypeFor[UserType]() ||
 		typ == reflect.TypeFor[BigInteger]() || typ == reflect.TypeFor[Date]() ||
-		typ == reflect.TypeFor[Time]() || typ == reflect.TypeFor[Timestamp]()
+		typ == reflect.TypeFor[Time]() || typ == reflect.TypeFor[Timestamp]() ||
+		typ == reflect.TypeFor[BigDecimal]() || typ == reflect.TypeFor[YearMonthInterval]() ||
+		typ == reflect.TypeFor[TimeInterval]() || typ == reflect.TypeFor[DayTimeInterval]() ||
+		typ == reflect.TypeFor[SparseArray]() || typ == reflect.TypeFor[UniformMap]() ||
+		typ == reflect.TypeFor[UniformArray]() || typ == reflect.TypeFor[UniformCollection]()
 	if registry == nil || typ.Kind() != reflect.Struct || builtin || id < 1000 || version < 0 || write == nil || read == nil {
 		return fmt.Errorf("%w: invalid registration for %v (type %d, version %d)", errInvalid, typ, id, version)
 	}

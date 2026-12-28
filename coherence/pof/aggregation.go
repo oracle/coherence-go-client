@@ -90,8 +90,30 @@ func (c *Codec) resultValue(v any) (any, error) {
 		return c.readObject(x, reflect.TypeFor[any]())
 	case compactInt:
 		return int32(x), nil
-	case ResultArray:
-		return x, c.resultItems(x)
+	case BigDecimal:
+		return Decimal{Unscaled: *x.Unscaled.BigInt(), Scale: x.Scale}, nil
+	case ObjectArray:
+		return ResultArray(x), c.resultItems(x)
+	case SparseArray:
+		for i, field := range x.Entries {
+			value, err := c.resultValue(field.Value)
+			if err != nil {
+				return nil, err
+			}
+			x.Entries[i].Value = value
+		}
+		return x, nil
+	case UniformMap:
+		if x.ValueType == 0 {
+			for i, entry := range x.Entries {
+				value, err := c.resultValue(entry.Value)
+				if err != nil {
+					return nil, err
+				}
+				x.Entries[i].Value = value
+			}
+		}
+		return x, nil
 	case []any:
 		return x, c.resultItems(x)
 	case Map:
@@ -121,32 +143,4 @@ func (c *Codec) resultItems(items []any) error {
 		items[i] = item
 	}
 	return nil
-}
-
-// A POF decimal stores a packed signed integer followed by a packed scale.
-// Bound the unscaled value before creating a rational or allocating powers of ten.
-func (r *reader) decimal(tag int32) (Decimal, error) {
-	digits, maximum := 7, int32(96)
-	switch tag {
-	case tDecimal64:
-		digits, maximum = 16, 384
-	case tDecimal128:
-		digits, maximum = 34, 6144
-	}
-	coefficient, err := r.int128()
-	if err != nil {
-		return Decimal{}, err
-	}
-	var word big.Int
-	if len(word.Abs(&coefficient).Text(10)) > digits {
-		return Decimal{}, errInvalid
-	}
-	scale, err := r.int32()
-	if err != nil {
-		return Decimal{}, err
-	}
-	if scale < 1-maximum || scale > maximum {
-		return Decimal{}, errInvalid
-	}
-	return Decimal{Unscaled: coefficient, Scale: scale}, nil
 }
