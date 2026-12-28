@@ -269,6 +269,30 @@ java -cp "$work:$cp" grpc.client.interop.ComparatorFixtures > comparator.hex
 java -cp "$work:$cp" grpc.client.interop.BetweenFixtures > between.hex
 ```
 
+### Verifying ordered indexes
+
+[The live test](index_live_test.go) checks natural ordering and a scalar
+`Safe` comparator on maps and caches. It exercises Integer identity, Account
+balance equality using adjacent Longs above the Integer range, and an owner
+range with duplicate values. A separate JSON session runs QueryRecorder
+against the same cache and scope because the Go POF codec has no binding
+for the plan result. The original session manages the index, writes entries
+and verifies the exact keys returned by each predicate.
+
+[The recorder checks](../internal/indexcheck/recorder.go) inspect every
+partial result before adding the index, after adding it, after updating
+a nonmatching entry to match and after removal. EXPLAIN checks index
+metadata. TRACE also checks how many candidates the lookup retained.
+Each ordered lookup must narrow five keys to three, then four after the
+update. With no index, all five keys must reach the next stage. A separate
+entry scan can produce the right keys even when an index is ineffective,
+so its counts are excluded. Coherence may merge equivalent partial results.
+
+[The standalone tests](../e2e/standalone/index_test.go) also check a real
+unordered index. An absent index and an unordered one both report
+`ordered=false`. The lookup must name a Simple or Partitioned index only
+when one is installed.
+
 ### Key extraction and POF paths
 
 Use `extractors.Key[string]()` to select a string key or
@@ -723,7 +747,7 @@ Run both suites from the repository root.
 
 ```sh
 go test -race ./internal/pofvectors ./coherence/pof
-go -C test test -race ./pof/...
+go -C test test -race ./internal/indexcheck ./pof/...
 ```
 
 To supply a Java peer with independently generated frames, choose an output file
@@ -910,7 +934,8 @@ frames, undecorated storage bytes and per-member application codec counts.
 Matching POF requires zero hooks. Java storage must show the expected
 conversion hooks. The independent Go driver rejects a protocol mismatch.
 
-The last record lists the required passing tests. The runner requires
+The last record lists the required passing tests, including
+[`TestLiveOrderedIndexes`](#verifying-ordered-indexes). The runner requires
 `TestLiveVectors` on every gRPC line except CE 14.1.2. Other checks include a separate
 POF session whose Account reader expects a string for Java's Long property.
 It must negotiate successfully and fail when reading a Java-written value.
