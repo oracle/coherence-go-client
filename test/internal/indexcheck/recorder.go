@@ -32,23 +32,54 @@ const (
 // Check observes the plan using JSON, then checks the actual keys through the
 // original handle. An empty property name selects the identity extractor.
 func Check[K cmp.Ordered, V any](ctx context.Context, source, observer coherence.NamedMap[K, V], predicate filters.Filter, property string, state State, total int, want ...K) error {
+	cost, err := Observe(ctx, source, observer, predicate, property, state, total, want...)
+	if err != nil {
+		return err
+	}
+	return cost.Check(state, len(want))
+}
+
+// Cost separates the recorder's lookup from any subsequent entry scan.
+type Cost struct {
+	Retained    int
+	Scanned     int
+	ScanMatches int
+}
+
+// Check requires the lookup itself to narrow an indexed query.
+func (c Cost) Check(state State, matched int) error {
+	if state != Absent && c != (Cost{Retained: matched}) {
+		return fmt.Errorf("lookup %+v, want %d without a scan", c, matched)
+	}
+	return nil
+}
+
+// Observe verifies both plans' metadata and the exact keys. The caller
+// must check the lookup and scan counts against the expected distribution.
+func Observe[K cmp.Ordered, V any](ctx context.Context, source, observer coherence.NamedMap[K, V], predicate filters.Filter, property string, state State, total int, want ...K) (Cost, error) {
+	var cost Cost
 	opts := observer.GetSession().GetOptions()
 	if observer.Name() != source.Name() || opts.Scope != source.GetSession().GetOptions().Scope || opts.Format != "json" {
-		return fmt.Errorf("expected a JSON observer of the same cache and scope")
+		return Cost{}, fmt.Errorf("expected a JSON observer of the same cache and scope")
 	}
 	for _, kind := range []string{aggregators.Explain, aggregators.Trace} {
 		record, err := coherence.AggregateFilter(ctx, observer, predicate, aggregators.QueryRecorder(kind))
 		if err != nil {
-			return fmt.Errorf("%s: %w", kind, err)
+			return Cost{}, fmt.Errorf("%s: %w", kind, err)
 		}
 		data, err := json.Marshal(record)
 		if err != nil {
-			return err
+			return Cost{}, err
 		}
-		if err = validate(data, kind, property, state, total, len(want)); err != nil {
-			return fmt.Errorf("%s %q (%s): %w\n%s", kind, property, state, err, data)
+		if err = inspect(data, kind, property, state, total, &cost); err != nil {
+			return Cost{}, fmt.Errorf("%s %q (%s): %w\n%s", kind, property, state, err, data)
 		}
 	}
+	return cost, CheckKeys(ctx, source, predicate, want...)
+}
+
+// CheckKeys issues an ordinary query independently of QueryRecorder.
+func CheckKeys[K cmp.Ordered, V any](ctx context.Context, source coherence.NamedMap[K, V], predicate filters.Filter, want ...K) error {
 	var got []K
 	for key, err := range coherence.StreamKeys(ctx, source, predicate) {
 		if err != nil {
@@ -60,7 +91,7 @@ func Check[K cmp.Ordered, V any](ctx context.Context, source, observer coherence
 	expected := slices.Clone(want)
 	slices.Sort(expected)
 	if !slices.Equal(got, expected) {
-		return fmt.Errorf("%q (%s): keys %v, want %v", property, state, got, expected)
+		return fmt.Errorf("keys %v, want %v", got, expected)
 	}
 	return nil
 }
@@ -94,7 +125,7 @@ type step struct {
 	KeySetSizePost     *int
 }
 
-func validate(data []byte, kind, property string, state State, total, matched int) error {
+func inspect(data []byte, kind, property string, state State, total int, cost *Cost) error {
 	var plan struct {
 		Type    struct{ Enum string }
 		Results []struct{ Steps []step }
@@ -105,11 +136,12 @@ func validate(data []byte, kind, property string, state State, total, matched in
 	if plan.Type.Enum != kind || len(plan.Results) == 0 {
 		return fmt.Errorf("expected nonempty %s results", kind)
 	}
-	// Coherence merges equivalent partials and omits empty ones. Count each
-	// matching lookup step once, excluding any subsequent entry scan.
-	var before, after int
+	// Coherence merges equivalent partials and omits empty ones. A single
+	// predicate has one lookup per partial and may have a residual scan.
+	var before int
 	for i, part := range plan.Results {
-		found := false
+		found, scanned := false, false
+		var retained int
 		for _, s := range part.Steps {
 			used := false
 			for _, l := range s.IndexLookupRecords {
@@ -122,7 +154,20 @@ func validate(data []byte, kind, property string, state State, total, matched in
 				used = true
 			}
 			if !used {
+				if kind == aggregators.Trace {
+					if !found || scanned || len(s.IndexLookupRecords) != 0 ||
+						s.KeySetSizePre == nil || *s.KeySetSizePre != retained ||
+						s.KeySetSizePost == nil || *s.KeySetSizePost < 0 || *s.KeySetSizePost > retained {
+						return fmt.Errorf("partial %d: invalid residual scan", i)
+					}
+					scanned = true
+					cost.Scanned += retained
+					cost.ScanMatches += *s.KeySetSizePost
+				}
 				continue
+			}
+			if found {
+				return fmt.Errorf("partial %d: repeated lookup", i)
 			}
 			found = true
 			if s.KeySetSizePre == nil || *s.KeySetSizePre < 0 || *s.KeySetSizePre > total-before {
@@ -137,7 +182,8 @@ func validate(data []byte, kind, property string, state State, total, matched in
 				if state == Absent && *s.KeySetSizePost != *s.KeySetSizePre {
 					return fmt.Errorf("partial %d: reduced candidates without an index", i)
 				}
-				after += *s.KeySetSizePost
+				retained = *s.KeySetSizePost
+				cost.Retained += retained
 			}
 		}
 		if !found {
@@ -146,9 +192,6 @@ func validate(data []byte, kind, property string, state State, total, matched in
 	}
 	if before != total {
 		return fmt.Errorf("lookup started with %d candidates, want %d", before, total)
-	}
-	if kind == aggregators.Trace && state != Absent && after != matched {
-		return fmt.Errorf("lookup retained %d candidates, want %d", after, matched)
 	}
 	return nil
 }

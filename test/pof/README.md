@@ -293,6 +293,51 @@ unordered index. An absent index and an unordered one both report
 `ordered=false`. The lookup must name a Simple or Partitioned index only
 when one is installed.
 
+### Ordered indexes during primary transfer
+
+[The transfer test](index_transfer_test.go) uses the S2 mappings in a fresh
+cluster. The first storage JVM hosts gRPC. A second JVM joins the two cache
+services only after setup. Four readers keep checking the exact keys from
+balance equality and range queries on retained indexes during redistribution.
+The [Java peer](IndexMember.java) records primary transfer commits. Each
+`transfer-v*.jsonl` report counts the client query intervals containing a
+commit notification on the same service and host. Timing describes overlap
+at the client boundary. It cannot locate the query within a server operation.
+
+Both members must agree on all 257 primary and backup assignments and
+ownership versions, with 128 and 129 primaries and a distinct backup for
+each partition. The test rechecks ownership at the end. It waits for each
+member's **owned** indexes to finish building and checks the index across
+all its partition maps separately.
+
+For each client format and storage format, the test compares four caches of
+32 Accounts with the same keys and balances. All use an ordered `Safe`
+comparator. The retained index and writes-only controls must narrow the
+candidate set to eight equality matches, sixteen range matches and nine
+equality matches after an update. Removal must leave no index. All cases
+require exact query results throughout.
+
+[Java #244](https://github.com/oracle/coherence/issues/244) affects two
+histories. Removing the last index or issuing one unindexed equality query
+before the join can leave empty partition maps on the original member.
+When it reports a partial unscoped index after registration, TRACE must
+account for exactly that member's rows in a separate entry scan. The test
+derives the expected counts from actual key ownership. A partial index on
+owned partitions, a scan on the new member or incorrect keys fails the
+check. A residual TRACE scan by itself does not establish how the ordinary
+query executed.
+
+To run just this investigation, use the `live` and `work` variables from
+[the split-member instructions](#reproducing-the-split-member-checks).
+Set `GO_INDEX_STRICT=1` when qualifying a server fix to require complete
+indexes and full lookup reduction for all four histories.
+
+```sh
+for protocol in 0 1; do
+  python3 -B test/pof/interop.py "$live" "$work/cp" "$protocol" --transfer-only || exit 1
+done
+```
+
 ### Key extraction and POF paths
 
 Use `extractors.Key[string]()` to select a string key or
