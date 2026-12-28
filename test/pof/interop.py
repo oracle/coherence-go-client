@@ -133,7 +133,7 @@ def main():
             required = {"TestLivePOF", "TestLiveRawValues", "TestJavaSnapshotBarrier", "TestJavaKeyExchange",
                         "TestJavaAccountExample", "TestLivePOFEvolution", "TestLivePOFExpiry",
                         "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLivePathControls",
-                        "TestLiveQueryParity", "TestLiveAggregators",
+                        "TestLiveQueryParity", "TestLiveOrderedIndexes", "TestLiveAggregators",
                         "TestLiveProcessors", "TestLiveNearPOF", "TestLiveValueTypes",
                         "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
             if not args.ce.startswith("14.1.2-"):
