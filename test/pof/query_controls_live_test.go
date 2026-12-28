@@ -140,3 +140,68 @@ func TestLiveQueryControls(t *testing.T) {
 		})
 	}
 }
+
+// The default escape is NUL (disabled). The digit '0' is a real escape
+// only when selected explicitly, so the first four queries differ.
+func TestLiveLike(t *testing.T) {
+	address := os.Getenv("GO_POF_TEST_ADDRESS")
+	if address == "" {
+		t.Skip("requires the split-member Java fixture")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	id := extractors.Identity[string]()
+	tests := []struct {
+		name   string
+		filter filters.Filter
+		want   []string
+	}{
+		{"prefix", filters.Like(id, "0%", false), []string{"0", "0%", "012", "0A", "0_", "0a"}},
+		{"single", filters.Like(id, "0_", false), []string{"0%", "0A", "0_", "0a"}},
+		{"percent", filters.LikeWithEscape(id, "0%", '0', false), []string{"%"}},
+		{"underscore", filters.LikeWithEscape(id, "0_", '0', false), []string{"_"}},
+		{"case", filters.Like(id, "0a", false), []string{"0a"}},
+		{"ignore-case", filters.Like(id, "0a", true), []string{"0A", "0a"}},
+		{"escape-case", filters.LikeWithEscape(id, "a!_%", '!', true), []string{"A_0"}},
+		{"unicode", filters.LikeWithEscape(id, "a£%%", '£', false), []string{"a%1"}},
+	}
+	rows := make(map[string]string)
+	for _, v := range []string{"0", "012", "0A", "0a", "0%", "0_", "%", "_", "A_0", "a%1", "Abc"} {
+		rows[v] = v
+	}
+	for _, format := range []string{"json", "pof"} {
+		s, err := coherence.NewSession(ctx, coherence.WithAddress(address), coherence.WithPlainText(), coherence.WithFormat(format))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.Close)
+		checkNegotiated(t, s, format)
+		for _, store := range []string{"pof", "java"} {
+			t.Run(format+"/"+store, func(t *testing.T) {
+				cache, err := coherence.GetNamedCache[string, string](s, store+"-like-"+uuid.NewString())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer cache.Release()
+				if err = cache.PutAll(ctx, rows); err != nil {
+					t.Fatal(err)
+				}
+				for _, tc := range tests {
+					t.Run(tc.name, func(t *testing.T) {
+						var got []string
+						for key, err := range coherence.StreamKeys(ctx, cache, tc.filter) {
+							if err != nil {
+								t.Fatal(err)
+							}
+							got = append(got, key)
+						}
+						slices.Sort(got)
+						if !slices.Equal(got, tc.want) {
+							t.Fatalf("got %v, want %v", got, tc.want)
+						}
+					})
+				}
+			})
+		}
+	}
+}

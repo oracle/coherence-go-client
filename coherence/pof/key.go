@@ -65,17 +65,26 @@ func (s KeySerializer[K]) Deserialize(data []byte) (*K, error) {
 	if key == nil {
 		return nil, fmt.Errorf("%w: missing or null key", ErrUnsupported)
 	}
-	if err = s.check(*key); err != nil {
+	if err = s.validateRoot(*key, data[1:]); err != nil {
 		return nil, err
-	}
-	canonical, err := s.values.Serialize(*key)
-	if err != nil {
-		return nil, err
-	}
-	if !bytes.Equal(canonical, data) {
-		return nil, fmt.Errorf("%w: non-canonical %T key", ErrUnsupported, *key)
 	}
 	return key, nil
+}
+
+// Embedded keys use the same POF root as standalone keys, without the
+// external framing byte. Compare with the original bytes before returning.
+func (s KeySerializer[K]) validateRoot(key K, root []byte) error {
+	if err := s.check(key); err != nil {
+		return err
+	}
+	canonical, err := marshalRawWithCodec(key, s.values.codec)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(canonical, root) {
+		return fmt.Errorf("%w: non-canonical %T key", ErrUnsupported, key)
+	}
+	return nil
 }
 
 func (s KeySerializer[K]) check(key K) error {
