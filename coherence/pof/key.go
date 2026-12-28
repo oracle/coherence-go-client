@@ -13,6 +13,65 @@ import (
 	"reflect"
 )
 
+// BinaryKey is the comparable form of a Java Binary key. Its underlying
+// string holds arbitrary bytes, without a character encoding.
+type BinaryKey string
+
+// FloatKey represents the Java floating-point keys for which native Go
+// equality would merge distinct keys or fail to find a key in a map.
+// Use ordinary float32 and float64 for all other keys, including +0.
+type FloatKey uint8
+
+// Special boxed Float and Double key identities.
+const (
+	Float32NegativeZero FloatKey = iota + 1
+	Float64NegativeZero
+	Float32NaN
+	Float64NaN
+)
+
+func (BinaryKey) MarshalJSON() ([]byte, error) { return explicitJSON() }
+func (FloatKey) MarshalJSON() ([]byte, error)  { return explicitJSON() }
+
+func (k FloatKey) scalar() (any, error) {
+	switch k {
+	case Float32NegativeZero:
+		return math.Float32frombits(1 << 31), nil
+	case Float64NegativeZero:
+		return math.Float64frombits(1 << 63), nil
+	case Float32NaN:
+		return math.Float32frombits(0x7fc00000), nil
+	case Float64NaN:
+		return math.Float64frombits(0x7ff8000000000000), nil
+	default:
+		return nil, fmt.Errorf("%w: invalid FloatKey %d", ErrUnsupported, k)
+	}
+}
+
+// Only keys get these comparable representations. validateRoot rejects
+// any NaN payload that differs from Java's canonical boxed encoding.
+func comparableKey(value any) any {
+	switch v := value.(type) {
+	case Binary:
+		return BinaryKey(v)
+	case float32:
+		if math.IsNaN(float64(v)) {
+			return Float32NaN
+		}
+		if v == 0 && math.Signbit(float64(v)) {
+			return Float32NegativeZero
+		}
+	case float64:
+		if math.IsNaN(v) {
+			return Float64NaN
+		}
+		if v == 0 && math.Signbit(v) {
+			return Float64NegativeZero
+		}
+	}
+	return value
+}
+
 // KeySerializer encodes ordinary cache keys with deferred partition resolution.
 // Both proxy versions accept the externally framed key. Integer partition
 // decorations belong to the service's internal Binary representation.
@@ -58,7 +117,7 @@ func (s KeySerializer[K]) Deserialize(data []byte) (*K, error) {
 	if len(data) != 0 && data[0] == 0x0d { // ExternalizableHelper.FMT_IDO
 		return nil, fmt.Errorf("%w: integer-decorated key", ErrUnsupported)
 	}
-	key, err := s.values.Deserialize(data)
+	key, err := s.values.deserialize(data, true)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +154,7 @@ func (s KeySerializer[K]) check(key K) error {
 		if reflect.TypeFor[K]() != reflect.TypeFor[int]() {
 			return fmt.Errorf("%w: use int32 for an Integer key in an interface", ErrUnsupported)
 		}
-	case string, bool, Octet, BigInteger, int16, int32, int64:
+	case string, bool, Octet, BigInteger, BinaryKey, FloatKey, int16, int32, int64:
 		return nil
 	case float32, float64:
 		if !stableKey(reflect.ValueOf(key)) {

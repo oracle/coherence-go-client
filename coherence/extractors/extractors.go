@@ -219,3 +219,48 @@ func Identity[V any]() ValueExtractor[any, V] {
 	}
 	return ie
 }
+
+// IsViewExtractor reports whether e can be evaluated consistently by a
+// continuous query's filter, event selectors and restricted queries.
+// Key delegates receive the materialized key. Binary navigation instead
+// requires the original entry and specifies its target directly.
+func IsViewExtractor[T, E any](e ValueExtractor[T, E]) bool {
+	switch v := any(e).(type) {
+	case *PofExtractor[E]:
+		return v != nil && v.path.POFControl().ID != 0 && v.POFControl().ID != 0
+	case *keyExtractor[E]:
+		return v != nil && viewProperty(v.Extractor)
+	default:
+		return viewProperty(v)
+	}
+}
+
+func viewProperty(e any) bool {
+	if chain, ok := e.(interface{ viewChain() bool }); ok {
+		return chain.viewChain()
+	}
+	return viewStep(e)
+}
+
+func viewStep(e any) bool {
+	part, ok := e.(interface{ viewStep() bool })
+	return ok && part.viewStep()
+}
+
+func (e *identityExtractor[T, E]) viewStep() bool { return e != nil }
+
+func (e *universalExtractor[T, E]) viewStep() bool {
+	return e != nil && strings.TrimSpace(e.Name) != "" && !strings.ContainsAny(e.Name, "()")
+}
+
+func (e *compositeExtractor[T, E]) viewChain() bool {
+	if e == nil || e.Type != chainedExtractorType || len(e.Extractors) == 0 {
+		return false
+	}
+	for _, part := range e.Extractors {
+		if !viewStep(part) {
+			return false
+		}
+	}
+	return true
+}

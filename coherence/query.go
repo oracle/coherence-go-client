@@ -160,73 +160,74 @@ func ReconcileEntries[K comparable, V any](ctx context.Context, source NamedMap[
 	if predicate == nil {
 		predicate = filters.Always()
 	}
-	want, unique, restrict, err := bc.reconciliationKeys(ctx, keys)
+	plan, err := bc.reconciliationKeys(ctx, keys)
 	if err != nil {
 		return nil, err
 	}
-	if len(unique) > 0 {
-		if err := bc.ensureClientConnectionContext(ctx); err != nil {
-			return nil, err
-		}
+	result := make(map[K]V, len(plan.order))
+	if len(plan.order) == 0 {
+		return result, nil
 	}
-	result := make(map[K]V, len(unique))
-	collect := func(k, v []byte) error {
-		if err := ctx.Err(); err != nil {
+	frozen, err := bc.session.freezePredicate(predicate)
+	if err != nil {
+		return nil, err
+	}
+	if err := bc.ensureClientConnectionContext(ctx); err != nil {
+		return nil, err
+	}
+	query := func(ctx context.Context, frame []byte, emit func([]byte, []byte) error) error {
+		return bc.queryEntries(ctx, frame, nil, emit)
+	}
+	err = bc.readRepairs(ctx, frozen, plan, query, func(raw string, v []byte) error {
+		value, err := bc.valueSerializer.Deserialize(v)
+		if err != nil {
 			return err
 		}
-		return bc.collectMatch(want, result, k, v)
-	}
-	const batchSize = 256
-	for len(unique) > 0 {
-		filter := predicate
-		if restrict {
-			n := min(len(unique), batchSize)
-			filter = filters.InKeySet(predicate, unique[:n]...)
-			unique = unique[n:]
-		} else {
-			unique = nil
+		var matched V
+		if value != nil {
+			matched = *value
 		}
-		data, err := bc.session.serializeControl(filter)
-		if err != nil {
-			return nil, err
-		}
-		if err = bc.queryEntries(ctx, data, nil, collect); err != nil {
-			return nil, err
-		}
-	}
-	if err := ctx.Err(); err != nil {
+		result[plan.want[raw]] = matched
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	return result, nil
 }
 
-func (bc *baseClient[K, V]) reconciliationKeys(ctx context.Context, keys []K) (map[string]K, []K, bool, error) {
-	want := make(map[string]K, len(keys))
-	unique := make([]K, 0, len(keys))
-	restrict := true
+type repairPlan[K comparable] struct {
+	want     map[string]K
+	order    []string
+	restrict bool
+}
+
+func (bc *baseClient[K, V]) reconciliationKeys(ctx context.Context, keys []K) (*repairPlan[K], error) {
+	plan := &repairPlan[K]{want: make(map[string]K, len(keys)), order: make([]string, 0, len(keys)), restrict: true}
 	for _, key := range keys {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, false, err
+			return nil, err
 		}
 		data, err := bc.keySerializer.Serialize(key)
 		if err != nil {
-			return nil, nil, false, err
+			return nil, err
 		}
 		decoded, err := bc.keySerializer.Deserialize(data)
 		if err != nil {
-			return nil, nil, false, err
+			return nil, err
 		}
 		if decoded == nil || !reflect.ValueOf(key).Comparable() || *decoded != key {
-			return nil, nil, false, fmt.Errorf("unstable reconciliation key %T", key)
+			return nil, fmt.Errorf("unstable reconciliation key %T", key)
 		}
-		if existing, ok := want[string(data)]; ok {
+		if existing, ok := plan.want[string(data)]; ok {
 			if existing != key {
-				return nil, nil, false, errors.New("ambiguous reconciliation key")
+				return nil, errors.New("ambiguous reconciliation key")
 			}
 			continue
 		}
-		want[string(data)] = key
-		unique = append(unique, key)
+		raw := string(data)
+		plan.want[raw] = key
+		plan.order = append(plan.order, raw)
 		// POF carries the canonical root of every supported key. JSON only
 		// carries a subset reliably inside a filter.
 		if bc.format == "pof" {
@@ -235,43 +236,74 @@ func (bc *baseClient[K, V]) reconciliationKeys(ctx context.Context, keys []K) (m
 		switch any(key).(type) {
 		case string, bool, int32:
 		default:
-			restrict = false
+			plan.restrict = false
 		}
 	}
 
-	return want, unique, restrict, nil
+	return plan, nil
 }
 
-func (bc *baseClient[K, V]) collectMatch(want map[string]K, result map[K]V, k, v []byte) error {
-	if len(k) == 0 || len(v) == 0 {
-		return errors.New("missing reconciliation key or value")
-	}
-	if bc.format == "json" {
-		// The Java and Go JSON writers can escape the same string differently.
-		decoded, err := bc.keySerializer.Deserialize(k)
+// readRepairs uses one filtered scan only when a key cannot be expressed
+// in a restriction. A failed or malformed response never triggers a scan.
+// Callers stage the answers privately until every chunk has succeeded.
+func (bc *baseClient[K, V]) readRepairs(ctx context.Context, predicate *viewPredicate,
+	plan *repairPlan[K],
+	query func(context.Context, []byte, func([]byte, []byte) error) error,
+	stage func(string, []byte) error) error {
+	const batchSize = 256
+	order := plan.order
+	for len(order) > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n := len(order)
+		frame := predicate.frame
+		if plan.restrict {
+			n = min(n, batchSize)
+			keys := make([]K, n)
+			for i, raw := range order[:n] {
+				keys[i] = plan.want[raw]
+			}
+			var err error
+			frame, err = bc.session.serializeControl(filters.InKeySet(predicate, keys...))
+			if err != nil {
+				return err
+			}
+		}
+		// Scope validation to this request, even if another chunk of the
+		// same repair also contains dirty keys.
+		pending := make(map[string]bool, n)
+		for _, raw := range order[:n] {
+			pending[raw] = true
+		}
+		err := query(ctx, frame, func(k, v []byte) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if len(k) == 0 || len(v) == 0 {
+				return errors.New("missing reconciliation key or value")
+			}
+			_, raw, err := bc.viewKey(string(k))
+			if err != nil {
+				return err
+			}
+			unseen, ok := pending[raw]
+			if !ok {
+				if plan.restrict {
+					return errors.New("unexpected key in restricted query")
+				}
+				return nil
+			}
+			if !unseen {
+				return errors.New("duplicate reconciliation key")
+			}
+			pending[raw] = false
+			return stage(raw, v)
+		})
 		if err != nil {
 			return err
 		}
-		if decoded == nil {
-			return errors.New("null reconciliation key")
-		}
-		k, err = bc.keySerializer.Serialize(*decoded)
-		if err != nil {
-			return err
-		}
+		order = order[n:]
 	}
-	key, ok := want[string(k)]
-	if !ok {
-		return nil
-	}
-	value, err := bc.valueSerializer.Deserialize(v)
-	if err != nil {
-		return err
-	}
-	var matched V
-	if value != nil {
-		matched = *value
-	}
-	result[key] = matched
-	return nil
+	return ctx.Err()
 }

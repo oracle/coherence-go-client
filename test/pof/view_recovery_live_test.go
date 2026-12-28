@@ -31,6 +31,7 @@ import (
 // view stream. The source stream (including any near cache) remains usable.
 type gapRelay struct {
 	conn                   *grpc.ClientConn
+	observe                func(method string, request bool, frame []byte)
 	sourceReady, interrupt atomic.Bool
 	generation, opened     atomic.Int32
 }
@@ -53,7 +54,13 @@ func (r *gapRelay) forward(_ any, down grpc.ServerStream) error {
 		defer func() { _ = up.CloseSend() }()
 		for {
 			request := &emptypb.Empty{}
-			if down.RecvMsg(request) != nil || up.SendMsg(request) != nil {
+			if down.RecvMsg(request) != nil {
+				return
+			}
+			if r.observe != nil {
+				r.observe(method, true, request.ProtoReflect().GetUnknown())
+			}
+			if up.SendMsg(request) != nil {
 				return
 			}
 		}
@@ -72,6 +79,9 @@ func (r *gapRelay) forward(_ any, down grpc.ServerStream) error {
 		}
 		if view && r.interrupt.Swap(false) {
 			return status.Error(codes.Unavailable, "lost view event")
+		}
+		if r.observe != nil {
+			r.observe(method, false, response.ProtoReflect().GetUnknown())
 		}
 		if err = down.SendMsg(response); err != nil {
 			return err
@@ -93,22 +103,28 @@ func TestLiveCQCRecovery(t *testing.T) {
 	}
 }
 
-func runRecovery(t *testing.T, address, mode, storage string) {
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
-	defer cancel()
+func startGapRelay(t *testing.T, address string, observe func(string, bool, []byte)) (string, *gapRelay) {
+	t.Helper()
 	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = conn.Close() }()
+	t.Cleanup(func() { _ = conn.Close() })
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	relay := &gapRelay{conn: conn}
+	relay := &gapRelay{conn: conn, observe: observe}
 	server := grpc.NewServer(grpc.UnknownServiceHandler(relay.forward))
-	defer server.Stop()
+	t.Cleanup(server.Stop)
 	go func() { _ = server.Serve(l) }()
+	return l.Addr().String(), relay
+}
+
+func runRecovery(t *testing.T, address, mode, storage string) {
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	local, relay := startGapRelay(t, address, nil)
 	format := mode
 	var options []func(*coherence.CacheOptions)
 	if mode == "json-near" {
@@ -123,7 +139,7 @@ func runRecovery(t *testing.T, address, mode, storage string) {
 		checkNegotiated(t, s, format)
 		return s
 	}
-	reader := open(l.Addr().String())
+	reader := open(local)
 	defer reader.Close()
 	peer := open(address)
 	defer peer.Close()

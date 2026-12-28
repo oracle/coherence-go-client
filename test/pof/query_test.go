@@ -240,6 +240,20 @@ func TestFilteredStream(t *testing.T) {
 				t.Fatalf("partial repair: %v %v", got, err)
 			}
 
+			// A key from the first chunk is invalid in the second even if
+			// the first chunk omitted it. A row may appear at most once.
+			for _, second := range []scriptedQuery{
+				{rows: 1, keys: 1, key: `"2"`},
+				{rows: 2, keys: 1, key: `"257"`},
+				{rows: 1, keys: 1, key: `"257"`, reject: true},
+			} {
+				p.queries <- scriptedQuery{rows: 1, keys: 256}
+				p.queries <- second
+				if got, err := coherence.ReconcileEntries(ctx, m, aboveTen(), keys); err == nil || got != nil {
+					t.Fatalf("accepted invalid second chunk %+v: %v %v", second, got, err)
+				}
+			}
+
 			// Non-scalar JSON keys cannot be safely converted by a key-set
 			// filter. Scan the original predicate and retain requested rows only.
 			type record struct{ ID int }

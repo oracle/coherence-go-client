@@ -827,6 +827,8 @@ func validPredicate(f Filter, depth int) bool {
 		return validPredicate(p.Filter, depth+1)
 	case *presentFilter:
 		return true
+	case interface{ viewExtractorOK() bool }:
+		return p.viewExtractorOK()
 	case interface{ predicates() []Filter }:
 		for _, child := range p.predicates() {
 			if !validPredicate(child, depth+1) {
@@ -839,5 +841,8 @@ func validPredicate(f Filter, depth int) bool {
 	}
 }
 
-func (af *arrayOfFilters) predicates() []Filter     { return af.Filters }
-func (*extractorFilter[T, E]) predicates() []Filter { return nil }
+func (af *arrayOfFilters) predicates() []Filter { return af.Filters }
+
+func (ef *extractorFilter[T, E]) viewExtractorOK() bool {
+	return extractors.IsViewExtractor(ef.Extractor)
+}
