@@ -8,23 +8,8 @@ import json
 import os
 import subprocess
 import sys
-import time
 
-from transfer import agreement
-
-
-def wait_for_balance(members):
-    since = time.monotonic()
-    deadline = since + 30
-    previous = None
-    while time.monotonic() < deadline:
-        current = agreement(*members)
-        if current != previous:
-            previous, since = current, time.monotonic()
-        elif current and time.monotonic() - since >= 1:
-            return current
-        time.sleep(.1)
-    raise TimeoutError("both services must agree on 257 primary/backup pairs and versions for 1s")
+from transfer import agreement, wait_for_balance
 
 
 def run_balanced(s2, cp, test, protocol):

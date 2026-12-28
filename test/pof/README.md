@@ -327,25 +327,29 @@ done
 
 [The transfer test](index_transfer_test.go) uses the S2 mappings in a fresh
 cluster. The first storage JVM hosts gRPC. A second JVM joins the two cache
-services only after setup. Four readers keep checking the exact keys from
-balance equality and range queries on retained indexes during redistribution.
+services only after all four readers have completed an equality and a range
+query against retained indexes. They keep checking exact keys during redistribution.
 The [Java peer](IndexMember.java) records primary transfer commits. Each
 `transfer-v*.jsonl` report counts the client query intervals containing a
-commit notification on the same service and host. Timing describes overlap
-at the client boundary. It cannot locate the query within a server operation.
+commit notification on the same service and host. Each series must span a
+commit. The count of individual calls spanning notifications is reported
+separately. Client timing cannot locate the query within a server operation.
 
 Both members must agree on all 257 primary and backup assignments and
-ownership versions, with 128 and 129 primaries and a distinct backup for
-each partition. The test rechecks ownership at the end. It waits for each
-member's **owned** indexes to finish building and checks the index across
-all its partition maps separately.
+ownership versions for one second, with 128 and 129 primaries and a distinct
+backup for each partition. The test rechecks ownership at the end. It waits
+only for each member's **owned** indexes to finish building, then inspects
+the index across all its partition maps. Both members use a
+`PartitionedFilter` to verify the actual primary keys in each cache against
+the distribution predicted by the partitioning strategy.
 
 For each client format and storage format, the test compares four caches of
 32 Accounts with the same keys and balances. All use an ordered `Safe`
 comparator. The retained index and writes-only controls must narrow the
 candidate set to eight equality matches, sixteen range matches and nine
-equality matches after an update. Removal must leave no index. All cases
-require exact query results throughout.
+equality matches after an update. After removal, TRACE must show a scan of
+all 32 entries yielding exactly the nine updated matches. All cases require
+exact query results throughout.
 
 [Java #244](https://github.com/oracle/coherence/issues/244) affects two
 histories. Removing the last index or issuing one unindexed equality query
@@ -357,10 +361,19 @@ owned partitions, a scan on the new member or incorrect keys fails the
 check. A residual TRACE scan by itself does not establish how the ordinary
 query executed.
 
+The [launcher](transfer.py) checks the origin and SHA-256 of the loaded
+`PartitionedCache$TransferControl` class on both JVMs against the selected
+core JAR. Only the four affected class hashes shared with
+[Python #383](https://github.com/oracle/coherence-py-client/pull/383) and
+[JS #245](https://github.com/oracle/coherence-js-client/pull/245) permit
+the specific scan above. All other builds require complete indexes. Each
+report records the class hash, the hash of the agreed ownership snapshot,
+the strict setting and the number of caches showing the known signature.
+
 To run just this investigation, use the `live` and `work` variables from
 [the split-member instructions](#reproducing-the-split-member-checks).
-Set `GO_INDEX_STRICT=1` when qualifying a server fix to require complete
-indexes and full lookup reduction for all four histories.
+Append `--strict-index` or set `GO_INDEX_STRICT=1` when qualifying a server
+fix to require complete indexes even on known affected builds.
 
 ```sh
 for protocol in 0 1; do

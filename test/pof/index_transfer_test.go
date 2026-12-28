@@ -125,9 +125,11 @@ func TestIndexTransfer(t *testing.T) {
 			add(c.source)
 		}
 		t.Run(c.source.Name(), func(t *testing.T) {
+			// The peer verifies both Java class origins, both owned indexes
+			// and both primary key sets before reporting the original owner's
+			// unscoped status. Only a known #244 build can return partial.
 			status := peer(t, "index "+c.source.Name())
-			allowPartial := (c.history == "removed" || c.history == "read") && os.Getenv("GO_INDEX_STRICT") != "1"
-			if status != "complete" && !(status == "partial" && allowPartial) {
+			if status != "complete" && !(status == "partial" && (c.history == "removed" || c.history == "read")) {
 				t.Fatalf("unexpected original member unscoped index: %s", status)
 			}
 			c.check(t, ctx, mask, status, equal, "equal", eq)
@@ -141,9 +143,7 @@ func TestIndexTransfer(t *testing.T) {
 			if err = coherence.RemoveIndex(ctx, c.source, ex); err != nil {
 				t.Fatal(err)
 			}
-			if err = indexcheck.Check(ctx, c.source, c.observer, equal, "balance", indexcheck.Absent, 32, updated...); err != nil {
-				t.Fatal(err)
-			}
+			c.check(t, ctx, mask, "absent", equal, "removed", updated)
 		})
 	}
 }
@@ -163,7 +163,8 @@ func duringJoin(t *testing.T, ctx context.Context, cases []transferCase, equal, 
 		ready.Add(1)
 		done.Go(func() {
 			var times [][2]int64
-			ready.Done()
+			started := sync.OnceFunc(ready.Done)
+			defer started() // also unblock the coordinator on an early query error
 			for {
 				select {
 				case <-stop:
@@ -187,16 +188,24 @@ func duringJoin(t *testing.T, ctx context.Context, cases []transferCase, equal, 
 					return
 				}
 				times = append(times, [2]int64{start, middle}, [2]int64{middle, time.Now().UnixMicro()})
+				started()
 			}
 		})
 	}
 	ready.Wait()
+	if t.Failed() {
+		t.FailNow()
+	}
 	return join()
 }
 
 func (c transferCase) check(t *testing.T, ctx context.Context, mask, status string, f filters.Filter, phase string, want []string) {
 	t.Helper()
-	cost, err := indexcheck.Observe(ctx, c.source, c.observer, f, "balance", indexcheck.Ordered, 32, want...)
+	state := indexcheck.Ordered
+	if phase == "removed" {
+		state = indexcheck.Absent
+	}
+	cost, err := indexcheck.Observe(ctx, c.source, c.observer, f, "balance", state, 32, want...)
 	if err != nil {
 		t.Fatalf("%s: %v", phase, err)
 	}
@@ -208,8 +217,8 @@ func (c transferCase) check(t *testing.T, ctx context.Context, mask, status stri
 		t.Fatal(err)
 	}
 	fmt.Println("TRANSFER", string(data))
-	if status == "complete" {
-		if err = cost.Check(indexcheck.Ordered, len(want)); err != nil {
+	if status != "partial" {
+		if err = cost.Check(state, 32, len(want)); err != nil {
 			t.Fatalf("%s: %v", phase, err)
 		}
 		return
