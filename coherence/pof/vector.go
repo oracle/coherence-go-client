@@ -139,6 +139,10 @@ func (r *reader) vector(id int32, depth int) (any, error) {
 	if depth+1 >= maxDepth {
 		return nil, errLimit
 	}
+	// The raw vector property bypasses reader.value.
+	if r.validateOnly {
+		r.deepest = max(r.deepest, depth+1)
+	}
 	if err := r.consume(1); err != nil {
 		return nil, err
 	}

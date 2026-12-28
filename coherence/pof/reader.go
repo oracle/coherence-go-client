@@ -19,6 +19,7 @@ type reader struct {
 	data            []byte
 	codec           *Codec
 	validateOnly    bool
+	deepest         int // deepest validated value in the current opaque suffix
 	operationResult bool
 	unbound         bool
 	budget
@@ -102,6 +103,9 @@ func (r *reader) value(depth int) (any, error) {
 	if depth >= maxDepth {
 		return nil, errLimit
 	}
+	if r.validateOnly {
+		r.deepest = max(r.deepest, depth)
+	}
 	id, err := r.int32()
 	if err != nil {
 		return nil, err
@@ -127,14 +131,13 @@ func (r *reader) value(depth int) (any, error) {
 		}
 		return r.decimal(id)
 	case tBoolean:
-		v, err := r.int32()
-		if err != nil {
+		return r.boolean()
+	case tInt128:
+		n, err := r.int128()
+		if err != nil || r.validateOnly {
 			return nil, err
 		}
-		if v != 0 && v != 1 {
-			return nil, errInvalid
-		}
-		return v == 1, nil
+		return NewBigInteger(&n)
 	case tInt16:
 		v, err := r.packed(16)
 		return int16(v), err
@@ -171,6 +174,30 @@ func (r *reader) value(depth int) (any, error) {
 		}
 		r.data = r.data[size:]
 		return nil, nil
+	case tDate:
+		return r.date()
+	case tTime:
+		return r.time()
+	case tTimestamp:
+		d, err := r.date()
+		if err != nil {
+			return nil, err
+		}
+		t, err := r.time()
+		if err != nil {
+			return nil, err
+		}
+		return Timestamp{d, t}, nil
+	case tYearMonthInterval, tTimeInterval, tDayTimeInterval:
+		if !r.validateOnly {
+			return nil, &UnsupportedTypeError{id}
+		}
+		return nil, r.skipInterval(id)
+	case tSparseArray:
+		if !r.validateOnly {
+			return nil, &UnsupportedTypeError{id}
+		}
+		return nil, r.skipSparse(depth)
 	case tString:
 		b, err := r.blob()
 		if err != nil {
@@ -271,47 +298,6 @@ func (r *reader) skipValues(n, depth int) error {
 	return nil
 }
 
-func (r *reader) array() (any, error) {
-	id, err := r.int32()
-	if err != nil {
-		return nil, err
-	}
-	switch id {
-	case tOctet:
-		b, err := r.blob()
-		if err != nil {
-			return nil, err
-		}
-		if r.validateOnly {
-			return nil, nil
-		}
-		return bytes.Clone(b), nil
-	case tInt32:
-		n, err := r.count(1)
-		if err != nil {
-			return nil, err
-		}
-		if r.validateOnly {
-			for range n {
-				if _, err := r.int32(); err != nil {
-					return nil, err
-				}
-			}
-			return nil, nil
-		}
-		values := make([]int32, n)
-		for i := range values {
-			values[i], err = r.int32()
-			if err != nil {
-				return nil, err
-			}
-		}
-		return values, nil
-	default:
-		return nil, &UnsupportedTypeError{id}
-	}
-}
-
 func (r *reader) object(id int32, depth int) (any, error) {
 	version, err := r.int32()
 	if err != nil {
@@ -370,6 +356,7 @@ func (r *reader) properties(obj *object, depth int) error {
 				// a caller-owned buffer or re-encode unknown representations.
 				obj.evolution.raw = string(tail[:len(tail)-len(start)])
 				obj.evolution.items = remaining - r.remaining
+				obj.evolution.depth = r.deepest - depth
 			}
 			return nil
 		}
@@ -378,6 +365,7 @@ func (r *reader) properties(obj *object, depth int) error {
 		}
 		if tail == nil && obj.evolution.typeID != 0 && index > obj.evolution.lastIndex {
 			tail, remaining = start, r.remaining
+			r.deepest = depth
 			// Future fields are opaque. Validate their structure without
 			// requiring bindings or invoking nested application readers.
 			r.validateOnly = true
@@ -397,6 +385,35 @@ func (r *reader) properties(obj *object, depth int) error {
 		}
 		if tail == nil && !r.validateOnly {
 			obj.fields = append(obj.fields, property{index, v})
+		}
+		prev = index
+	}
+}
+
+// A sparse array declares its logical size, including holes. Charge that
+// size once and validate only the entries actually present on the wire.
+func (r *reader) skipSparse(depth int) error {
+	n, err := r.int32()
+	if err != nil {
+		return err
+	}
+	if err = r.consume(int(n)); err != nil {
+		return err
+	}
+	prev := int32(-1)
+	for {
+		index, err := r.int32()
+		if err != nil {
+			return err
+		}
+		if index == -1 {
+			return nil
+		}
+		if index <= prev || index >= n {
+			return errInvalid
+		}
+		if _, err = r.value(depth + 1); err != nil {
+			return err
 		}
 		prev = index
 	}

@@ -133,34 +133,12 @@ func (r *reader) decimal(tag int32) (Decimal, error) {
 	case tDecimal128:
 		digits, maximum = 34, 6144
 	}
-	var d Decimal
-	if len(r.data) == 0 {
-		return d, errTruncated
+	coefficient, err := r.int128()
+	if err != nil {
+		return Decimal{}, err
 	}
-	first := r.data[0]
-	r.data = r.data[1:]
-	d.Unscaled.SetUint64(uint64(first & 0x3f))
 	var word big.Int
-	for b, shift := first, uint(6); b&0x80 != 0; shift += 7 {
-		// 10^34 fits in 113 bits.
-		if shift >= 113 {
-			return Decimal{}, errInvalid
-		}
-		if len(r.data) == 0 {
-			return Decimal{}, errTruncated
-		}
-		b = r.data[0]
-		r.data = r.data[1:]
-		if b == 0 {
-			return Decimal{}, errInvalid
-		}
-		word.SetUint64(uint64(b & 0x7f))
-		d.Unscaled.Or(&d.Unscaled, word.Lsh(&word, shift))
-	}
-	if first&0x40 != 0 {
-		d.Unscaled.Not(&d.Unscaled)
-	}
-	if len(word.Abs(&d.Unscaled).Text(10)) > digits {
+	if len(word.Abs(&coefficient).Text(10)) > digits {
 		return Decimal{}, errInvalid
 	}
 	scale, err := r.int32()
@@ -170,6 +148,5 @@ func (r *reader) decimal(tag int32) (Decimal, error) {
 	if scale < 1-maximum || scale > maximum {
 		return Decimal{}, errInvalid
 	}
-	d.Scale = scale
-	return d, nil
+	return Decimal{Unscaled: coefficient, Scale: scale}, nil
 }

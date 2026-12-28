@@ -125,8 +125,8 @@ queued events. No server event replay is assumed.
   nonnegative versions and increasing property indexes. Missing properties
   read as their zero value. Ordinary registrations reject newer data versions.
   Keep property indexes and wire types stable across Go renames and reordering.
-  Map decimal, time and application-specific types explicitly to supported
-  property types agreed with the Java reader.
+  Use explicit calendar types for POF date and time fields. Map other
+  application-specific values to types agreed with the Java reader.
 * A raw root is limited to 16 MiB, 65,536 items and 64 levels. The transport
   may impose lower limits. Typed reads return nil for both missing bytes
   and POF null. Use `pof.RawValue` to preserve a present null frame.
@@ -620,14 +620,19 @@ Expected SHA-256 is `dfa95c1005fe58f8231c5270a18ce2eb7ec19a5fd7d9d8dafd49005165b
 ## POF value types
 
 Use Go's concrete types to choose the Java width. The same choice applies to
-cache keys, values, comparison operands and nested collections.
+values, comparison operands and nested collections. Only stable types
+can be [cache keys](#cache-keys).
 
 | Go value | Java representation |
 | --- | --- |
 | `int16(1)`, `int32(1)`, `int64(1)` | Short, Integer, Long |
 | `float32(1)`, `float64(1)` | Float, Double, including whole numbers |
 | `pof.Octet(255)` | One byte with bit pattern `ff` |
-| `pof.Binary{255}`, `[]byte{255}`, `[]int32{1}` | Binary, byte array, int array |
+| `pof.BigIntegerOf(1)` | BigInteger, signed 128-bit |
+| `pof.Binary{255}`, `[]byte{255}` | Binary, byte[] |
+| `[]bool`, `[]int16`, `[]int32`, `[]int64` | boolean[], short[], int[], long[] |
+| `[]float32`, `[]float64`, `[]uint16` | float[], double[], char[] |
+| `pof.Date`, `pof.Time`, `pof.Timestamp` | Calendar day, wall time, date-time |
 | `[]any`, `pof.Map` | A list and an ordered slice of map entries |
 | `pof.Compact{Value: int32(1)}` | A compact constant without a boxed width |
 
@@ -660,6 +665,48 @@ to preserve entry order on the wire. Map keys may be nil, strings, booleans,
 boxed numbers or `pof.Binary`. Duplicate encoded keys fail locally. A server
 may reorder map entries. Cache keys follow [stricter rules](#cache-keys).
 
+### Primitive arrays, BigInteger and calendar values
+
+Use `[]uint16` for Java char[] so every UTF-16 code unit survives, including
+an unpaired surrogate. For text, use `utf16.Encode([]rune(text))`. A
+`[]rune` is a Go `[]int32` and encodes as Java int[]. Each primitive array
+retains its element type even when empty. Arrays are values only. A
+`pof.FloatVector` has its own vector encoding and remains distinct from
+a `[]float32`.
+
+`pof.BigInteger` is comparable and supports keys, values and filter
+operands. `pof.BigIntegerOf(1)` and `int64(1)` address different entries.
+`NewBigInteger` copies a `*big.Int` and rejects values outside −2¹²⁷
+through 2¹²⁷−1. `BigInt()` returns a new copy.
+
+```go
+large, err := pof.NewBigInteger(new(big.Int).Lsh(big.NewInt(1), 91))
+if err != nil {
+    return err
+}
+err = cache.PutAll(ctx, map[any]any{large: "large", pof.BigIntegerOf(1): "one"})
+```
+
+Use POF storage for calendar values. `pof.TimestampFromTime(t)` converts
+a Go instant to UTC. To preserve a wall clock, specify the fields directly.
+The zero zone (`pof.ZoneNone`), `pof.ZoneUTC` and `pof.ZoneOffset` with
+zero hours and minutes have distinct encodings. The offset hour is signed
+and the minute is always nonnegative. Calendar values cannot serve as keys.
+
+```go
+stamp := pof.Timestamp{
+    Date: pof.Date{Year: 2000, Month: 2, Day: 29},
+    Time: pof.Time{Hour: 12, Minute: 34, Second: 56, Nanosecond: 123456789,
+        Zone: pof.ZoneOffset, OffsetHour: -3, OffsetMinute: 30},
+}
+```
+
+The [live tests](types_live_test.go) cover arrays and BigInteger on both
+Java and POF storage over v0 and v1. Calendar checks use POF storage only.
+Java storage can normalize time zones. Peer clients also observed rejected
+reads of `java.sql.Date`, `java.sql.Time` and `java.sql.Timestamp` after
+successful writes on 26.1, 26.10 and 27.01 build 74.
+
 ### Indexed records without a registry
 
 Use `pof.Encode` to build an owned `pof.RawValue` from application data.
@@ -688,8 +735,10 @@ empty strings or lists, and `float64` infinities and NaN. Neither compact
 constants nor unbound records can serve as cache keys. Use registered
 structs for typed reads or [forward the frame](#forwarding-pof-values).
 
-Frame validation also accepts supported Java Object arrays, single BMP
-characters and bounded decimal32, decimal64 and decimal128 encodings.
+Frame validation also accepts tagged Java Object arrays, single BMP
+characters, bounded decimal32/64/128, year-month, time and day-time
+intervals, and tagged sparse arrays. Sparse holes count toward the item
+budget and populated indexes must strictly increase within the declared size.
 These additional wire forms can be forwarded even when `pof.Decode`
 has no application binding. Java decimal aggregation results remain
 available through the [aggregator API](aggregation_test.go).
@@ -840,6 +889,31 @@ unknown nested records and an object array containing a character and a decimal.
 ```sh
 go test -v ./coherence/pof -run '^TestEvolutionPreservesOpaqueBytes$' > "$work/edits"
 java -cp "$(cat "$work/cp")" EvolutionFixtures.java $(awk '/edited v3:/{print $NF}' "$work/edits")
+```
+
+### Reproducing the additional Java type fixtures
+
+The [type tests](types_test.go) use [TypeFixtures.java](https://github.com/oracle/coherence-js-client/blob/4e3155dc933854649fdd41d49e213205f6c5122a/test/pof/TypeFixtures.java)
+from JS #248. The [future field tests](future_test.go) use
+[FutureFixtures.java](https://github.com/oracle/coherence-py-client/blob/16862ed56c6f4d663099dcb99c6155f8bce73b4e/tests/fixtures/pof/FutureFixtures.java)
+from Python #399. Both generated files are checked by digest. Each v3 Account
+is read and edited by a v2 binding. Only the balance changes, from 42 to 43.
+The original property bytes, including any unknown nested values, remain
+intact. The original byte, item and depth limits also apply when writing
+the edited record inside another collection.
+
+With both sources in `$work` and the CE classpath in `$work/cp`, run from
+the Go repository root using JDK 17 for CE 14/15 or JDK 21 for CE 26/27.
+
+```sh
+cp=$(cat "$work/cp")
+javac -proc:none -cp "$cp" -d "$work" "$work/TypeFixtures.java" "$work/FutureFixtures.java"
+java -cp "$work:$cp" grpc.client.interop.TypeFixtures > "$work/types.hex"
+java -cp "$work:$cp" grpc.client.interop.FutureFixtures > "$work/future.hex"
+cmp "$work/types.hex" test/pof/testdata/types.hex
+cmp "$work/future.hex" test/pof/testdata/future.hex
+go -C test test -count=1 -v ./pof -run '^TestFutureFields$' > "$work/go-edits"
+java -cp "$work:$cp" grpc.client.interop.FutureFixtures $(awk '/edited future /{print $NF}' "$work/go-edits")
 ```
 
 ## Offline and scripted tests

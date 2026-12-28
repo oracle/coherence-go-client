@@ -85,6 +85,8 @@ func (w *writer) value(v any, depth int) error {
 	case int32:
 		w.packed(tInt32)
 		w.packed(int64(x))
+	case BigInteger:
+		w.bigInteger(x)
 	case int64:
 		w.packed(tInt64)
 		w.packed(x)
@@ -94,6 +96,24 @@ func (w *writer) value(v any, depth int) error {
 	case float64:
 		w.packed(tFloat64)
 		w.data = binary.BigEndian.AppendUint64(w.data, math.Float64bits(x))
+	case Date:
+		w.packed(tDate)
+		if err := w.date(x); err != nil {
+			return err
+		}
+	case Time:
+		w.packed(tTime)
+		if err := w.time(x); err != nil {
+			return err
+		}
+	case Timestamp:
+		w.packed(tTimestamp)
+		if err := w.date(x.Date); err != nil {
+			return err
+		}
+		if err := w.time(x.Time); err != nil {
+			return err
+		}
 	case string:
 		w.packed(tString)
 		if err := w.size(len(x)); err != nil {
@@ -141,16 +161,20 @@ func (w *writer) value(v any, depth int) error {
 			return err
 		}
 		w.data = append(w.data, x...)
+	case []bool:
+		return writeArray(w, tBoolean, x, w.putBool)
+	case []int16:
+		return writeArray(w, tInt16, x, func(n int16) { w.packed(int64(n)) })
 	case []int32:
-		if err := w.consume(len(x)); err != nil {
-			return err
-		}
-		w.packed(tUniformArray)
-		w.packed(tInt32)
-		w.packed(int64(len(x)))
-		for _, n := range x {
-			w.packed(int64(n))
-		}
+		return writeArray(w, tInt32, x, func(n int32) { w.packed(int64(n)) })
+	case []int64:
+		return writeArray(w, tInt64, x, w.packed)
+	case []float32:
+		return writeArray(w, tFloat32, x, w.putFloat32)
+	case []float64:
+		return writeArray(w, tFloat64, x, w.putFloat64)
+	case []uint16:
+		return writeArray(w, tChar, x, w.putCharUnit)
 	case []any:
 		if len(x) > w.remaining {
 			return errLimit
@@ -253,7 +277,8 @@ func (w *writer) object(x object, depth int) error {
 	if err := w.consume(x.evolution.items); err != nil {
 		return err
 	}
-	if len(x.evolution.raw) >= maxBytes-len(w.data) {
+	// A record may be written deeper in a collection than when read.
+	if depth+x.evolution.depth >= maxDepth || len(x.evolution.raw) >= maxBytes-len(w.data) {
 		return errLimit
 	}
 	w.data = append(w.data, x.evolution.raw...)
