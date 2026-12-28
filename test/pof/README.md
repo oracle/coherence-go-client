@@ -234,7 +234,12 @@ dotted paths. Key and binary path extractors need an entry. Use
 `extractors.Safe[any](false)` for natural order with nulls last, or
 `SafeWith(order, true)` to sort nulls first and delegate other comparisons.
 `Inverse[any]()` reverses natural order. Existing `ExtractorComparator` and
-channel APIs remain available. `AddIndexWithComparator` requests a sorted index.
+channel APIs remain available.
+
+`AddIndexWithComparator` now requests a sorted index. The comparator receives
+the extracted value. For the balance property use `extractors.Safe[int64](true)`.
+Applying the balance extractor again would ask Java to read a balance from a
+Long, which can cause the server to drop the index after acknowledging the request.
 
 A terminal error follows rows already received. Stage results until clean
 completion if partial data would be unsafe. View initialization and repair

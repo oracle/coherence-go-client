@@ -288,7 +288,9 @@ func AddIndex[K comparable, V, T, E any](ctx context.Context, nm NamedMap[K, V],
 	return executeAddIndex(ctx, nm.getBaseClient(), extractor, sorted, nil)
 }
 
-// AddIndexWithComparator adds the index based upon the supplied [extractors.ValueExtractor] and comparator.
+// AddIndexWithComparator adds an ordered index. The comparator compares
+// extracted values. For a scalar property, use [extractors.Safe] or
+// [extractors.Inverse] to compare the scalars directly.
 // The type parameters are T = type to extract from and E = type of the extracted value.
 //
 // The example below adds an ordered index on age with nulls first.
