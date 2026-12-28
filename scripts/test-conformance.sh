@@ -20,6 +20,7 @@ test "$(docker inspect --format '{{.Image}}' coherence-ce)" = "$(docker image in
 docker cp coherence-ce:/app/libs "$work/libs"
 printf '%s\n' "$work"/libs/*.jar | paste -sd: - > "$work/cp"
 
+python3 -B test/pof/test_transfer.py
 go -C test test -race -c -o "$work/pof.test" ./pof
 (cd test/pof && "$work/pof.test" -test.run '^TestJavaFixtureSchema$' -test.v)
 go -C test build -o "$work/driver" ./pof/driver

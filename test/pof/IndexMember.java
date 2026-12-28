@@ -19,8 +19,11 @@ import com.tangosol.util.filter.PartitionedFilter;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
@@ -61,7 +64,9 @@ public final class IndexMember {
                         }
                     }
                     System.out.println("INTEROP KEYS " + String.join(" ", keys));
-                } else if (line.matches("local (pof|java)-index-[a-f0-9-]+")) {
+                } else if (line.equals("core")) {
+                    reportCore();
+                } else if (line.matches("local (pof|java)-(index|transfer)-[a-z0-9-]+")) {
                     NamedCache<String, Object> cache = member.getSession().getCache(line.substring(6));
                     var svc = (PartitionedService) cache.getCacheService();
                     var primaries = svc.getOwnedPartitions(member.getCluster().getLocalMember());
@@ -76,14 +81,15 @@ public final class IndexMember {
                     // Do not call getIndexMap(int). It can allocate an empty
                     // map and introduce the very problem under investigation.
                     var local = ctx.getIndexMap(owned).get(extractor);
-                    var all = ctx.getIndexMap().get(extractor);
-                    if (local == null || local.isPartial() || all == null) {
+                    if (local == null || local.isPartial()) {
                         System.out.println("INTEROP INDEX building");
-                    } else if (!local.isOrdered() || !all.isOrdered()) {
-                        throw new AssertionError("Unordered index on " + cache);
-                    } else {
-                        System.out.println("INTEROP INDEX " + (all.isPartial() ? "partial" : "complete"));
+                        continue;
                     }
+                    var all = ctx.getIndexMap().get(extractor);
+                    if (all == null || !local.isOrdered() || !all.isOrdered()) {
+                        throw new AssertionError("Missing or unordered index on " + cache);
+                    }
+                    System.out.println("INTEROP INDEX " + (all.isPartial() ? "partial" : "complete"));
                 } else if (line.equals("commits")) {
                     System.out.println("INTEROP COMMITS {\"pof\":" + pof + ",\"java\":" + java + "}");
                 } else if (line.equals("single") || line.equals("pair")) {
@@ -94,6 +100,17 @@ public final class IndexMember {
                     throw new IllegalArgumentException(line);
                 }
             }
+        }
+    }
+
+    private static void reportCore() throws Exception {
+        Class<?> control = Class.forName("com.tangosol.coherence.component.util.daemon.queueProcessor."
+                + "service.grid.partitionedService.PartitionedCache$TransferControl", false,
+                IndexMember.class.getClassLoader());
+        Path jar = Path.of(control.getProtectionDomain().getCodeSource().getLocation().toURI());
+        try (var in = control.getResourceAsStream("PartitionedCache$TransferControl.class")) {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(in.readAllBytes());
+            System.out.println("INTEROP CORE " + HexFormat.of().formatHex(hash) + " " + jar);
         }
     }
 

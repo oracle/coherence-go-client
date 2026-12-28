@@ -36,7 +36,7 @@ func Check[K cmp.Ordered, V any](ctx context.Context, source, observer coherence
 	if err != nil {
 		return err
 	}
-	return cost.Check(state, len(want))
+	return cost.Check(state, total, len(want))
 }
 
 // Cost separates the recorder's lookup from any subsequent entry scan.
@@ -46,10 +46,15 @@ type Cost struct {
 	ScanMatches int
 }
 
-// Check requires the lookup itself to narrow an indexed query.
-func (c Cost) Check(state State, matched int) error {
-	if state != Absent && c != (Cost{Retained: matched}) {
-		return fmt.Errorf("lookup %+v, want %d without a scan", c, matched)
+// Check requires either a direct index lookup or, without an index, a full
+// scan of the retained candidates that yields the expected matches.
+func (c Cost) Check(state State, total, matched int) error {
+	want := Cost{Retained: matched}
+	if state == Absent {
+		want = Cost{Retained: total, Scanned: total, ScanMatches: matched}
+	}
+	if c != want {
+		return fmt.Errorf("lookup %+v, want %+v", c, want)
 	}
 	return nil
 }
@@ -125,6 +130,50 @@ type step struct {
 	KeySetSizePost     *int
 }
 
+func (s step) validateLookup(property string, state State, remaining int) error {
+	found := false
+	for _, l := range s.IndexLookupRecords {
+		if !l.matches(property) {
+			continue
+		}
+		if !l.valid(state) {
+			return fmt.Errorf("unexpected index for %s", l.Extractor)
+		}
+		found = true
+	}
+	if !found {
+		return fmt.Errorf("missing lookup")
+	}
+	if s.KeySetSizePre == nil || *s.KeySetSizePre < 0 || *s.KeySetSizePre > remaining {
+		return fmt.Errorf("invalid candidate count")
+	}
+	return nil
+}
+
+// A residual scan must start with exactly the candidates the lookup retained.
+func (c *Cost) addTrace(lookup step, scans []step, state State) error {
+	if lookup.KeySetSizePost == nil || *lookup.KeySetSizePost < 0 || *lookup.KeySetSizePost > *lookup.KeySetSizePre {
+		return fmt.Errorf("invalid post-lookup count")
+	}
+	retained := *lookup.KeySetSizePost
+	if state == Absent && retained != *lookup.KeySetSizePre {
+		return fmt.Errorf("reduced candidates without an index")
+	}
+	c.Retained += retained
+	if len(scans) == 0 {
+		return nil
+	}
+	scan := scans[0]
+	if scan.IndexLookupRecords == nil || len(scan.IndexLookupRecords) != 0 ||
+		scan.KeySetSizePre == nil || *scan.KeySetSizePre != retained ||
+		scan.KeySetSizePost == nil || *scan.KeySetSizePost < 0 || *scan.KeySetSizePost > retained {
+		return fmt.Errorf("invalid residual scan")
+	}
+	c.Scanned += retained
+	c.ScanMatches += *scan.KeySetSizePost
+	return nil
+}
+
 func inspect(data []byte, kind, property string, state State, total int, cost *Cost) error {
 	var plan struct {
 		Type    struct{ Enum string }
@@ -140,54 +189,19 @@ func inspect(data []byte, kind, property string, state State, total int, cost *C
 	// predicate has one lookup per partial and may have a residual scan.
 	var before int
 	for i, part := range plan.Results {
-		found, scanned := false, false
-		var retained int
-		for _, s := range part.Steps {
-			used := false
-			for _, l := range s.IndexLookupRecords {
-				if !l.matches(property) {
-					continue
-				}
-				if !l.valid(state) {
-					return fmt.Errorf("partial %d: unexpected index for %s", i, l.Extractor)
-				}
-				used = true
-			}
-			if !used {
-				if kind == aggregators.Trace {
-					if !found || scanned || len(s.IndexLookupRecords) != 0 ||
-						s.KeySetSizePre == nil || *s.KeySetSizePre != retained ||
-						s.KeySetSizePost == nil || *s.KeySetSizePost < 0 || *s.KeySetSizePost > retained {
-						return fmt.Errorf("partial %d: invalid residual scan", i)
-					}
-					scanned = true
-					cost.Scanned += retained
-					cost.ScanMatches += *s.KeySetSizePost
-				}
-				continue
-			}
-			if found {
-				return fmt.Errorf("partial %d: repeated lookup", i)
-			}
-			found = true
-			if s.KeySetSizePre == nil || *s.KeySetSizePre < 0 || *s.KeySetSizePre > total-before {
-				return fmt.Errorf("partial %d: invalid candidate count", i)
-			}
-			before += *s.KeySetSizePre
-			// EXPLAIN estimates the cost. Only TRACE reports actual reduction.
-			if kind == aggregators.Trace {
-				if s.KeySetSizePost == nil || *s.KeySetSizePost < 0 || *s.KeySetSizePost > *s.KeySetSizePre {
-					return fmt.Errorf("partial %d: invalid post-lookup count", i)
-				}
-				if state == Absent && *s.KeySetSizePost != *s.KeySetSizePre {
-					return fmt.Errorf("partial %d: reduced candidates without an index", i)
-				}
-				retained = *s.KeySetSizePost
-				cost.Retained += retained
-			}
+		steps := part.Steps
+		if len(steps) != 1 && !(kind == aggregators.Trace && len(steps) == 2) {
+			return fmt.Errorf("partial %d: unexpected %s step count %d", i, kind, len(steps))
 		}
-		if !found {
-			return fmt.Errorf("partial %d: missing lookup", i)
+		if err := steps[0].validateLookup(property, state, total-before); err != nil {
+			return fmt.Errorf("partial %d: %w", i, err)
+		}
+		before += *steps[0].KeySetSizePre
+		// EXPLAIN estimates the cost. Only TRACE reports actual reduction.
+		if kind == aggregators.Trace {
+			if err := cost.addTrace(steps[0], steps[1:], state); err != nil {
+				return fmt.Errorf("partial %d: %w", i, err)
+			}
 		}
 	}
 	if before != total {

@@ -67,7 +67,10 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--balanced-only", action="store_true", help="exercise indexes on two settled primary owners")
     mode.add_argument("--transfer-only", action="store_true", help="exercise ordered indexes across a storage join")
+    parser.add_argument("--strict-index", action="store_true", help="require full index usage even on known #244 builds")
     args = parser.parse_args()
+    if args.strict_index and not args.transfer_only:
+        parser.error("--strict-index requires --transfer-only")
     pin = verify_fixture(args.fixture.resolve())
     deps = args.classpath.read_text().strip()
     cores = [Path(p) for p in deps.split(os.pathsep)
@@ -104,8 +107,11 @@ def main():
             from balanced import run_balanced
             from transfer import run_transfer
             cp = s2.compile_fixture(deps, temp, [HERE / "IndexMember.java"])
-            run = run_balanced if args.balanced_only else run_transfer
-            run(s2, cp, test, args.protocol)
+            if args.balanced_only:
+                run_balanced(s2, cp, test, args.protocol)
+            else:
+                strict = args.strict_index or os.getenv("GO_INDEX_STRICT") == "1"
+                run_transfer(s2, cp, test, args.protocol, cores[0], strict)
             return
         src = s2.MAIN / "java/grpc/client/interop"
         recovery = src / "recovery"
