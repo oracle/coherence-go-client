@@ -47,8 +47,11 @@ func (p *restartProxy) checkControl(got []byte) error {
 	}
 }
 
-func (p *restartProxy) KeySet(req *v0.KeySetRequest, _ v0.NamedCacheService_KeySetServer) error {
-	return p.checkControl(req.Filter)
+func (p *restartProxy) KeySet(req *v0.KeySetRequest, stream v0.NamedCacheService_KeySetServer) error {
+	if len(p.controls) != 0 {
+		return p.checkControl(req.Filter)
+	}
+	return p.nextQuery(stream.Context(), req.Filter, func(k, _ []byte) error { return stream.Send(wrapperspb.Bytes(k)) })
 }
 
 func (p *restartProxy) RemoveIndex(_ context.Context, req *v0.RemoveIndexRequest) (*emptypb.Empty, error) {

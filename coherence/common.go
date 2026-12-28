@@ -746,52 +746,6 @@ func drainResponses[T any](responses <-chan T) {
 	}
 }
 
-// executeKeySetFilterV1 executes an keySet with filter when connected to v1 gRPC proxy.
-func executeKeySetFilterV1[K comparable, V any](ctx context.Context, bc *baseClient[K, V], binFilter []byte, ch chan *StreamedKey[K]) {
-	chInvoke, err := bc.session.v1StreamManagerCache.keySetFilter(ctx, bc.name, binFilter)
-
-	if err != nil {
-		ch <- &StreamedKey[K]{Err: err}
-		return
-	}
-
-	getStreamedKeys[K, V](bc, ch, chInvoke)
-}
-
-// executeValuesFilterV1 executes an values with filter when connected to v1 gRPC proxy.
-func executeValuesFilterV1[K comparable, V any](ctx context.Context, bc *baseClient[K, V], binFilter []byte, binComparator []byte, ch chan *StreamedValue[V]) {
-	chInvoke, err := bc.session.v1StreamManagerCache.valuesFilter(ctx, bc.name, binFilter, binComparator)
-
-	if err != nil {
-		ch <- &StreamedValue[V]{Err: err}
-		return
-	}
-
-	getStreamedValuesWithValue[K, V, V](bc, ch, chInvoke)
-}
-
-func getStreamedKeys[K comparable, V any](bc *baseClient[K, V], chResponse chan *StreamedKey[K], ch <-chan BinaryKey) {
-	defer drainResponses(ch)
-	var (
-		key *K
-		err error
-	)
-
-	for v := range ch {
-		if v.Err != nil {
-			chResponse <- &StreamedKey[K]{Err: v.Err}
-			return
-		}
-		// deserialize key
-		if key, err = bc.keySerializer.Deserialize(v.Key); err != nil {
-			chResponse <- &StreamedKey[K]{Err: err}
-			return
-		}
-
-		chResponse <- &StreamedKey[K]{Key: *key}
-	}
-}
-
 func makeStreamedEntry[K comparable, V any](key *K, value *V, err error) *StreamedEntry[K, V] {
 	streamedEntry := StreamedEntry[K, V]{Err: err}
 	if key != nil {
@@ -801,34 +755,6 @@ func makeStreamedEntry[K comparable, V any](key *K, value *V, err error) *Stream
 		streamedEntry.Value = *value
 	}
 	return &streamedEntry
-}
-
-func getStreamedValuesWithValue[K comparable, V any, R any](bc *baseClient[K, V], chResponse chan *StreamedValue[R], ch <-chan BinaryValue) {
-	defer drainResponses(ch)
-	var (
-		value *R
-		err   error
-	)
-
-	for v := range ch {
-		if v.Err != nil {
-			chResponse <- &StreamedValue[R]{Err: v.Err}
-			return
-		}
-
-		// deserialize the result only
-		resultSerializer := sessionSerializer[R](bc.session)
-		if value, err = resultSerializer.Deserialize(v.Value); err != nil {
-			chResponse <- &StreamedValue[R]{Err: err}
-			return
-		}
-
-		if value == nil {
-			chResponse <- &StreamedValue[R]{IsValueEmpty: true}
-		} else {
-			chResponse <- &StreamedValue[R]{Value: *value}
-		}
-	}
 }
 
 func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClient[K, V], keys []K, filter filters.Filter, aggr aggregators.Aggregator[R]) (*R, error) {
@@ -1101,87 +1027,6 @@ func executeKeySet[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 				return
 			}
 			ch <- &StreamedKey[K]{Key: *result}
-		}
-	}()
-
-	return ch
-}
-
-// executeKeySetFilter executes the KeySet operation with filter against a baseClient.
-func executeKeySetFilter[K comparable, V any](ctx context.Context, bc *baseClient[K, V], fltr filters.Filter) <-chan *StreamedKey[K] {
-	var (
-		err       = bc.ensureClientConnection()
-		binFilter = make([]byte, 0)
-	)
-
-	if err != nil {
-		return failedStream(&StreamedKey[K]{Err: err})
-	}
-
-	if fltr == nil {
-		fltr = filters.Always()
-	}
-	binFilter, err = bc.session.serializeControl(fltr)
-	if err != nil {
-		return failedStream(&StreamedKey[K]{Err: err})
-	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	ch := make(chan *StreamedKey[K])
-	go func() {
-		defer func() {
-			// catch panic of closed channel read in rare circumstances
-			if r := recover(); r != nil {
-				logMessage(WARNING, panicWarning, r)
-				return
-			}
-		}()
-
-		if cancel != nil {
-			defer cancel()
-		}
-
-		if bc.session.GetProtocolVersion() > 0 {
-			executeKeySetFilterV1(newCtx, bc, binFilter, ch)
-			close(ch)
-			return
-		}
-
-		request := pb.KeySetRequest{Cache: bc.name, Filter: binFilter,
-			Format: bc.format, Scope: bc.sessionOpts.Scope}
-		valuesClient, err1 := bc.client.KeySet(newCtx, &request)
-
-		if err1 != nil {
-			ch <- &StreamedKey[K]{Err: err1}
-			close(ch)
-			return
-		}
-
-		for {
-			var (
-				m        = new(wrapperspb.BytesValue)
-				response *K
-			)
-			err1 = valuesClient.RecvMsg(m)
-			if err1 == io.EOF {
-				// end of stream
-				close(ch)
-				return
-			} else if err1 != nil {
-				ch <- &StreamedKey[K]{Err: err1}
-				close(ch)
-				return
-			}
-
-			response, err1 = bc.keySerializer.Deserialize(m.Value)
-
-			if err1 != nil {
-				ch <- &StreamedKey[K]{Err: err1}
-				close(ch)
-				return
-			}
-
-			ch <- &StreamedKey[K]{Key: *response}
 		}
 	}()
 
@@ -1716,98 +1561,6 @@ func executeEntrySet[K comparable, V any](ctx context.Context, bc *baseClient[K,
 				return
 			}
 			ch <- makeStreamedEntry(&result.Key, result.Value, nil)
-		}
-	}()
-
-	return ch
-}
-
-// executeValues executes the Values operation against a baseClient.
-func executeValues[K comparable, V any, E any](ctx context.Context, bc *baseClient[K, V], fltr filters.Filter, comparator extractors.Comparator[E]) <-chan *StreamedValue[V] {
-	var (
-		err           = bc.ensureClientConnection()
-		binFilter     = make([]byte, 0)
-		binComparator = make([]byte, 0)
-	)
-
-	if err != nil {
-		return failedStream(&StreamedValue[V]{Err: err})
-	}
-
-	if fltr == nil {
-		fltr = filters.Always()
-	}
-	binFilter, err = bc.session.serializeControl(fltr)
-	if err != nil {
-		return failedStream(&StreamedValue[V]{Err: err})
-	}
-
-	if comparator != nil {
-		binComparator, err = bc.session.serializeControl(comparator)
-		if err != nil {
-			return failedStream(&StreamedValue[V]{Err: err})
-		}
-	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	ch := make(chan *StreamedValue[V])
-	go func() {
-		defer func() {
-			// catch panic of closed channel read in rare circumstances
-			if r := recover(); r != nil {
-				logMessage(WARNING, panicWarning, r)
-				return
-			}
-		}()
-
-		if cancel != nil {
-			defer cancel()
-		}
-
-		if bc.session.GetProtocolVersion() > 0 {
-			executeValuesFilterV1(newCtx, bc, binFilter, binComparator, ch)
-			close(ch)
-			return
-		}
-		request := pb.ValuesRequest{Cache: bc.name, Filter: binFilter,
-			Format: bc.format, Scope: bc.sessionOpts.Scope, Comparator: binComparator}
-		valuesClient, err1 := bc.client.Values(newCtx, &request)
-
-		if err1 != nil {
-			ch <- &StreamedValue[V]{Err: err1}
-			close(ch)
-			return
-		}
-
-		for {
-			var (
-				m        = new(wrapperspb.BytesValue)
-				response *V
-			)
-			err1 = valuesClient.RecvMsg(m)
-			if err1 == io.EOF {
-				// end of stream
-				close(ch)
-				return
-			} else if err1 != nil {
-				ch <- &StreamedValue[V]{Err: err1}
-				close(ch)
-				return
-			}
-
-			response, err1 = bc.valueSerializer.Deserialize(m.Value)
-
-			if err1 != nil {
-				ch <- &StreamedValue[V]{Err: err1}
-				close(ch)
-				return
-			}
-
-			if response == nil {
-				ch <- &StreamedValue[V]{IsValueEmpty: true}
-			} else {
-				ch <- &StreamedValue[V]{Value: *response}
-			}
 		}
 	}()
 

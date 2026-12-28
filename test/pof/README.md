@@ -29,7 +29,7 @@ stock image and receives startup coverage only.
 | [Queries, indexes and extraction](controls_live_test.go) | Subset | Subset | See [POF controls](#pof-controls). The result type must match Java's boxed width. |
 | [Entry processors](#pof-entry-processors) | Subset | Subset | Use registered Versionable types for optimistic updates. |
 | [Vectors and similarity search](#pof-vector-search) | Subset | Subset | Requires CE AI classes. Use a single property path or identity extractor. |
-| Ordered property queries on the reference builds | Excluded | Java storage only | [Proxy sorting](https://github.com/oracle/coherence/issues/228) needs a fixed server for other cases. |
+| [Ordered entry and value queries](#streaming-queries-and-server-side-ordering) | Yes | Yes | For both stores use a proxy with the [sorting fix](https://github.com/oracle/coherence/issues/228), verified on published build 69. |
 | [Key and filter events](account_example_test.go) | Yes | Yes | Await registration and the actual event. The server may convert full values. |
 | [Bounded near-cache invalidation](near_pof_live_test.go) | Yes | Yes | Select `ListenAllInvalidate` and a positive entry or byte budget. |
 | Near-cache refresh, queues, deques, topics, publishers and subscribers | No | No | [Handle creation](negotiation_test.go) returns an error matching `pof.ErrUnsupported`. Use a separate JSON session for these operations. |
@@ -143,9 +143,9 @@ class alias cannot register a POF control. Use `errors.Is` to check the error.
 
 | Package | Supported constructors | Remaining constructors and compositions |
 | --- | --- | --- |
-| Filters | `Always`, `Never`, `Present`, `Equal`, `NotEqual`, `Greater`, `GreaterEqual`, `Less`, `LessEqual`, `Between` (inclusive), `BetweenExclusive`, `IsNil`, `IsNotNil`, `In`, `Contains`, `ContainsAll`, `ContainsAny`, `Like`, `LikeWithEscape`, `Regex`, `All`, `Any`, `And`, `Or`, `Xor`, `Not`, `InKeySet` (outermost query only), `NewEventFilter`, `NewEventFilterFromFilter`, `NewEventFilterFromMask` | `AssociatedWith` |
+| Filters | `Always`, `Never`, `Present`, `Equal`, `NotEqual`, `Greater`, `GreaterEqual`, `Less`, `LessEqual`, `Between` (inclusive), `BetweenExclusive`, `BetweenWithBounds`, `IsNil`, `IsNotNil`, `In`, `Contains`, `ContainsAll`, `ContainsAny`, `Like`, `LikeWithEscape`, `Regex`, `All`, `Any`, `And`, `Or`, `Xor`, `Not`, `InKeySet` (outermost query only), `NewEventFilter`, `NewEventFilterFromFilter`, `NewEventFilterFromMask` | `AssociatedWith` |
 | Extractors | `Identity`, `Universal`, `Chained`, `Extract`, `Multi`, [`Key`, `Pof`, `MultiOf`, `Chain`](#key-extraction-and-pof-paths), `BinaryQuantIndex` (indexes only) | Parameterized extractors, HNSW |
-| Comparators | `Safe` (natural order), `ExtractorComparator`, `NewSafeComparator` | Custom comparators |
+| Comparators | `Safe` (natural order), `By`, `SafeWith`, `Inverse`, `ChainedComparator`, `ExtractorComparator`, `NewSafeComparator` | Custom comparators |
 | Processors | `Extractor`, `ExtractWith`, `ConditionalPut`, `ConditionalPutReturning`, `ConditionalPutAll`, `ConditionalRemove`, `Increment`, `IncrementWith`, `Multiply`, `MultiplyWith`, `Nop`, `Preload`, `Touch`, `Update`, [`NewPofUpdater`](#key-extraction-and-pof-paths), `VersionedPut`, `VersionedPutAll`, `When`, `AndThen` | `InvokeAccessor`, `InvokeMutator`, scripts |
 | Aggregators | `Count`, `Average`, `Sum`, `Min`, `Max`, `Distinct`, `TopN`, `TopValues`, `GroupBy`, `GroupByWhen`, `Priority`, `Reduce`, `Reducer`, `Composite`, `SimilaritySearch` | `QueryRecorder`, `AndThen`, multi-property grouping keys, scripts |
 
@@ -185,13 +185,6 @@ The result is a collection that preserves each value's numeric width and
 nulls. A missing key returns a nil element per property. An unknown property
 on an existing Account returns a server error.
 
-Use `extractors.ExtractorComparator(balance, true)` for ascending order and
-`false` for descending order. [Java proxy issue #228](https://github.com/oracle/coherence/issues/228)
-affects property sorting on v0 and matching POF storage on v1. The Go client
-sends the comparator to the server and preserves the returned order. The live
-tests always check v1 with Java storage. Set `GO_POF_TEST_SORTED=1` to check
-both directions on both protocols and storage formats with a fixed proxy.
-
 The [44 supplemental controls](testdata/controls.hex) are independent of S1.
 [ControlFixtures.java](https://github.com/oracle/coherence-py-client/blob/856ba6e3e539728f79b95ab38f6fba5acd7363d8/tests/fixtures/pof/ControlFixtures.java)
 generates each frame and reads it back in Java. To reproduce the file with
@@ -208,6 +201,73 @@ Reproduce them with `java -cp "$(cat "$work/cp")" QueryFixtures.java > query.hex
 compare v0 and v1 query, index and processor fields, and decode a Java projection.
 [Live checks](query_controls_live_test.go) use Go collections and arrays
 inserted by the Java storage member on both storage formats.
+
+### Streaming queries and server-side ordering
+
+With either JSON or POF, range over `coherence.StreamKeys`,
+`coherence.StreamValues` or `coherence.StreamEntries` on a named map or
+cache. A nil filter matches all entries. Each iteration starts one RPC,
+with a single deadline covering connection readiness and streaming.
+Values and entries preserve every returned row, including duplicates.
+A nil value pointer means a stored null. Keys are unordered.
+
+```go
+balance := extractors.Extract[int64]("balance")
+owner := extractors.Extract[string]("owner")
+order := extractors.ChainedComparator(
+    extractors.By(balance),
+    extractors.Inverse(extractors.By(owner)),
+)
+predicate := filters.BetweenWithBounds(balance, 10, 50, true, false)
+for row, err := range coherence.StreamEntries(ctx, accounts, predicate, coherence.OrderBy(order)) {
+    if err != nil {
+        return err
+    }
+    fmt.Println(row.Key, row.Value)
+}
+```
+
+This selects balances in `[10, 50)` and sorts by balance ascending, then
+owner descending. `Between` includes both endpoints and `BetweenExclusive`
+excludes both. `By` accepts properties of materialized values, including
+dotted paths. Key and binary path extractors need an entry. Use
+`extractors.Safe[any](false)` for natural order with nulls last, or
+`SafeWith(order, true)` to sort nulls first and delegate other comparisons.
+`Inverse[any]()` reverses natural order. Existing `ExtractorComparator` and
+channel APIs remain available.
+
+`AddIndexWithComparator` now requests a sorted index. The comparator receives
+the extracted value. For the balance property use `extractors.Safe[int64](true)`.
+Applying the balance extractor again would ask Java to read a balance from a
+Long, which can cause the server to drop the index after acknowledging the request.
+
+A terminal error follows rows already received. Stage results until clean
+completion if partial data would be unsafe. View initialization and repair
+do this automatically. Breaking a range cancels the RPC on v0 or retires
+the individual response route on v1. Cancel the context to discard unread
+rows. With channels, drain the results or cancel the context.
+
+The proxy determines order. Older releases affected by
+[Java #228](https://github.com/oracle/coherence/issues/228) may ignore
+ordering on v1 with POF storage, drop tied rows, or fail property queries
+on v0. The client cannot reconstruct omitted rows. The split-member tests
+check the proxy JAR for `SortedResultHelper` before asserting extended
+signed, null, duplicate and Account ordering. They verify membership on
+older v1 POF storage. They never assume an order within a tied rank.
+
+[The wire tests](order_test.go) combine five existing comparator controls
+with [nine further comparators](testdata/comparator.hex) and
+[five range filters](testdata/between.hex). To regenerate these independent
+supplements, use the CE classpath below with the pinned
+[ComparatorFixtures.java](https://github.com/oracle/coherence-js-client/blob/efae14cfc366fe8e8cd0bc9081b38365fd058dec/test/pof/ComparatorFixtures.java)
+and [BetweenFixtures.java](https://github.com/oracle/coherence-py-client/blob/e6913df9e08d97d747658b97d7145fb405fc33ab/tests/fixtures/pof/BetweenFixtures.java).
+
+```sh
+cp=$(cat "$work/cp")
+javac -proc:none -cp "$cp" -d "$work" ComparatorFixtures.java BetweenFixtures.java
+java -cp "$work:$cp" grpc.client.interop.ComparatorFixtures > comparator.hex
+java -cp "$work:$cp" grpc.client.interop.BetweenFixtures > between.hex
+```
 
 ### Key extraction and POF paths
 
@@ -642,6 +702,16 @@ particularly with a small first Long or a later Integer or Boolean. If you
 used that implementation for keys, compare serialized key bytes and migrate
 affected entries before mixing client versions. Root primitives and the S1
 composite key retain their existing encodings.
+
+To verify the edited v3 frames independently, download the pinned
+[EvolutionFixtures.java](https://github.com/oracle/coherence-py-client/blob/e6913df9e08d97d747658b97d7145fb405fc33ab/tests/fixtures/pof/EvolutionFixtures.java)
+and use the CE classpath below from the Go repository root. This covers
+unknown nested records and an object array containing a character and a decimal.
+
+```sh
+go test -v ./coherence/pof -run '^TestEvolutionPreservesOpaqueBytes$' > "$work/edits"
+java -cp "$(cat "$work/cp")" EvolutionFixtures.java $(awk '/edited v3:/{print $NF}' "$work/edits")
+```
 
 ## Offline and scripted tests
 

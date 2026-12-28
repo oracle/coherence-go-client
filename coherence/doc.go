@@ -259,8 +259,11 @@ streamed from the backend using a filter or an open query.  Depending
 upon the operation, each result element is wrapped in one of the structs
 [StreamedEntry], [StreamedValue] or [StreamedKey] which wraps an error and a
 Key and/or a Value. As always, the Err object must be checked for errors before accessing the Key or Value fields.
-All functions that return channels are EntrySetFilter, KeySetFilter, ValuesFilter,
-EntrySet, KeySet, Values, InvokeAll and InvokeAllFilter.
+For filtered queries you can also use [StreamEntries], [StreamKeys] and
+[StreamValues]. Each iterator starts one query when iteration begins. It
+retains duplicate results and returns a nil value pointer for a stored null.
+Pass nil as the filter to select all rows. Break to cancel a query early.
+Check the error on each iteration, including after successful results.
 
 	namedMap, err := coherence.GetNamedMap[int, Person](session, "people")
 	if err != nil {
@@ -294,27 +297,28 @@ channel does not block waiting to write. A simplified drain function could be th
 	    }()
 	 }
 
-The above is a sample only and should implement your own with a timeout or using context with cancel to suit your needs.
+Use [OrderBy] with [StreamEntries] or [StreamValues] to request server-side
+ordering. Here the lower bound is inclusive and the upper bound is exclusive.
+For equal ages the server compares names in descending order.
 
-If you want to sort the results from the EntrySetFilter command you can use the following function
-[EntrySetFilterWithComparator]. Due generics limitations in Go, this is not a function call off the [NamedMap]
-or [NamedCache] interface, but a function call that takes a [NamedMap] or [NamedCache].
-
-	age := extractors.Extract[int]("age")
-
-	fmt.Println("Retrieve the people between the age of 17 and 21 and order by age ascending")
-	ch := coherence.EntrySetFilterWithComparator(ctx, namedMap, filters.Between(age, 17, 21), extractors.ExtractorComparator(age, true))
-	for result := range ch {
-	    if result.Err != nil {
-	        panic(err)
+	order := extractors.ChainedComparator(
+	    extractors.By(age),
+	    extractors.Inverse(extractors.By(name)),
+	)
+	for row, err := range coherence.StreamEntries(ctx, namedMap,
+	    filters.BetweenWithBounds(age, 17, 21, true, false), coherence.OrderBy(order)) {
+	    if err != nil {
+	        log.Fatal(err)
 	    }
-	    fmt.Printf("Key: %v, Value: %s\n", result.Key, result.Value.String())
+	    fmt.Println(row.Key, row.Value)
 	}
 
-Note: the entries are sorted internally on the gRPC proxy to avoid excessive memory usage, but you need to be careful
-when running this operation against NamedCaches with large number of entries.
-
-Sorting via a [Comparator] is only available when connecting to Coherence server versions CE 25.03+ and commercial 14.1.2.0+.
+The equivalent channel functions are [EntrySetFilterWithComparator] and
+[ValuesFilterWithComparator]. Drain the channel or cancel its context.
+Sorting runs on the proxy and may require memory proportional to the result
+size. Use a server with the fix for oracle/coherence#228 for equal ranks,
+nulls and property ordering across storage formats. The client preserves
+the order and multiplicity returned by the server.
 
 # Using entry processors for in-place processing
 

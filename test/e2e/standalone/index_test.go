@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2023, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -72,8 +72,9 @@ func RunTestIndex(t *testing.T, namedMap coherence.NamedMap[int, utils.Person]) 
 	g.Expect(canFindIndex(g, namedMap)).To(gomega.BeFalse())
 
 	log.Println("Add Index with Comparator")
-	// add index with comparator
-	err = coherence.AddIndexWithComparator(ctx, namedMap, idExtractor, extractors.ExtractorComparator[int](idExtractor, true))
+	// The comparator receives the extracted integer. Extracting id again
+	// would try to call Integer.id and cause the server to drop the index.
+	err = coherence.AddIndexWithComparator(ctx, namedMap, idExtractor, extractors.Safe[int](true))
 	g.Expect(err).ShouldNot(gomega.HaveOccurred())
 
 	utils.Sleep(10)
@@ -103,7 +104,27 @@ func canFindIndex(g *gomega.WithT, namedMap coherence.NamedMap[int, utils.Person
 	jsonData, err = json.Marshal((*jsonResult)["results"])
 	g.Expect(err).ShouldNot(gomega.HaveOccurred())
 
-	jsonString := string(jsonData)
-	return strings.Contains(jsonString, "id\",\"index\":\"Simple") ||
-		strings.Contains(jsonString, "id\",\"index\":\"Partitioned")
+	// QueryRecorder uses ".id" on older releases and "id" on newer ones.
+	var results []struct {
+		Steps []struct {
+			IndexLookupRecords []struct {
+				Extractor string
+				Index     string
+				Ordered   bool
+			}
+		}
+	}
+	g.Expect(json.Unmarshal(jsonData, &results)).To(gomega.Succeed())
+	for _, result := range results {
+		for _, step := range result.Steps {
+			for _, record := range step.IndexLookupRecords {
+				if strings.TrimPrefix(record.Extractor, ".") == "id" && record.Index != "" {
+					g.Expect(record.Index).To(gomega.Or(gomega.HavePrefix("Simple"), gomega.HavePrefix("Partitioned")))
+					g.Expect(record.Ordered).To(gomega.BeTrue())
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

@@ -1,0 +1,277 @@
+/*
+ * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+package coherence
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"iter"
+	"reflect"
+
+	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
+	"github.com/oracle/coherence-go-client/v2/coherence/filters"
+	pb "github.com/oracle/coherence-go-client/v2/proto"
+	pb1 "github.com/oracle/coherence-go-client/v2/proto/v1"
+	"google.golang.org/protobuf/types/known/wrapperspb"
+)
+
+// QueryOrder specifies the server comparator for StreamEntries or StreamValues.
+type QueryOrder struct{ comparator any }
+
+// OrderBy asks the server to order a query using the supplied comparator.
+func OrderBy[E any](comparator extractors.Comparator[E]) QueryOrder {
+	if comparator == nil || reflect.ValueOf(comparator).Kind() == reflect.Pointer && reflect.ValueOf(comparator).IsNil() {
+		return QueryOrder{}
+	}
+	return QueryOrder{comparator}
+}
+
+// StreamEntries returns a lazy, single-request iterator over matching entries.
+// The value pointer is nil for a stored null. Pass nil to match all entries
+// and optionally supply one OrderBy. Break to cancel the request. A terminal
+// error follows any successfully received rows.
+func StreamEntries[K comparable, V any](ctx context.Context, source NamedMap[K, V], predicate filters.Filter, order ...QueryOrder) iter.Seq2[Entry[K, *V], error] {
+	return iterateQuery(ctx, source, pb1.NamedCacheRequestType_QueryEntries, predicate, order, func(k *K, v *V) Entry[K, *V] {
+		return Entry[K, *V]{Key: *k, Value: v}
+	})
+}
+
+// StreamKeys returns a lazy, single-request iterator over matching keys.
+// Key queries are unordered. Pass nil to match all keys. Break to cancel.
+func StreamKeys[K comparable, V any](ctx context.Context, source NamedMap[K, V], predicate filters.Filter) iter.Seq2[K, error] {
+	return iterateQuery(ctx, source, pb1.NamedCacheRequestType_QueryKeys, predicate, nil, func(k *K, _ *V) K { return *k })
+}
+
+// StreamValues returns one value per received row, retaining duplicates and
+// nil for stored nulls. Pass nil to match all values and optionally supply one
+// OrderBy. Break to cancel the request.
+func StreamValues[K comparable, V any](ctx context.Context, source NamedMap[K, V], predicate filters.Filter, order ...QueryOrder) iter.Seq2[*V, error] {
+	return iterateQuery(ctx, source, pb1.NamedCacheRequestType_QueryValues, predicate, order, func(_ *K, v *V) *V { return v })
+}
+
+func iterateQuery[K comparable, V, R any](parent context.Context, source NamedMap[K, V], kind pb1.NamedCacheRequestType, predicate filters.Filter, orders []QueryOrder, project func(*K, *V) R) iter.Seq2[R, error] {
+	type result struct {
+		value R
+		err   error
+	}
+	var order any
+	if len(orders) == 1 {
+		order = orders[0].comparator
+	}
+	return func(yield func(R, error) bool) {
+		var zero R
+		if len(orders) > 0 && order == nil {
+			yield(zero, errors.New("expected one non-nil query comparator"))
+			return
+		}
+		ctx, cancel := context.WithCancel(parent)
+		defer cancel()
+		rows := filteredQuery(ctx, source.getBaseClient(), kind, predicate, order, func(k *K, v *V, err error) result {
+			if err != nil {
+				return result{err: err}
+			}
+			return result{value: project(k, v)}
+		})
+		for r := range rows {
+			if ctx.Err() != nil {
+				yield(zero, ctx.Err())
+				return
+			}
+			if !yield(r.value, r.err) || r.err != nil {
+				return
+			}
+		}
+	}
+}
+
+// ValuesFilterWithComparator is the channel counterpart to StreamValues with
+// OrderBy. Drain the channel or cancel ctx when stopping early.
+func ValuesFilterWithComparator[K comparable, V, E any](ctx context.Context, source NamedMap[K, V], predicate filters.Filter, comparator extractors.Comparator[E]) <-chan *StreamedValue[V] {
+	return executeValues(ctx, source.getBaseClient(), predicate, comparator)
+}
+
+func executeEntrySetFilter[K comparable, V, E any](ctx context.Context, bc *baseClient[K, V], predicate filters.Filter, comparator extractors.Comparator[E]) <-chan *StreamedEntry[K, V] {
+	return filteredQuery(ctx, bc, pb1.NamedCacheRequestType_QueryEntries, predicate, comparator, makeStreamedEntry[K, V])
+}
+
+func executeKeySetFilter[K comparable, V any](ctx context.Context, bc *baseClient[K, V], predicate filters.Filter) <-chan *StreamedKey[K] {
+	return filteredQuery(ctx, bc, pb1.NamedCacheRequestType_QueryKeys, predicate, nil, func(k *K, _ *V, err error) *StreamedKey[K] {
+		if err != nil {
+			return &StreamedKey[K]{Err: err}
+		}
+		return &StreamedKey[K]{Key: *k}
+	})
+}
+
+func executeValues[K comparable, V, E any](ctx context.Context, bc *baseClient[K, V], predicate filters.Filter, comparator extractors.Comparator[E]) <-chan *StreamedValue[V] {
+	return filteredQuery(ctx, bc, pb1.NamedCacheRequestType_QueryValues, predicate, comparator, func(_ *K, v *V, err error) *StreamedValue[V] {
+		if err != nil {
+			return &StreamedValue[V]{Err: err}
+		}
+		if v == nil {
+			return &StreamedValue[V]{IsValueEmpty: true}
+		}
+		return &StreamedValue[V]{Value: *v}
+	})
+}
+
+// Legacy channels and iterators share one deadline, one buffered row, and a
+// request-specific cancellation path. Never decode a null as a missing key.
+func filteredQuery[K comparable, V, R any](ctx context.Context, bc *baseClient[K, V], kind pb1.NamedCacheRequestType, predicate filters.Filter, comparator any, row func(*K, *V, error) R) <-chan R {
+	if err := ctx.Err(); err != nil {
+		return failedStream(row(nil, nil, err))
+	}
+	if predicate == nil {
+		predicate = filters.Always()
+	}
+	filter, err := bc.session.serializeControl(predicate)
+	if err != nil {
+		return failedStream(row(nil, nil, err))
+	}
+	var order []byte
+	if comparator != nil {
+		if order, err = bc.session.serializeControl(comparator); err != nil {
+			return failedStream(row(nil, nil, err))
+		}
+	}
+	ctx, cancel := bc.session.ensureContext(ctx)
+	if err = bc.ensureClientConnectionContext(ctx); err != nil {
+		if cancel != nil {
+			cancel()
+		}
+		return failedStream(row(nil, nil, err))
+	}
+	out := make(chan R, 1)
+	go func() {
+		defer close(out)
+		if cancel != nil {
+			defer cancel()
+		}
+		emit := func(k, v []byte) error {
+			var key *K
+			var value *V
+			var err error
+			if kind != pb1.NamedCacheRequestType_QueryValues {
+				if key, err = bc.keySerializer.Deserialize(k); err != nil {
+					return err
+				}
+				if key == nil {
+					return errors.New("missing query key")
+				}
+			}
+			if kind != pb1.NamedCacheRequestType_QueryKeys {
+				if len(v) == 0 {
+					return errors.New("missing query value")
+				}
+				if value, err = bc.valueSerializer.Deserialize(v); err != nil {
+					return err
+				}
+			}
+			select {
+			case out <- row(key, value, nil):
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		var err error
+		if kind == pb1.NamedCacheRequestType_QueryEntries {
+			err = bc.queryEntries(ctx, filter, order, emit)
+		} else {
+			err = bc.queryScalar(ctx, kind, filter, order, emit)
+		}
+		if err != nil {
+			sendQueryError(ctx, out, err, func(e error) R { return row(nil, nil, e) })
+		}
+	}()
+	return out
+}
+
+func sendEntryError[K comparable, V any](ctx context.Context, out chan *StreamedEntry[K, V], err error) {
+	sendQueryError(ctx, out, err, func(e error) *StreamedEntry[K, V] { return &StreamedEntry[K, V]{Err: e} })
+}
+
+// Preserve the pending row on an ordinary error. Cancellation allows the
+// sole producer to replace it and finish even if the caller stopped reading.
+func sendQueryError[R any](ctx context.Context, out chan R, err error, failure func(error) R) {
+	if ctx.Err() == nil {
+		select {
+		case out <- failure(err):
+			return
+		case <-ctx.Done():
+		}
+	}
+	select {
+	case <-out:
+	default:
+	}
+	out <- failure(ctx.Err())
+}
+
+func (bc *baseClient[K, V]) queryScalar(ctx context.Context, kind pb1.NamedCacheRequestType, filter, order []byte, emit func([]byte, []byte) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	keys := kind == pb1.NamedCacheRequestType_QueryKeys
+	deliver := func(data []byte) error {
+		if keys {
+			return emit(data, nil)
+		}
+		return emit(nil, data)
+	}
+	if bc.getProtocolVersion() > 0 {
+		manager := bc.session.v1StreamManagerCache
+		var req *pb1.ProxyRequest
+		var err error
+		if keys {
+			req, err = manager.newKeySetRequest(bc.name, filter)
+		} else {
+			req, err = manager.newValuesFilterRequest(bc.name, filter, order)
+		}
+		if err != nil {
+			return err
+		}
+		return manager.streamResponses(ctx, req, kind, func(resp *pb1.NamedCacheResponse) error {
+			if resp.GetMessage() == nil {
+				return fmt.Errorf("missing %s response", kind)
+			}
+			data, err := unwrapBytes(resp.Message)
+			if err != nil {
+				return err
+			}
+			return deliver(*data)
+		})
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var stream interface {
+		Recv() (*wrapperspb.BytesValue, error)
+	}
+	var err error
+	if keys {
+		stream, err = bc.client.KeySet(ctx, &pb.KeySetRequest{Cache: bc.name, Scope: bc.sessionOpts.Scope, Format: bc.format, Filter: filter})
+	} else {
+		stream, err = bc.client.Values(ctx, &pb.ValuesRequest{Cache: bc.name, Scope: bc.sessionOpts.Scope, Format: bc.format, Filter: filter, Comparator: order})
+	}
+	if err != nil {
+		return err
+	}
+	for {
+		value, err := stream.Recv()
+		if err == io.EOF {
+			return ctx.Err()
+		}
+		if err != nil {
+			return err
+		}
+		if err = deliver(value.Value); err != nil {
+			return err
+		}
+	}
+}

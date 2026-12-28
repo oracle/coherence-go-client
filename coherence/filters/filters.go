@@ -72,17 +72,28 @@ type Filter interface {
 	AssociatedWith(key any) Filter
 }
 
-// Between creates a filter that checks if the property value lies between 'to' and 'from' which
-// always evaluates to false.
+// Between selects values in the inclusive range [from, to].
 func Between[V comparable](extractor extractors.ValueExtractor[any, V], from, to V) Filter {
-	return newBetweenFilter(extractor, from, to)
+	return BetweenWithBounds(extractor, from, to, true, true)
 }
 
 // BetweenExclusive selects values strictly greater than from and less than to.
-// Between retains its inclusive bounds.
 func BetweenExclusive[V comparable](extractor extractors.ValueExtractor[any, V], from, to V) Filter {
+	return BetweenWithBounds(extractor, from, to, false, false)
+}
+
+// BetweenWithBounds selects each endpoint independently. For example,
+// BetweenWithBounds(age, 18, 21, true, false) selects 18 <= age < 21.
+func BetweenWithBounds[V comparable](extractor extractors.ValueExtractor[any, V], from, to V, includeFrom, includeTo bool) Filter {
+	lower, upper := Greater[V], Less[V]
+	if includeFrom {
+		lower = GreaterEqual[V]
+	}
+	if includeTo {
+		upper = LessEqual[V]
+	}
 	f := &betweenFilter[V]{}
-	f.arrayOfFilters = newArrayOfFiltersHolder(betweenFilterType, []Filter{Greater(extractor, from), Less(extractor, to)}, f)
+	f.arrayOfFilters = newArrayOfFiltersHolder(betweenFilterType, []Filter{lower(extractor, from), upper(extractor, to)}, f)
 	return f
 }
 
@@ -374,15 +385,6 @@ func newKeyAssociatedFilter[K any](fltr Filter, key K) *keyAssociatedFilter[K] {
 type betweenFilter[V comparable] struct {
 	*arrayOfFilters
 	PreserveOrder bool `json:"preserveOrder"`
-}
-
-func newBetweenFilter[V comparable](extractor extractors.ValueExtractor[any, V], from, to V) Filter {
-	bf := &betweenFilter[V]{}
-	left := newGreaterEqualsFilter[V](extractor, from)
-	right := newLessEqualsFilter[V](extractor, to)
-	bf.arrayOfFilters = newArrayOfFiltersHolder(betweenFilterType, []Filter{left, right}, bf)
-
-	return bf
 }
 
 type comparisonFilter[V any] struct {

@@ -43,19 +43,3 @@ func (c *SafeComparator[E]) POFControl() ctl.Object {
 		return ctl.Object{}
 	}
 }
-
-type naturalComparator[E any] struct {
-	Type      string `json:"@class"`
-	NullFirst bool   `json:"nullFirst"`
-}
-
-func (*naturalComparator[E]) Compare(E, E) (int, error) { return 0, nil }
-func (c *naturalComparator[E]) POFControl() ctl.Object {
-	return ctl.New(43, nil, ctl.PrimitiveBool(c.NullFirst))
-}
-
-// Safe compares values in their natural order on the server and controls
-// whether a null sorts before or after a non-null value.
-func Safe[E any](nullFirst bool) Comparator[E] {
-	return &naturalComparator[E]{Type: safeComparatorType, NullFirst: nullFirst}
-}

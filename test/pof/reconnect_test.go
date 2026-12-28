@@ -120,18 +120,20 @@ func (p *restartProxy) SubChannel(stream v1.ProxyService_SubChannelServer) error
 				return err
 			}
 			continue
-		case v1.NamedCacheRequestType_QueryKeys:
-			var query v1.QueryRequest
-			if err = op.Message.UnmarshalTo(&query); err == nil {
-				err = p.checkControl(query.Filter)
-			}
 		case v1.NamedCacheRequestType_Index:
 			var index v1.IndexRequest
 			if err = op.Message.UnmarshalTo(&index); err == nil {
-				err = p.checkControl(index.Extractor)
+				err = p.indexControl(index.Extractor, index.Comparator, index.GetSorted())
 			}
-		case v1.NamedCacheRequestType_QueryEntries:
+		case v1.NamedCacheRequestType_QueryEntries, v1.NamedCacheRequestType_QueryKeys, v1.NamedCacheRequestType_QueryValues:
 			err = p.queryV1(stream, req.Id, op)
+			if err == errRejectedQuery {
+				failure := &v1.ErrorMessage{Message: err.Error()}
+				if err = stream.Send(&v1.ProxyResponse{Id: req.Id, Response: &v1.ProxyResponse_Error{Error: failure}}); err != nil {
+					return err
+				}
+				continue
+			}
 		case v1.NamedCacheRequestType_PageOfEntries:
 			err = p.sendPage(stream, req.Id, op)
 		case v1.NamedCacheRequestType_PageOfKeys:

@@ -288,22 +288,24 @@ func AddIndex[K comparable, V, T, E any](ctx context.Context, nm NamedMap[K, V],
 	return executeAddIndex(ctx, nm.getBaseClient(), extractor, sorted, nil)
 }
 
-// AddIndexWithComparator adds the index based upon the supplied [extractors.ValueExtractor] and comparator.
+// AddIndexWithComparator adds an ordered index. The comparator compares
+// extracted values. For a scalar property, use [extractors.Safe] or
+// [extractors.Inverse] to compare the scalars directly.
 // The type parameters are T = type to extract from and E = type of the extracted value.
 //
-// The example below shows how to add an index on the age attribute sorted by name.
+// The example below adds an ordered index on age with nulls first.
 //
 //	namedMap, err := coherence.GetNamedMap[int, Person](session, "people")
 //	if err != nil {
 //	    log.Fatal(err)
 //	}
 //
-//	err = coherence.AddIndexWithComparator(ctx, namedMap, extractors.Extract[int]("age"), extractors.Extract[int]("name"))
+//	err = coherence.AddIndexWithComparator(ctx, namedMap, extractors.Extract[int]("age"), extractors.Safe[int](true))
 //	if err != nil {
 //	    log.Fatal(err)
 //	}
 func AddIndexWithComparator[K comparable, V, T, E any](ctx context.Context, nm NamedMap[K, V], extractor extractors.ValueExtractor[T, E], comparator extractors.Comparator[E]) error {
-	return executeAddIndex(ctx, nm.getBaseClient(), extractor, false, comparator)
+	return executeAddIndex(ctx, nm.getBaseClient(), extractor, true, comparator)
 }
 
 // EntrySetFilterWithComparator returns a channel from which entries satisfying the specified filter can be obtained.

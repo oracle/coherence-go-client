@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+import zipfile
 import xml.etree.ElementTree as ET
 
 
@@ -70,10 +71,19 @@ def main():
              if Path(p).name.startswith("coherence-") and Path(p).name[10:11].isdigit()]
     if len(cores) != 1 or args.ce and cores[0].name != f"coherence-{args.ce}.jar":
         parser.error(f"unexpected CE core for {args.ce}: {cores}")
+    # Detect the actual #228 proxy fix. A version label alone cannot
+    # distinguish older snapshots or maintenance builds.
+    helper = "com/oracle/coherence/grpc/proxy/common/v0/SortedResultHelper.class"
+    sorted_results = False
+    for jar in deps.split(os.pathsep):
+        if Path(jar).name.startswith("coherence-grpc-proxy-common-"):
+            with zipfile.ZipFile(jar) as archive:
+                sorted_results = helper in archive.namelist()
+            break
     args.ce = args.ce or cores[0].stem[len("coherence-"):]
     print(json.dumps(dict(fixture=pin, ce=args.ce, scope="", protocol="v" + args.protocol,
                           git=os.getenv("GITHUB_SHA"), image=os.getenv("GO_CE_IMAGE"),
-                          coreSha256=hashlib.sha256(cores[0].read_bytes()).hexdigest())), flush=True)
+                          sortedResults=sorted_results, coreSha256=hashlib.sha256(cores[0].read_bytes()).hexdigest())), flush=True)
     sys.path.insert(0, str(args.fixture.resolve()))
     import run as s2
 
@@ -118,10 +128,12 @@ def main():
                 measure(s2, members, cp, args)
             env = dict(os.environ, GO_POF_TEST_ADDRESS=f"{s2.HOST}:{port}",
                        GO_POF_TEST_PROTOCOL=args.protocol, GO_POF_TEST_PEER="1", GO_POF_TEST_CE=args.ce)
+            if sorted_results:
+                env["GO_POF_TEST_SORTED"] = "1"
             required = {"TestLivePOF", "TestLiveRawValues", "TestJavaSnapshotBarrier", "TestJavaKeyExchange",
                         "TestJavaAccountExample", "TestLivePOFEvolution", "TestLivePOFExpiry",
                         "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLivePathControls",
-                        "TestLiveAggregators",
+                        "TestLiveQueryParity", "TestLiveAggregators",
                         "TestLiveProcessors", "TestLiveNearPOF", "TestLiveValueTypes",
                         "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
             if not args.ce.startswith("14.1.2-"):
