@@ -86,7 +86,7 @@ func (s KeySerializer[K]) check(key K) error {
 		if reflect.TypeFor[K]() != reflect.TypeFor[int]() {
 			return fmt.Errorf("%w: use int32 for an Integer key in an interface", ErrUnsupported)
 		}
-	case string, bool, int16, int32, int64:
+	case string, bool, Octet, int16, int32, int64:
 		return nil
 	case float32, float64:
 		if !stableKey(reflect.ValueOf(key)) {
@@ -108,6 +108,9 @@ func (s KeySerializer[K]) check(key K) error {
 // values, NaN is not reflexive, and -0 compares equal to +0 in Go but has
 // distinct Java key bytes. Reject those shapes even inside portable records.
 func stableKey(v reflect.Value) bool {
+	if v.Type() == reflect.TypeFor[Octet]() {
+		return true
+	}
 	switch v.Kind() {
 	case reflect.Struct:
 		for i := 0; i < v.NumField(); i++ {

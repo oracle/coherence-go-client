@@ -118,11 +118,10 @@ from 100 ms up to 5 s. The client only resumes delivery after the last
 acknowledgement. A new attempt discards partial subscriptions and their
 queued events. No server event replay is assumed.
 
-* Built-in values include `bool`, `int16`, `int32`, `int64`, `float32`,
-  `float64`, UTF-8 strings, `[]byte`, `[]int32` and `[]any` collections of
-  supported built-ins. Go `int` maps to Java Integer and fails outside the
-  signed 32-bit range. Use `int64` for Java Long.
-* Register top-level structs using application type IDs of at least 1000,
+* [Built-in values](#pof-value-types) include booleans, UTF-8 strings,
+  boxed numbers, arrays, lists and maps. Go `int` maps to Java Integer and
+  fails outside the signed 32-bit range. Use `int64` for Java Long.
+* Register application structs using application type IDs of at least 1000,
   nonnegative versions and increasing property indexes. Missing properties
   read as their zero value. Ordinary registrations reject newer data versions.
   Keep property indexes and wire types stable across Go renames and reordering.
@@ -131,9 +130,9 @@ queued events. No server event replay is assumed.
 * A raw root is limited to 16 MiB, 65,536 items and 64 levels. The transport
   may impose lower limits. Typed reads return nil for both missing bytes
   and POF null. Use `pof.RawValue` to preserve a present null frame.
-* Nested portable registrations, reference graphs and general Go map
-  encodings are outside this subset. Use a JSON session for near-cache
-  refresh, queues, deques and topics.
+* Registered values can nest in lists, maps and other portable records.
+  Reference graphs and general Go map encodings are outside this subset.
+  Use a JSON session for near-cache refresh, queues, deques and topics.
 
 ## POF controls
 
@@ -386,6 +385,83 @@ shasum -a 256 vectors.hex
 ```
 
 Expected SHA-256 is `dfa95c1005fe58f8231c5270a18ce2eb7ec19a5fd7d9d8dafd49005165baea5b`.
+
+## POF value types
+
+Use Go's concrete types to choose the Java width. The same choice applies to
+cache keys, values, comparison operands and nested collections.
+
+| Go value | Java representation |
+| --- | --- |
+| `int16(1)`, `int32(1)`, `int64(1)` | Short, Integer, Long |
+| `float32(1)`, `float64(1)` | Float, Double, including whole numbers |
+| `pof.Octet(255)` | One byte with bit pattern `ff` |
+| `pof.Binary{255}`, `[]byte{255}`, `[]int32{1}` | Binary, byte array, int array |
+| `[]any`, `pof.Map` | A list and an ordered slice of map entries |
+| `pof.Compact{Value: int32(1)}` | A compact constant without a boxed width |
+
+For example, these entries coexist even though all seven keys have the
+numeric value one or the Boolean value true.
+
+```go
+cache, err := coherence.GetNamedCache[any, any](session, "widths")
+if err != nil {
+    return err
+}
+values := map[any]any{
+    int16(1): "short", int32(1): "integer", int64(1): "long",
+    float32(1): "float", float64(1): "double",
+    pof.Octet(1): "byte", true: "boolean",
+}
+if err = cache.PutAll(ctx, values); err != nil {
+    return err
+}
+ok, err := cache.ContainsEntry(ctx, int64(1), "long")
+```
+
+`ContainsEntry` sends the key and value to the server even when the key is
+resident locally. It distinguishes a missing key from a key mapped to null.
+The [live tests](values_live_test.go) deliberately hold an update event
+while checking membership on both protocols.
+
+Use `pof.Map{{Key: int32(1), Value: "one"}, {Key: int64(1), Value: "long"}}`
+to preserve entry order on the wire. Map keys may be nil, strings, booleans,
+boxed numbers or `pof.Binary`. Duplicate encoded keys fail locally. A server
+may reorder map entries. Cache keys follow [stricter rules](#cache-keys).
+
+### Indexed records without a registry
+
+Use `pof.Encode` to build an owned `pof.RawValue` from application data.
+`pof.Decode` reads that frame as indexed data, without running registered
+readers. This example produces the shared Java Account v2 fixture.
+
+```go
+frame, err := pof.Encode(pof.UserType{
+    TypeID: 10002, Version: 2,
+    Fields: []pof.Field{
+        {Index: 0, Value: "Ada"},
+        {Index: 1, Value: int64(42)},
+        {Index: 2, Value: "EUR"},
+    },
+})
+if err != nil {
+    return err
+}
+record, err := pof.Decode(frame)
+```
+
+Indexes must increase strictly from 0 through 2147483646. Gaps are allowed.
+Java reserves 2147483647. The explicit fields retain zero, false and nil.
+`pof.Compact` preserves tiny integers (`int32` −1 through 22), booleans,
+empty strings or lists, and `float64` infinities and NaN. Neither compact
+constants nor unbound records can serve as cache keys. Use registered
+structs for typed reads or [forward the frame](#forwarding-pof-values).
+
+Frame validation also accepts supported Java Object arrays, single BMP
+characters and bounded decimal32, decimal64 and decimal128 encodings.
+These additional wire forms can be forwarded even when `pof.Decode`
+has no application binding. Java decimal aggregation results remain
+available through the [aggregator API](aggregation_test.go).
 
 ## Cache keys
 
@@ -656,6 +732,12 @@ with the session registry and return independent copies. A missing entry
 uses the caller's default. A present typed POF null returns nil and stays
 uncached. A `pof.RawValue` handle can cache a present `1564` frame and
 forward unregistered values without decoding their application types.
+For an encoded near cache, use the same option with
+`coherence.GetNamedCache[string, pof.RawValue](session, "accounts", near)`.
+An ordinary typed `GetNamedMap` for that name has its own read path.
+Writes through either handle invalidate the affected local frames.
+The [encoded tests](values_live_test.go) exercise membership during a held
+event, recovery after a lost event stream, and remote truncation.
 The [Java-key exchange](keys_test.go) verifies selective eviction of
 Integer, Long, Boolean and registered composite keys.
 

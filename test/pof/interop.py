@@ -121,7 +121,7 @@ def main():
             required = {"TestLivePOF", "TestLiveRawValues", "TestJavaSnapshotBarrier", "TestJavaKeyExchange",
                         "TestJavaAccountExample", "TestLivePOFEvolution", "TestLivePOFExpiry",
                         "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLiveAggregators",
-                        "TestLiveProcessors", "TestLiveNearPOF",
+                        "TestLiveProcessors", "TestLiveNearPOF", "TestLiveValueTypes",
                         "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
             if not args.ce.startswith("14.1.2-"):
                 required.add("TestLiveVectors")

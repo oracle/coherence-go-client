@@ -59,9 +59,9 @@ func collectionValue(t *testing.T, value any) any {
 			keys = append(keys, k)
 		}
 		slices.Sort(keys)
-		result := make(orderedMap, 0, len(keys))
+		result := make(Map, 0, len(keys))
 		for _, k := range keys {
-			result = append(result, entry{k, collectionValue(t, x[k])})
+			result = append(result, MapEntry{k, collectionValue(t, x[k])})
 		}
 		return result
 	default:
@@ -105,7 +105,7 @@ func fixtureValue(t *testing.T, v pofvectors.Vector) any {
 	case "int[]":
 		return decodeJSON[[]int32](t, v.Value)
 	case "Binary":
-		return decodeJSON[binaryValue](t, v.Value)
+		return decodeJSON[Binary](t, v.Value)
 	case "Map", "List":
 		d := json.NewDecoder(bytes.NewReader(v.Value))
 		d.UseNumber()
@@ -115,7 +115,7 @@ func fixtureValue(t *testing.T, v pofvectors.Vector) any {
 		}
 		value := collectionValue(t, data)
 		if v.ID == "map-int-string-reversed" {
-			slices.Reverse(value.(orderedMap))
+			slices.Reverse(value.(Map))
 		}
 		return value
 	case "CompositeKey":

@@ -6,7 +6,10 @@
 
 package pof
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+)
 
 // Evolution carries a portable record's data version and validated, opaque
 // future properties. Keep it in a value field and copy it with the record.
@@ -29,7 +32,7 @@ var errMissingEvolution = fmt.Errorf("%w: missing evolution state", errInvalid)
 // above lastIndex are validated and retained byte for byte. Unknown wire
 // forms fail decoding. See Register for type and version requirements.
 func RegisterEvolvable[T any](registry *Registry, id, version, lastIndex int32, write func(*Writer, T), read func(*Reader) T, state func(*T) *Evolution) error {
-	if write == nil || read == nil || state == nil || lastIndex < 0 {
+	if write == nil || read == nil || state == nil || lastIndex < 0 || lastIndex == math.MaxInt32 {
 		return fmt.Errorf("%w: invalid evolution mapping for type %d", errInvalid, id)
 	}
 	writeRecord := func(w *Writer, v T) {

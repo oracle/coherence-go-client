@@ -121,7 +121,7 @@ func TestEvolutionPreservesOpaqueBytes(t *testing.T) {
 	s := accountCodec(t)
 	// Non-canonical explicit small Long, compact true, empty string, and
 	// an unknown nested portable type must retain their original encodings.
-	for _, tail := range []string{"", "02420103610462", "03939c010000416040", "0564"} {
+	for _, tail := range []string{"", "02420103610462", "03939c010000416040", "0357024d6147a21302", "0564"} {
 		data, err := hex.DecodeString("15929c0103004e0341646101422a" + tail + "40")
 		if err != nil {
 			t.Fatal(err)
