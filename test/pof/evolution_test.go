@@ -24,8 +24,7 @@ type account struct {
 	State    pof.Evolution
 }
 
-// Both sessions map the same Go type and Java ID, but only v2 knows currency.
-func accountSession(t *testing.T, ctx context.Context, address string, version int32) *coherence.Session {
+func accountRegistry(t *testing.T, version int32) *pof.Registry {
 	t.Helper()
 	var registry pof.Registry
 	write := func(w *pof.Writer, a account) {
@@ -53,8 +52,14 @@ func accountSession(t *testing.T, ctx context.Context, address string, version i
 	}); err != nil {
 		t.Fatal(err)
 	}
+	return &registry
+}
+
+// Both sessions map the same Go type and Java ID, but only v2 knows currency.
+func accountSession(t *testing.T, ctx context.Context, address string, version int32) *coherence.Session {
+	t.Helper()
 	s, err := coherence.NewSession(ctx, coherence.WithAddress(address), coherence.WithPlainText(),
-		coherence.WithFormat("pof"), coherence.WithPOFRegistry(&registry))
+		coherence.WithFormat("pof"), coherence.WithPOFRegistry(accountRegistry(t, version)))
 	if err != nil {
 		t.Fatal(err)
 	}

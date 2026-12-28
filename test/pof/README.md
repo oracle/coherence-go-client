@@ -144,9 +144,9 @@ class alias cannot register a POF control. Use `errors.Is` to check the error.
 | Package | Supported constructors | Remaining constructors and compositions |
 | --- | --- | --- |
 | Filters | `Always`, `Never`, `Present`, `Equal`, `NotEqual`, `Greater`, `GreaterEqual`, `Less`, `LessEqual`, `Between` (inclusive), `BetweenExclusive`, `IsNil`, `IsNotNil`, `In`, `Contains`, `ContainsAll`, `ContainsAny`, `Like`, `LikeWithEscape`, `Regex`, `All`, `Any`, `And`, `Or`, `Xor`, `Not`, `InKeySet` (outermost query only), `NewEventFilter`, `NewEventFilterFromFilter`, `NewEventFilterFromMask` | `AssociatedWith` |
-| Extractors | `Identity`, `Universal`, `Chained`, `Extract`, `Multi`, `BinaryQuantIndex` (indexes only) | Parameterized extractors, HNSW |
+| Extractors | `Identity`, `Universal`, `Chained`, `Extract`, `Multi`, [`Key`, `Pof`, `MultiOf`, `Chain`](#key-extraction-and-pof-paths), `BinaryQuantIndex` (indexes only) | Parameterized extractors, HNSW |
 | Comparators | `Safe` (natural order), `ExtractorComparator`, `NewSafeComparator` | Custom comparators |
-| Processors | `Extractor`, `ExtractWith`, `ConditionalPut`, `ConditionalPutReturning`, `ConditionalPutAll`, `ConditionalRemove`, `Increment`, `IncrementWith`, `Multiply`, `MultiplyWith`, `Nop`, `Preload`, `Touch`, `Update`, `VersionedPut`, `VersionedPutAll`, `When`, `AndThen` | `InvokeAccessor`, `InvokeMutator`, scripts |
+| Processors | `Extractor`, `ExtractWith`, `ConditionalPut`, `ConditionalPutReturning`, `ConditionalPutAll`, `ConditionalRemove`, `Increment`, `IncrementWith`, `Multiply`, `MultiplyWith`, `Nop`, `Preload`, `Touch`, `Update`, [`NewPofUpdater`](#key-extraction-and-pof-paths), `VersionedPut`, `VersionedPutAll`, `When`, `AndThen` | `InvokeAccessor`, `InvokeMutator`, scripts |
 | Aggregators | `Count`, `Average`, `Sum`, `Min`, `Max`, `Distinct`, `TopN`, `TopValues`, `GroupBy`, `GroupByWhen`, `Priority`, `Reduce`, `Reducer`, `Composite`, `SimilaritySearch` | `QueryRecorder`, `AndThen`, multi-property grouping keys, scripts |
 
 Use built-in values for comparison operands. Match the Java numeric width,
@@ -208,6 +208,64 @@ Reproduce them with `java -cp "$(cat "$work/cp")" QueryFixtures.java > query.hex
 compare v0 and v1 query, index and processor fields, and decode a Java projection.
 [Live checks](query_controls_live_test.go) use Go collections and arrays
 inserted by the Java storage member on both storage formats.
+
+### Key extraction and POF paths
+
+Use `extractors.Key[string]()` to select a string key or
+`extractors.Key(extractors.Extract[string]("tenant"))` to read a property
+of the materialized key. Both work with JSON and POF sessions.
+
+For **a POF session and POF storage**, use property indexes from your Java
+schema. In the S1 example, field 1 is the ID on the composite key and the
+balance on the Account. Both fields are Java Longs. Assume a cache of
+registered `Key` and `Account` types and an existing `key`.
+
+```go
+balance := extractors.Pof[int64](1)
+id := balance.FromKey()
+owner := extractors.Pof[string](0)
+fields := extractors.MultiOf(id, owner, balance)
+row, err := coherence.Invoke[Key, Account, []any](ctx, cache, key, processors.ExtractWith(fields))
+if err != nil {
+    return err
+}
+if row != nil {
+    fmt.Println(*row) // [9007199254740993 Ada 42]
+}
+
+update := processors.NewPofUpdater(1).Update(int64(43))
+changed, err := coherence.Invoke[Key, Account, bool](ctx, cache, key, update)
+if err != nil {
+    return err
+}
+fmt.Println(changed != nil && *changed)
+```
+
+* `FromKey()` returns a separate extractor. `extractors.Key(balance)` has
+  the same effect. Each member of `MultiOf` receives the entry. In
+  `extractors.Chain[int32](owner, extractors.Extract[int32]("length()"))`
+  only the first step can use a key or binary path.
+* Supply 1–64 indexes from 0 through 2147483646. For a list of Accounts,
+  `extractors.Pof[int64](0, 1)` reads the first balance and
+  `processors.NewPofUpdater(0, 1).Update(int64(43))` changes it.
+  Match the field's exact type when writing. `Update(nil)` writes an explicit
+  null. The processor returns a Boolean indicating whether the entry existed.
+* Use `any` to omit the type hint, or specify `int16`, `int32`, `int64`,
+  `float32`, `float64`, `bool`, `pof.Octet`, `pof.Binary` or `string`.
+  A compact 1 reads as Integer by default and Long with `int64`. A missing
+  field reads as null without a hint and zero with `int32`. Extraction
+  from a missing entry returns null even with a numeric hint.
+* Invalid paths, unsupported hints and binary operations on JSON sessions
+  fail locally. The proxy can negotiate POF for a Java-serialized cache.
+  Such storage rejects binary paths. Use an ordinary property extractor there.
+
+The [31 frames](testdata/paths.hex) come from
+[PathFixtures.java](https://github.com/oracle/coherence-js-client/blob/3580107ffecc5dbe49b16119d1bd92275e1ac099/test/pof/PathFixtures.java).
+Reproduce them with `java -cp "$(cat "$work/cp")" PathFixtures.java > paths.hex`.
+[Request checks](path_test.go) verify SHA-256
+`d37ce5bfa4bd81815dfcf21ca850b33d8d6a5d35e8abcabd1f49aabcce590b09`.
+[Live checks](path_live_test.go) compare indexed queries before and after
+the update, the stored frame and Java readback, and encoded near-cache eviction.
 
 ### POF entry processors
 

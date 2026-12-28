@@ -93,14 +93,14 @@ func TestForwardJavaFrames(t *testing.T) {
 		check(v.ID, v.FramedHex)
 	}
 	count := len(pack.Vectors) + len(pack.Portable.Vectors)
-	for _, suite := range [][]byte{controlFrames, queryFrames, aggregationFrames, processorFrames, vectorFrames} {
+	for _, suite := range [][]byte{controlFrames, queryFrames, aggregationFrames, processorFrames, vectorFrames, pathFrames} {
 		for line := range strings.Lines(string(suite)) {
 			name, wire, _ := strings.Cut(strings.TrimSpace(line), " ")
 			check(name, wire)
 			count++
 		}
 	}
-	if count != 183 || len(pack.Invalid) != 5 {
+	if count != 214 || len(pack.Invalid) != 5 {
 		t.Fatal("unexpected frame count", count, len(pack.Invalid))
 	}
 	for _, v := range pack.Invalid {
