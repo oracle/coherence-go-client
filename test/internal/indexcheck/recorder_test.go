@@ -32,6 +32,14 @@ func record(kind string, parts ...string) []byte {
 	return []byte(`{"type":{"enum":"` + kind + `"},"results":[` + strings.Join(parts, ",") + `]}`)
 }
 
+func validate(data []byte, kind, property string, state State, total, matched int) error {
+	var cost Cost
+	if err := inspect(data, kind, property, state, total, &cost); err != nil || kind != aggregators.Trace {
+		return err
+	}
+	return cost.Check(state, matched)
+}
+
 func TestRecord(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind, property string
@@ -81,6 +89,39 @@ func TestRejectIncompleteOrMisleadingPlans(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := validate(tc.data, aggregators.Trace, "balance", tc.state, 5, 3); err == nil {
 				t.Fatalf("accepted %s", tc.data)
+			}
+		})
+	}
+}
+
+func TestTransferTrace(t *testing.T) {
+	// 10 keys on the original owner, with 3 matches. The other
+	// owner's index narrows 22 keys to 5 without a residual scan.
+	trace := func(steps ...string) []byte {
+		return record(aggregators.Trace, part(steps...), part(stage(22, 5, ordered)))
+	}
+	lookup := stage(10, 10, ordered)
+	var got Cost
+	if err := inspect(trace(lookup, stage(10, 3)), aggregators.Trace, "balance", Ordered, 32, &got); err != nil {
+		t.Fatal(err)
+	}
+	if want := (Cost{Retained: 15, Scanned: 10, ScanMatches: 3}); got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	if err := got.Check(Ordered, 8); err == nil {
+		t.Fatal("ordinary index checks must still reject a scan")
+	}
+	for name, data := range map[string][]byte{
+		"scan before lookup": trace(stage(10, 3), lookup),
+		"second scan":        trace(lookup, stage(10, 3), stage(3, 3)),
+		"disconnected scan":  trace(lookup, stage(9, 3)),
+		"increasing count":   trace(lookup, stage(10, 11)),
+		"missing scan count": trace(lookup, `{"indexLookupRecords":[],"keySetSizePre":10}`),
+		"repeated lookup":    trace(stage(5, 1, ordered), stage(5, 2, ordered)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := inspect(data, aggregators.Trace, "balance", Ordered, 32, &Cost{}); err == nil {
+				t.Fatalf("accepted %s", data)
 			}
 		})
 	}

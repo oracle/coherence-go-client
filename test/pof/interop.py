@@ -64,6 +64,7 @@ def main():
     parser.add_argument("--test-binary", type=Path, help="prebuilt Go test executable")
     parser.add_argument("--driver", type=Path, help="also run the S2 Java, Go and raw Go measurements")
     parser.add_argument("--ce", help="expected CE version")
+    parser.add_argument("--transfer-only", action="store_true", help="exercise ordered indexes across a storage join")
     args = parser.parse_args()
     pin = verify_fixture(args.fixture.resolve())
     deps = args.classpath.read_text().strip()
@@ -97,6 +98,11 @@ def main():
         test = args.test_binary or root / "pof.test"
         if not args.test_binary:
             subprocess.run(["go", "test", "-race", "-c", "-o", test, "."], cwd=HERE, check=True)
+        if args.transfer_only:
+            from transfer import run_transfer
+            cp = s2.compile_fixture(deps, temp, [HERE / "IndexMember.java"])
+            run_transfer(s2, cp, test, args.protocol)
+            return
         src = s2.MAIN / "java/grpc/client/interop"
         recovery = src / "recovery"
         cp = s2.compile_fixture(deps, temp, [

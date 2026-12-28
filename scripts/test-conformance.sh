@@ -27,6 +27,10 @@ for protocol in 0 1; do
     python3 -B test/pof/interop.py "$live" "$work/cp" "$protocol" \
         --ce "${COHERENCE_VERSION:?}" --driver "$work/driver" --test-binary "$work/pof.test" \
         | tee "$out/v$protocol.jsonl"
+    # Run the two-storage-member join separately from the split S2 checks.
+    python3 -B test/pof/interop.py "$live" "$work/cp" "$protocol" \
+        --ce "$COHERENCE_VERSION" --test-binary "$work/pof.test" --transfer-only \
+        | tee "$out/transfer-v$protocol.jsonl"
 done
 
 # Use a fresh member pair for the independent S4 peer tests. The proxy
