@@ -26,6 +26,7 @@ to a Coherence Cluster using gRPC for the network transport.
 * Support for storing Go structs as JSON as well as the ability to serialize to Java objects on the server for access from other Coherence language API's 
 * Opt-in [native POF serialization for map and cache data](test/pof/README.md#operation-matrix) with explicit Go struct mappings and a [Java interoperability example](test/pof/README.md#sharing-an-account-across-java-and-go). Sessions default to JSON.
 * [POF value types and indexed records](test/pof/README.md#pof-value-types) with exact boxed widths, owned frames and optional [near-cache invalidation](test/pof/README.md#pof-near-cache-configuration).
+* [Key extraction and POF paths](test/pof/README.md#key-extraction-and-pof-paths) for projections, filters, indexes, aggregation and updates to individual binary fields.
 * [POF vector search](test/pof/README.md#pof-vector-search) with float, signed-byte and bit vectors, document chunks and binary quantization indexes on Coherence AI servers.
 * Near cache support to cache frequently accessed data in the Go client to avoid sending requests across the network
 * Support for simple and double-ended queues in Coherence Community Edition 25.03+ and commercial version 14.1.2.0+

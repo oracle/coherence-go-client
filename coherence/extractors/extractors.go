@@ -23,6 +23,7 @@ const (
 	chainedExtractorType   = extractorPackage + "ChainedExtractor"
 	identityExtractorType  = extractorPackage + "IdentityExtractor"
 	multiExtractorType     = extractorPackage + "MultiExtractor"
+	keyExtractorType       = extractorPackage + "KeyExtractor"
 )
 
 // ValueExtractor extracts a value from a given object.
@@ -108,14 +109,10 @@ func (ue *universalExtractor[T, E]) Extract(_ T) (E, error) {
 	return zeroValue, nil
 }
 
-type chainedExtractor[T, E any] struct {
-	abstractExtractor
-	Extractors []*universalExtractor[T, E] `json:"extractors,omitempty"`
-}
-
 type compositeExtractor[T, E any] struct {
 	abstractExtractor
-	Extractors []ValueExtractor[T, E] `json:"extractors,omitempty"`
+	Extractors []any `json:"extractors,omitempty"`
+	entry      bool
 }
 
 // Multi extracts comma-separated properties in order. Use processors.ExtractWith
@@ -128,7 +125,7 @@ type compositeExtractor[T, E any] struct {
 func Multi(properties string) ValueExtractor[any, any] {
 	var (
 		fields     = strings.Split(properties, ",")
-		extractors = make([]ValueExtractor[any, any], 0, len(fields))
+		extractors = make([]any, 0, len(fields))
 	)
 
 	for _, field := range fields {
@@ -150,13 +147,13 @@ func Multi(properties string) ValueExtractor[any, any] {
 func Chained[T, E any](property string) ValueExtractor[T, E] {
 	var (
 		fields     = strings.Split(property, ".")
-		extractors = make([]*universalExtractor[T, E], 0)
+		extractors = make([]any, 0, len(fields))
 	)
 
 	for _, field := range fields {
 		extractors = append(extractors, newUniversalExtractor[T, E](field))
 	}
-	ue := &chainedExtractor[T, E]{
+	ue := &compositeExtractor[T, E]{
 		abstractExtractor: abstractExtractor{
 			Type: chainedExtractorType,
 		},
@@ -164,18 +161,6 @@ func Chained[T, E any](property string) ValueExtractor[T, E] {
 	}
 
 	return ue
-}
-
-// Extract a value from the object.
-// This is an internal type (exported only for serialization purpose).
-func (ue *chainedExtractor[T, E]) Extract(_ T) (E, error) {
-	var zeroValue E
-	return zeroValue, nil
-}
-
-// Compare is an internal type (exported only for serialization purpose).
-func (ue *chainedExtractor[T, E]) Compare(_ T, _ T) (int, error) {
-	return 0, nil
 }
 
 // Extract a value from the object.

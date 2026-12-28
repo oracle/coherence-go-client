@@ -15,12 +15,12 @@ func (e *universalExtractor[T, E]) POFControl() ctl.Object {
 	}
 	return ctl.New(192, e.Name)
 }
-func (e *chainedExtractor[T, E]) POFControl() ctl.Object {
-	return ctl.New(50, ctl.Children(e.Extractors))
-}
 func (e *compositeExtractor[T, E]) POFControl() ctl.Object {
 	if len(e.Extractors) == 0 {
 		return ctl.Object{}
+	}
+	if e.Type == chainedExtractorType {
+		return ctl.New(50, ctl.Children(e.Extractors))
 	}
 	return ctl.New(54, ctl.Children(e.Extractors))
 }
