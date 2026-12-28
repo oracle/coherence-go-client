@@ -134,6 +134,15 @@ func TestEvolutionPreservesOpaqueBytes(t *testing.T) {
 		if err != nil || !bytes.Equal(actual, data) {
 			t.Fatalf("changed %x to %x, %v", data, actual, err)
 		}
+		// Editing a known field must preserve the newer version and the
+		// entire future suffix, even for fields unknown to this registry.
+		value.Balance = 43
+		edited, err := s.Serialize(*value)
+		want, decodeErr := hex.DecodeString("15929c0103004e0341646101422b" + tail + "40")
+		if err != nil || decodeErr != nil || !bytes.Equal(edited, want) {
+			t.Fatalf("edited frame %x, want %x: %v", edited, want, err)
+		}
+		t.Logf("edited v3: %x", edited)
 	}
 	for _, tail := range []string{"025f00", "025e00", "0242010261", "024e05ff", "03610261"} {
 		data, err := hex.DecodeString("15929c0103004e03416461" + tail + "40")

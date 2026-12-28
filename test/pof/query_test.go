@@ -20,11 +20,16 @@ import (
 	v0 "github.com/oracle/coherence-go-client/v2/proto"
 	v1 "github.com/oracle/coherence-go-client/v2/proto/v1"
 	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
+var errRejectedQuery = errors.New("rejected after rows")
+
 type scriptedQuery struct {
+	reject        bool
 	rows          int
 	badRow        int
+	badKey        int
 	key           string
 	keys          int
 	interrupt     bool
@@ -66,11 +71,17 @@ func (p *restartProxy) nextQuery(ctx context.Context, data []byte, send func([]b
 		if plan.badRow == i {
 			v = []byte("malformed")
 		}
+		if plan.badKey == i {
+			key = "invalid-json"
+		}
 		if err := send([]byte("\x15"+key), v); err != nil {
 			return err
 		}
 	}
 
+	if plan.reject {
+		return errRejectedQuery
+	}
 	if plan.interrupt {
 		return errors.New("transport interrupted")
 	}
@@ -78,7 +89,17 @@ func (p *restartProxy) nextQuery(ctx context.Context, data []byte, send func([]b
 }
 
 func (p *restartProxy) EntrySet(req *v0.EntrySetRequest, stream v0.NamedCacheService_EntrySetServer) error {
+	if len(req.Comparator) > 0 {
+		return p.checkControl(req.Comparator)
+	}
 	return p.nextQuery(stream.Context(), req.Filter, func(k, v []byte) error { return stream.Send(&v0.Entry{Key: k, Value: v}) })
+}
+
+func (p *restartProxy) Values(req *v0.ValuesRequest, stream v0.NamedCacheService_ValuesServer) error {
+	if len(req.Comparator) > 0 {
+		return p.checkControl(req.Comparator)
+	}
+	return p.nextQuery(stream.Context(), req.Filter, func(_, v []byte) error { return stream.Send(wrapperspb.Bytes(v)) })
 }
 
 func (p *restartProxy) queryV1(stream v1.ProxyService_SubChannelServer, id int64, op *v1.NamedCacheRequest) error {
@@ -86,8 +107,23 @@ func (p *restartProxy) queryV1(stream v1.ProxyService_SubChannelServer, id int64
 	if err := op.Message.UnmarshalTo(&request); err != nil {
 		return err
 	}
+	if len(request.Comparator) > 0 {
+		return p.checkControl(request.Comparator)
+	}
+	if op.Type == v1.NamedCacheRequestType_QueryKeys && len(p.controls) > 0 {
+		return p.checkControl(request.Filter)
+	}
 	return p.nextQuery(stream.Context(), request.Filter, func(k, v []byte) error {
-		message, err := anypb.New(&v1.BinaryKeyAndValue{Key: k, Value: v})
+		var message *anypb.Any
+		var err error
+		switch op.Type {
+		case v1.NamedCacheRequestType_QueryKeys:
+			message, err = anypb.New(wrapperspb.Bytes(k))
+		case v1.NamedCacheRequestType_QueryValues:
+			message, err = anypb.New(wrapperspb.Bytes(v))
+		default:
+			message, err = anypb.New(&v1.BinaryKeyAndValue{Key: k, Value: v})
+		}
 		if err != nil {
 			return err
 		}

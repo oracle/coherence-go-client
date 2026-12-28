@@ -36,7 +36,7 @@ import (
 var vectorFrames []byte
 
 func (p *restartProxy) AddIndex(_ context.Context, req *v0.AddIndexRequest) (*emptypb.Empty, error) {
-	return &emptypb.Empty{}, p.checkControl(req.Extractor)
+	return &emptypb.Empty{}, p.indexControl(req.Extractor, req.Comparator, req.Sorted)
 }
 
 func TestJavaVectorControls(t *testing.T) {

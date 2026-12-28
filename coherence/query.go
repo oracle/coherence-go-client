@@ -13,7 +13,6 @@ import (
 	"io"
 	"reflect"
 
-	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	pb "github.com/oracle/coherence-go-client/v2/proto"
 	pb1 "github.com/oracle/coherence-go-client/v2/proto/v1"
@@ -132,84 +131,6 @@ func (bc *baseClient[K, V]) queryEntries(ctx context.Context, filter, comparator
 		if err = emit(entry.Key, entry.Value); err != nil {
 			return err
 		}
-	}
-}
-
-func executeEntrySetFilter[K comparable, V any, E any](ctx context.Context, bc *baseClient[K, V], predicate filters.Filter, comparator extractors.Comparator[E]) <-chan *StreamedEntry[K, V] {
-	if err := ctx.Err(); err != nil {
-		return failedStream(&StreamedEntry[K, V]{Err: err})
-	}
-	if predicate == nil {
-		predicate = filters.Always()
-	}
-	filter, err := bc.session.serializeControl(predicate)
-	if err != nil {
-		return failedStream(&StreamedEntry[K, V]{Err: err})
-	}
-	var order []byte
-	if comparator != nil {
-		if order, err = bc.session.serializeControl(comparator); err != nil {
-			return failedStream(&StreamedEntry[K, V]{Err: err})
-		}
-	}
-
-	ctx, cancel := bc.session.ensureContext(ctx)
-	if err := bc.ensureClientConnectionContext(ctx); err != nil {
-		if cancel != nil {
-			cancel()
-		}
-		return failedStream(&StreamedEntry[K, V]{Err: err})
-	}
-	out := make(chan *StreamedEntry[K, V], 1)
-	go func() {
-		defer close(out)
-		if cancel != nil {
-			defer cancel()
-		}
-		err := bc.queryEntries(ctx, filter, order, func(k, v []byte) error {
-			if len(v) == 0 {
-				return errors.New("missing entry query value")
-			}
-			key, err := bc.keySerializer.Deserialize(k)
-			if err != nil {
-				return err
-			}
-			if key == nil {
-				return errors.New("missing entry query key")
-			}
-			value, err := bc.valueSerializer.Deserialize(v)
-			if err != nil {
-				return err
-			}
-			select {
-			case out <- makeStreamedEntry(key, value, nil):
-				return nil
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		})
-		if err != nil {
-			sendEntryError(ctx, out, err)
-		}
-	}()
-	return out
-}
-
-func sendEntryError[K comparable, V any](ctx context.Context, out chan *StreamedEntry[K, V], err error) {
-	if ctx.Err() != nil {
-		err = ctx.Err()
-	}
-	select {
-	case out <- &StreamedEntry[K, V]{Err: err}:
-		return
-	case <-ctx.Done():
-		// The sole producer replaces a pending row with a terminal
-		// error. Never strand a sender if the consumer walked away.
-		select {
-		case <-out:
-		default:
-		}
-		out <- &StreamedEntry[K, V]{Err: ctx.Err()}
 	}
 }
 
