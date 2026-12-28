@@ -293,6 +293,36 @@ unordered index. An absent index and an unordered one both report
 `ordered=false`. The lookup must name a Simple or Partitioned index only
 when one is installed.
 
+### Ordered indexes with two balanced storage members
+
+The [balanced test](balanced.py) follows the
+[Python two-member checks](https://github.com/oracle/coherence-py-client/pull/382).
+Both JVMs store data and one hosts gRPC. Before creating any test cache,
+the members must agree for one second on the primary, backup and ownership
+version of all 257 partitions on each service. The primary split must be
+128/129 with a distinct backup for every partition. The test rechecks
+ownership before inspecting each cache and again at the end.
+
+The [Java peer](IndexMember.java) selects five keys per primary owner.
+After Go loads a fresh cache, each member uses a `PartitionedFilter` over
+its primary partitions to verify the exact five keys. The Go test checks
+EXPLAIN, TRACE and the actual matching keys before and after adding the
+index, after updating one entry on each owner in turn, and after removal.
+The lookup must retain ten candidates without an index, then six, seven
+and eight with the index, then ten again. Indexed lookups must finish
+without a residual scan.
+
+CI writes `balanced-v0.jsonl` and `balanced-v1.jsonl`. Each report covers
+48 ordered cases and eight unordered balance-equality controls across
+both client formats, both storage formats, maps and caches. To run just
+these checks with the fixture and classpath described below, use
+
+```sh
+for protocol in 0 1; do
+  python3 -B test/pof/interop.py "$live" "$work/cp" "$protocol" --balanced-only || exit 1
+done
+```
+
 ### Ordered indexes during primary transfer
 
 [The transfer test](index_transfer_test.go) uses the S2 mappings in a fresh
