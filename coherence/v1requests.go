@@ -32,6 +32,10 @@ func (m *streamManagerV1) newInitRequest() *pb1.ProxyRequest {
 		Identity:                 generateClientMemberIdentity(),
 	}
 
+	if m.continuous {
+		req.ProtocolVersion = 2
+	}
+
 	pr := pb1.ProxyRequest{
 		Id: m.session.NextRequestID(),
 		Request: &pb1.ProxyRequest_Init{

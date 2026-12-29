@@ -104,6 +104,7 @@ type streamManagerV1 struct {
 	requests              map[int64]proxyRequestChannel
 	serverVersion         string
 	serverProtocolVersion int32
+	continuous            bool // one-shot CacheService protocol 2 operation
 	serverProxyMemberID   int32
 }
 
@@ -182,14 +183,17 @@ func (m *streamManagerV1) initialize(stream pb1.ProxyService_SubChannelClient) (
 	if err != nil {
 		return nil, err
 	}
-	if m.proxyProtocol != cacheServiceProtocol && response.GetId() != request.Id {
-		return nil, errors.New("unexpected messaging Init response ID")
+	if (m.continuous || m.proxyProtocol != cacheServiceProtocol) && response.GetId() != request.Id {
+		return nil, errors.New("unexpected service Init response ID")
 	}
 	if failure := response.GetError(); failure != nil {
 		return nil, fmt.Errorf("proxy initialization failed: %s", failure.Message)
 	}
 	init := response.GetInit()
-	if init == nil || init.GetProtocolVersion() != protocolVersion {
+	if m.continuous && init.GetProtocolVersion() == protocolVersion {
+		return nil, ErrContinuousAggregationUnsupported
+	}
+	if init == nil || init.GetProtocolVersion() != request.GetInit().GetProtocolVersion() {
 		return nil, errors.New("did not receive a supported InitResponse")
 	}
 	return init, nil
@@ -318,6 +322,11 @@ func (m *streamManagerV1) String() string {
 }
 
 func (m *streamManagerV1) processResponse(reqID int64, resp *responseMessage) {
+	// This short-lived stream has its own cache IDs and no listeners.
+	// It must not dispatch lifecycle events into the ordinary cache session.
+	if reqID == 0 && m.continuous {
+		return
+	}
 	if reqID == 0 && resp.namedCacheResponse != nil && m.proxyProtocol == cacheServiceProtocol {
 		if m.view != nil {
 			m.view.receive(resp.namedCacheResponse)

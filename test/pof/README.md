@@ -607,6 +607,27 @@ shasum -a 256 processors.hex
 
 Expected SHA-256 is `c6344fe1c1ab04111f74588a5f8d3a8fbe1a7762b9556cb03eeeeb6ec16abbe9`.
 
+### Continuous aggregation
+
+The [continuous aggregation suite](continuous_live_test.go) checks
+CacheService protocol 2 on its own v1 subchannels. The runner inspects
+the deployed message classes to select the expected test outcome.
+The client uses the negotiated protocol and the service response.
+A v0 or older v1 session must remain usable after rejection.
+
+The positive controls exercise six aggregators on JSON and POF sessions
+with both stores. They compare a maintained count to an ordinary query,
+verify changes inside and outside the predicate and keep Max registered
+while removing Count. A query of the removed definition must fail.
+[Scripted controls](continuous_test.go) cover version selection, a frozen
+predicate, cancellation, conflicting IDs, duplicate data, rejection
+after data and an independent lifecycle event.
+
+The generated cache protobuf uses the published 27.01 build 78
+`cache_service_messages_v1.proto` with the Go package option from the
+Makefile. This adds operation 29. No service stub or messaging schema
+changed.
+
 ### POF aggregations
 
 Use the same builders with `Aggregate`, `AggregateKeys` and `AggregateFilter`.

@@ -387,3 +387,18 @@ type Entry[K comparable, V any] struct {
 	Key   K      `json:"key"`
 	Value V      `json:"value"`
 }
+
+// SupportsContinuous reports whether the client supports this definition
+// for a server-maintained continuous aggregation. The service must also
+// support and admit the filter and aggregator.
+func SupportsContinuous[R any](a Aggregator[R]) bool {
+	_, ok := a.(interface{ continuous() })
+	return ok
+}
+
+func (*countAggregator) continuous()          {}
+func (*minAggregator[E, R]) continuous()      {}
+func (*maxAggregator[E, R]) continuous()      {}
+func (*sumAggregator[E, R]) continuous()      {}
+func (*averageAggregator[E]) continuous()     {}
+func (*distinctAggregator[E, R]) continuous() {}
