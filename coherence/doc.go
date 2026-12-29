@@ -894,6 +894,23 @@ limit counts the encoded keys. [ContinuousKeySet.Snapshot] returns an
 unordered detached slice so distinct POF keys need not be converted to a
 Go map. Use [ContinuousKeySet.ContainsKey] to test wire key membership.
 
+For write-through limited by a key predicate use [NewWritableQueryCache].
+For example, the following handle can insert and replace only the matching key.
+
+	w, err := coherence.NewWritableQueryCache(ctx, cache,
+	    filters.Equal(extractors.Key[string](), "a"))
+	if err != nil {
+	    return err
+	}
+	defer w.Close()
+	applied, err := w.Put(ctx, "a", int32(42))
+
+The server checks the key in the same operation as the write. False with
+no error indicates rejection or an absent row on removal. Read the local
+image through w.View(). Its updates are asynchronous. An invocation error
+withdraws the affected generation and starts recovery without retrying
+the mutation. Value-based predicates and projected views stay read-only.
+
 Use [NewProjectedQueryCache] to keep a smaller value locally. For example,
 this view retains whether each matching score is at least 80.
 
