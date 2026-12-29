@@ -43,6 +43,7 @@ func TestLiveCQC(t *testing.T) {
 	for _, format := range []string{"json", "pof"} {
 		for _, storage := range []string{"pof", "java"} {
 			t.Run(format+"/"+storage, func(t *testing.T) {
+				t.Run("projected", func(t *testing.T) { liveProjectedView(t, address, format, storage) })
 				t.Run("keySet", func(t *testing.T) { liveKeyView(t, address, format, storage) })
 				ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 				defer cancel()
@@ -197,4 +198,74 @@ func liveKeyView(t *testing.T, address, format, storage string) {
 	defer all.Close()
 	g.Expect(all.ContainsKey("null")).To(gomega.BeTrue())
 	g.Expect(m.ContainsKey(ctx, "null")).To(gomega.BeTrue())
+}
+
+func liveProjectedView(t *testing.T, address, format, storage string) {
+	g := gomega.NewWithT(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	local, relay := startGapRelay(t, address, nil)
+	open := func(addr string) *coherence.Session {
+		s, err := coherence.NewSession(ctx, coherence.WithAddress(addr), coherence.WithPlainText(), coherence.WithFormat(format))
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		checkNegotiated(t, s, format)
+		t.Cleanup(s.Close)
+		return s
+	}
+	name := storage + "-projected-" + uuid.NewString()
+	m, err := coherence.GetNamedMap[string, int32](open(local), name)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	peer, err := coherence.GetNamedMap[string, int32](open(address), name)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	defer func() { g.Expect(peer.Destroy(ctx)).To(gomega.Succeed()) }()
+	put := func(x int32) {
+		t.Helper()
+		_, err := peer.Put(ctx, "a", x)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+	}
+	put(11)
+	relay.sourceReady.Store(true)
+	const base int64 = 1 << 53
+	view, err := coherence.NewProjectedQueryCache(ctx, m, aboveTen(), func(_ context.Context, x *int32) (*int64, error) {
+		if x == nil || *x == 30 {
+			return nil, nil
+		}
+		n := base + int64(*x)
+		return &n, nil
+	}, coherence.WithViewCapacity(1, 32))
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	defer view.Close()
+	rows, err := view.Snapshot()
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(rows).To(gomega.HaveLen(1))
+	g.Expect(rows[0].Key).To(gomega.Equal("a"))
+	g.Expect(rows[0].Value).To(gomega.HaveValue(gomega.Equal(base + 11)))
+	*rows[0].Value = 0
+	expect := func(n int64) {
+		t.Helper()
+		g.Eventually(func() bool {
+			x, ok, err := view.Get("a")
+			return err == nil && ok && x != nil && *x == base+n
+		}, 6*time.Second).Should(gomega.BeTrue())
+	}
+	expect(11)
+	put(13)
+	expect(13)
+	put(30)
+	g.Eventually(func() bool {
+		x, ok, err := view.Get("a")
+		return err == nil && ok && x == nil
+	}, 6*time.Second).Should(gomega.BeTrue())
+	g.Expect(view.ContainsKey("a")).To(gomega.BeTrue())
+	put(0)
+	g.Eventually(view.Size, 6*time.Second).Should(gomega.Equal(0))
+	put(17)
+	expect(17)
+	relay.interrupt.Store(true)
+	put(19)
+	expect(19)
+	g.Expect(view.Status().ResyncCount).To(gomega.Equal(uint64(1)))
+	view.Close()
+	g.Expect(view.WaitReady(ctx)).To(gomega.MatchError(coherence.ErrViewClosed))
+	g.Expect(m.Get(ctx, "a")).To(gomega.HaveValue(gomega.Equal(int32(19))))
 }

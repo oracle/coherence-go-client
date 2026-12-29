@@ -145,6 +145,18 @@ func (g *viewGeneration[K, V]) refresh() error {
 		case change.enter:
 			stage.rows[k] = ""
 			stage.bytes += len(k)
+		case change.value != "" && c.options.project != nil:
+			// The pending event owns the source bytes. Charge the additional
+			// projected bytes until this batch commits or is retired.
+			data, err := c.options.project(ctx, []byte(change.value))
+			if err != nil {
+				return err
+			}
+			if err = g.reserveStaging(len(data)); err != nil {
+				return err
+			}
+			stage.rows[k] = string(data)
+			stage.bytes += len(k) + len(data)
 		case change.value != "":
 			// Reuse the owned event frames already charged to the buffer.
 			if _, err = c.bc.valueSerializer.Deserialize([]byte(change.value)); err != nil {

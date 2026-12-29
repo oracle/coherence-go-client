@@ -842,11 +842,44 @@ limit counts the encoded keys. [ContinuousKeySet.Snapshot] returns an
 unordered detached slice so distinct POF keys need not be converted to a
 Go map. Use [ContinuousKeySet.ContainsKey] to test wire key membership.
 
+Use [NewProjectedQueryCache] to keep a smaller value locally. For example,
+this view retains whether each matching score is at least 80.
+
+	grades, err := coherence.NewProjectedQueryCache(ctx, cache, filters.Always(),
+	    func(ctx context.Context, score *int32) (*bool, error) {
+	        if score == nil {
+	            return nil, nil
+	        }
+	        passed := *score >= 80
+	        return &passed, ctx.Err()
+	    })
+	if err != nil {
+	    return err
+	}
+	defer grades.Close()
+	passed, present, err := grades.Get("a")
+	if err != nil {
+	    return err
+	}
+	if present && passed != nil {
+	    fmt.Println(*passed)
+	}
+
+Membership depends on the original entry. The client maps full source
+values during scans, event updates, repairs, verification and recovery.
+This can reduce resident memory while keeping network traffic unchanged.
+A nil result still occupies a key. The local byte limit counts keys and
+encoded results. The work buffer also counts in-flight event data.
+The function runs serially, must honor cancellation and can be called
+more than once. Use deterministic mappings without side effects. An
+error fails construction or invalidates the live generation, just like
+a decoding failure. For server-side event extraction see [ListenProjected].
+
 Views support comparisons, ranges, set membership, Like, Regex, Present,
 Contains, ContainsAny, ContainsAll and logical combinations. Use identity,
 a property or a chain of properties on the value or key. Direct Pof extractors
 on either target require a POF session and POF storage. The constructor
-rejects methods, projections, event filters and query-only key restrictions.
+rejects methods, multi-extractors, event filters and query-only key restrictions.
 
 The constructor freezes the predicate, waits for both listener acknowledgements,
 scans the backing service and rechecks keys changed during the scan. The context
