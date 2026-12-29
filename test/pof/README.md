@@ -7,7 +7,7 @@ Its SHA-256 is `dfff94c06b9dc453cb5e7ffbdc80435aeb95841a749d1aa83bb58c6ebdda3c19
 
 Sessions default to JSON. Select native POF with `coherence.WithFormat("pof")`.
 Pass `coherence.WithPOFRegistry(&registry)` to snapshot the application types
-registered with `pof.Register` or `pof.RegisterEvolvable`. See the
+registered with `pof.Register`, `pof.RegisterEvolvable` or `pof.RegisterPortable`. See the
 [fixed Account mapping](driver/main.go) and [two-session evolution test](evolution_test.go).
 
 ## Operation matrix
@@ -1003,6 +1003,61 @@ unknown nested records and an object array containing a character and a decimal.
 go test -v ./coherence/pof -run '^TestEvolutionPreservesOpaqueBytes$' > "$work/edits"
 java -cp "$(cat "$work/cp")" EvolutionFixtures.java $(awk '/edited v3:/{print $NF}' "$work/edits")
 ```
+
+### Inherited Java portable types
+
+Use `pof.RegisterPortable` for a Java hierarchy that uses
+`PortableTypeSerializer`. Each class has a separate type ID, implementation
+version and set of indexed fields. Register the base first. Embed
+`pof.PortableState` as the first field of the base and embed each parent by
+value as the first field of its child. Export these fields and the parent types.
+
+```go
+type Person struct {
+    pof.PortableState
+    Name *string
+}
+type Employee struct {
+    Person
+    Balance int64
+}
+
+var registry pof.Registry
+if err := pof.RegisterPortable[Person](&registry, 10110, 1,
+    pof.PortableField{Index: 0, Name: "Name"}); err != nil {
+    return err
+}
+if err := pof.RegisterPortable[Employee](&registry, 10101, 2,
+    pof.PortableField{Index: 0, Name: "Balance"}); err != nil {
+    return err
+}
+```
+
+Declare every field introduced at the current level in increasing index order.
+Use `bool`, `int32`, `int64`, `string` or `*string` for primitive and String
+writers. Set `Boxed: true` for Java `writeObject`. For example, a nullable
+boxed Long uses `*int64` to distinguish null from zero. Register nested
+application records before their containing schema.
+
+Copy or update the value returned by the cache to preserve its state.
+`DataVersion()` reports the incoming leaf version and `DataVersionFor(id)`
+reports each received class version. A missing level starts with Go zero
+values. When writing, each level uses the higher of its received and local
+versions. Append fields above the last known index. An undeclared field
+inside the known range fails decoding. The codec validates and retains the
+unread suffix of each known level and the complete contents of unknown
+levels under one byte, item and depth budget. Reuse the original registration
+when writing those values. These evolving records are values only.
+
+The [hierarchy exchange](hierarchy_test.go) uses separate old and new Go
+sessions on POF storage over both protocols. The newer schema adds an
+intermediate class, appends fields at both existing levels and changes both
+versions. [HierarchyFixtures.java](HierarchyFixtures.java) from
+[Python #408](https://github.com/oracle/coherence-py-client/pull/408)
+regenerates [seven frames](testdata/hierarchy.hex) and checks three edited
+frames read directly from the cache. A converting service needs matching Java
+classes and registrations. Automatic class loading and object references
+remain unsupported.
 
 ### Reproducing the additional Java type fixtures
 

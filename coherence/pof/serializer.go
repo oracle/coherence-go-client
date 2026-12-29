@@ -112,6 +112,9 @@ func (c *Codec) readObject(obj object, want reflect.Type) (any, error) {
 	if !reg.typ.AssignableTo(want) {
 		return nil, fmt.Errorf("%w: type %d is %v, expected %v", errInvalid, obj.typeID, reg.typ, want)
 	}
+	if reg.portable != nil {
+		return reg.portable.decode(obj)
+	}
 	if obj.version > reg.version && reg.lastIndex < 0 {
 		return nil, fmt.Errorf("%w: type %d version %d exceeds registered version %d", ErrUnsupported, obj.typeID, obj.version, reg.version)
 	}
