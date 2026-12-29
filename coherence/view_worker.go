@@ -254,6 +254,7 @@ func (g *viewGeneration[K, V]) retireLocked(err error) {
 	}
 	c.active = nil
 	c.image = viewImage{}
+	c.dropIndexesLocked(ErrViewUnavailable)
 	if c.status.State == ViewReady {
 		for w := range c.watchers {
 			w.queue = nil

@@ -1297,6 +1297,11 @@ update. [Scripted tests](projected_view_test.go) cover changes that leave
 the projection equal, a real mismatch, 257-key repair, failed mappings
 and the combined event and staging limit.
 
+Local equality indexes on projected views check migration between buckets,
+null membership, deletion, generation retirement and reattachment after
+recovery. Unit tests compare against a local scan for boxed Integer and
+Long, multiple keys per result and a separate byte limit on each index.
+
 Local change streams on both views check the initial image, transitions,
 a reset followed by synchronized replacement and early close. The keys-only
 stream also checks deletion on expiry. The projected stream verifies both

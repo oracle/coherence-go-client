@@ -875,6 +875,32 @@ more than once. Use deterministic mappings without side effects. An
 error fails construction or invalidates the live generation, just like
 a decoding failure. For server-side event extraction see [ListenProjected].
 
+Use [ProjectedQueryCache.Index] for repeated local equality lookups. An
+index covers one generation. For instance, to look up all passing keys:
+
+	index, err := grades.Index(1 << 20)
+	if err != nil {
+	    return err
+	}
+	defer index.Close()
+	yes := true
+	passingKeys, err := index.Keys(&yes)
+	if err != nil {
+	    return err
+	}
+	fmt.Println(passingKeys)
+
+Use [ViewIndex.Keys] with nil for a null result. Equality compares encoded
+projection frames. POF Integer and Long remain different even for the
+same numeric value. Choose a canonical deterministic representation.
+The index tracks all keys for each result. Building it takes a local pass
+under the publication lock. Each later update or repair changes affected
+buckets in the same critical section as the view. A gap retires the index
+with [ErrViewUnavailable]. After the view is ready, build another index.
+The separate byte limit counts serialized key and projected value bytes
+for every entry. Exceeding it retires only the affected index. No server
+index is created or removed.
+
 Follow local changes on a values, keys-only or projected view using
 [ContinuousQueryCache.Changes]. For example, for a view of at most 100 keys:
 
