@@ -9,6 +9,7 @@ package filters
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"unicode/utf8"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
@@ -67,8 +68,8 @@ type Filter interface {
 	// The returned filter can be used for further composition.
 	Xor(other Filter) Filter
 
-	// AssociatedWith returns a key associated filter that limits the scope of this filter to the specified key.
-	// The returned filter can be used for further composition.
+	// AssociatedWith limits a keys, entries or values query to the partition
+	// of an anchor key. The anchor need not exist. Use only at the root.
 	AssociatedWith(key any) Filter
 }
 
@@ -376,8 +377,8 @@ func (ef *extractorFilter[T, E]) AssociatedWith(key any) Filter {
 	return newKeyAssociatedFilter(ef.delegate, key)
 }
 
-func newKeyAssociatedFilter[K any](fltr Filter, key K) *keyAssociatedFilter[K] {
-	kaf := &keyAssociatedFilter[K]{HostKey: key}
+func newKeyAssociatedFilter(fltr Filter, key any) *keyAssociatedFilter {
+	kaf := &keyAssociatedFilter{HostKey: key}
 	kaf.singleFilterHolder = newSingleFilterHolder(keyAssociatedFilterType, fltr, kaf)
 
 	return kaf
@@ -559,28 +560,85 @@ func InKeySet[K comparable](predicate Filter, keys ...K) Filter {
 	return f
 }
 
-// IsQueryOnly reports whether a filter is restricted to top-level queries.
+// IsQueryOnly reports whether f contains a restriction that requires
+// a top-level backing-map query.
 func IsQueryOnly(f Filter) bool {
+	return restricted(f, false, 0)
+}
+
+// QueryScope checks the position of key restrictions and reports whether
+// the query is scoped to an anchor's partition.
+func QueryScope(f Filter) (associated bool, err error) {
 	switch v := f.(type) {
+	case *keyAssociatedFilter:
+		// The wire encoder also validates the anchor for the selected format.
+		if v.valid() {
+			return true, nil
+		}
 	case *inKeySetFilter:
+		if !restricted(v.Filter, true, 0) {
+			return false, nil
+		}
+	default:
+		if !IsQueryOnly(f) {
+			return false, nil
+		}
+	}
+	return false, fmt.Errorf("key restrictions require one outermost selector with a value predicate and valid keys")
+}
+
+// A listener can have an event selector at its root. A partition-scoped
+// predicate must contain neither an event selector nor another restriction.
+func restricted(f Filter, event bool, depth int) bool {
+	if depth >= 64 {
+		return true
+	}
+	switch v := f.(type) {
+	case *inKeySetFilter, *keyAssociatedFilter:
 		return true
 	case *MapEventFilter:
-		if v != nil && v.singleFilterHolder != nil {
-			_, ok := v.Filter.(*inKeySetFilter)
-			return ok
-		}
+		return event || (v != nil && v.singleFilterHolder != nil && restricted(v.Filter, false, depth+1))
 	case MapEventFilter:
-		if v.singleFilterHolder != nil {
-			_, ok := v.Filter.(*inKeySetFilter)
-			return ok
+		return event || (v.singleFilterHolder != nil && restricted(v.Filter, false, depth+1))
+	case *notFilter:
+		return restricted(v.Filter, event, depth+1)
+	case interface{ predicates() []Filter }:
+		for _, part := range v.predicates() {
+			if restricted(part, event, depth+1) {
+				return true
+			}
 		}
+	case nil:
+		return event
 	}
 	return false
 }
 
-type keyAssociatedFilter[K any] struct {
+type keyAssociatedFilter struct {
 	*singleFilterHolder
-	HostKey K `json:"hostKey,omitempty"`
+	HostKey any `json:"hostKey"`
+}
+
+func (f *keyAssociatedFilter) valid() bool {
+	if f.HostKey == nil || !reflect.ValueOf(f.HostKey).Comparable() || restricted(f.Filter, true, 0) {
+		return false
+	}
+	_, isFilter := f.HostKey.(Filter)
+	return !isFilter
+}
+
+func (f *keyAssociatedFilter) MarshalJSON() ([]byte, error) {
+	if !f.valid() {
+		return nil, fmt.Errorf("KeyAssociatedFilter requires a value predicate and an anchor key")
+	}
+	switch reflect.TypeOf(f.HostKey).Kind() {
+	case reflect.String, reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Float32, reflect.Float64, reflect.Struct:
+	default:
+		return nil, fmt.Errorf("invalid JSON anchor key %T", f.HostKey)
+	}
+	type wire keyAssociatedFilter
+	return json.Marshal((*wire)(f))
 }
 
 type lessEqualsFilter[V comparable] struct {

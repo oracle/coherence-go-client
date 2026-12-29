@@ -31,6 +31,9 @@ func Nested(value any) Child { return Child{value} }
 type Array []Child
 type Keys []any
 
+// Anchor uses the same canonical POF root as a standalone cache key.
+type Anchor struct{ Key any }
+
 // These primitive properties omit defaults, unlike boxed writeObject operands.
 type PrimitiveBool bool
 type PrimitiveChar rune

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ var errRejectedQuery = errors.New("rejected after rows")
 
 type scriptedQuery struct {
 	reject        bool
+	associated    bool
 	rows          int
 	badRow        int
 	badKey        int
@@ -44,14 +46,19 @@ func (p *restartProxy) nextQuery(ctx context.Context, data []byte, send func([]b
 		return errors.New("unexpected entry query")
 	}
 	var filter struct {
-		Class  string `json:"@class"`
-		Keys   []string
-		Filter map[string]any
+		Class   string `json:"@class"`
+		Keys    []string
+		HostKey any
+		Filter  map[string]any
 	}
 	if len(data) == 0 || data[0] != 21 || json.Unmarshal(data[1:], &filter) != nil {
 		return fmt.Errorf("bad filter %q", data)
 	}
-	if plan.keys > 0 {
+	if plan.associated {
+		if filter.Class != "util.filter.KeyAssociatedFilter" || filter.Filter["@class"] != "util.filter.GreaterFilter" || filter.HostKey != false {
+			return fmt.Errorf("bad association %s", data)
+		}
+	} else if plan.keys > 0 {
 		if len(filter.Keys) != plan.keys || filter.Class != "util.filter.InKeySetFilter" || filter.Filter["@class"] != "util.filter.GreaterFilter" {
 			return fmt.Errorf("bad restriction %s", data)
 		}
@@ -156,6 +163,9 @@ func TestFilteredStream(t *testing.T) {
 					return m.EntrySetFilter(ctx, aboveTen().AssociatedWith(make(chan int)))
 				},
 				func() <-chan *coherence.StreamedEntry[string, int32] {
+					return m.EntrySetFilter(ctx, filters.Not(aboveTen().AssociatedWith("anchor")))
+				},
+				func() <-chan *coherence.StreamedEntry[string, int32] {
 					return coherence.EntrySetFilterWithComparator(ctx, m, aboveTen(), badComparator{})
 				},
 			} {
@@ -179,6 +189,38 @@ func TestFilteredStream(t *testing.T) {
 			if err := m.AddFilterListener(ctx, coherence.NewMapListener[string, int32](), filters.InKeySet(aboveTen(), "1")); err == nil {
 				t.Fatal("accepted query-only listener")
 			}
+			// Only v0 associated queries suppress repeated keys. A subsequent
+			// terminal error must remain observable after the accepted rows.
+			for _, associated := range []bool{false, true} {
+				predicate := aboveTen()
+				want := 2
+				if associated {
+					predicate = predicate.AssociatedWith(false)
+					if protocol == 0 {
+						want = 1
+					}
+				}
+				p.queries <- scriptedQuery{rows: 2, key: `"1"`, associated: associated, reject: true}
+				var terminal error
+				var count int
+				for v, err := range coherence.StreamValues(ctx, m, predicate) {
+					if terminal != nil {
+						t.Fatal("row after terminal error")
+					}
+					if err != nil {
+						terminal = err
+						continue
+					}
+					if v == nil || *v != 12 {
+						t.Fatalf("bad value %v", v)
+					}
+					count++
+				}
+				if count != want || terminal == nil || !strings.Contains(terminal.Error(), errRejectedQuery.Error()) {
+					t.Fatalf("associated=%v: got %d rows and %v, want %d before rejection", associated, count, terminal, want)
+				}
+			}
+
 			// The consumer stops reading after one row. A response burst is
 			// already in flight when it cancels. Begin another query *before*
 			// draining the first to prove the shared receiver made progress.

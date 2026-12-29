@@ -114,7 +114,7 @@ func (s *viewStream[K, V]) change(ctx context.Context, g *listenerGroup[K, V], s
 	var op *pendingAck
 	var err error
 	if s.legacy != nil {
-		op, err = s.legacy.sendListener(g, subscribe, g.lite)
+		op, err = s.legacy.sendListener(g, subscribe, g.lite, false)
 	} else {
 		op, err = s.manager.sendListener(s.bc.name, subscribe, ensureKeyOrFilterGrpcV1(nil, g.filter), g.lite, false, false, g.filterID)
 	}

@@ -130,7 +130,11 @@ func filteredQuery[K comparable, V, R any](ctx context.Context, bc *baseClient[K
 	if predicate == nil {
 		predicate = filters.Always()
 	}
-	filter, err := bc.session.serializeControl(predicate)
+	associated, err := filters.QueryScope(predicate)
+	if err != nil {
+		return failedStream(row(nil, nil, err))
+	}
+	filter, err := bc.session.encodeControl(predicate)
 	if err != nil {
 		return failedStream(row(nil, nil, err))
 	}
@@ -153,7 +157,27 @@ func filteredQuery[K comparable, V, R any](ctx context.Context, bc *baseClient[K
 		if cancel != nil {
 			defer cancel()
 		}
+		// v0 may send the same entry repeatedly for an associated query.
+		// Keep the key until after de-duplication, including for values:
+		// distinct keys can have identical (or null) values.
+		wireKind := kind
+		var seen map[string]struct{}
+		if associated && bc.getProtocolVersion() == 0 {
+			seen = make(map[string]struct{})
+			if kind == pb1.NamedCacheRequestType_QueryValues {
+				wireKind = pb1.NamedCacheRequestType_QueryEntries
+			}
+		}
 		emit := func(k, v []byte) error {
+			if seen != nil {
+				if len(k) == 0 {
+					return errors.New("missing associated query key")
+				}
+				if _, ok := seen[string(k)]; ok {
+					return ctx.Err()
+				}
+				seen[string(k)] = struct{}{}
+			}
 			var key *K
 			var value *V
 			var err error
@@ -181,10 +205,10 @@ func filteredQuery[K comparable, V, R any](ctx context.Context, bc *baseClient[K
 			}
 		}
 		var err error
-		if kind == pb1.NamedCacheRequestType_QueryEntries {
+		if wireKind == pb1.NamedCacheRequestType_QueryEntries {
 			err = bc.queryEntries(ctx, filter, order, emit)
 		} else {
-			err = bc.queryScalar(ctx, kind, filter, order, emit)
+			err = bc.queryScalar(ctx, wireKind, filter, order, emit)
 		}
 		if err != nil {
 			sendQueryError(ctx, out, err, func(e error) R { return row(nil, nil, e) })

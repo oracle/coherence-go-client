@@ -84,7 +84,7 @@ func TestJavaControls(t *testing.T) {
 func TestUnsupportedControl(t *testing.T) {
 	codec := pof.NewCodec(nil)
 	var missing *filters.MapEventFilter
-	for _, v := range []any{missing, nil, filters.Always().AssociatedWith("key"), extractors.Multi("a,,b"), extractors.Multi(""),
+	for _, v := range []any{missing, nil, filters.Always().AssociatedWith(nil), extractors.Multi("a,,b"), extractors.Multi(""),
 		filters.NewEventFilter(128, filters.Always()), filters.InKeySet(filters.Always(), new(int)),
 		filters.All(filters.Always(), filters.Regex(extractors.Universal[string](""), "x")),
 		filters.Equal[any](extractors.Identity[any](), map[string]any{"@class": "util.filter.AlwaysFilter"}),

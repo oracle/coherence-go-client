@@ -57,7 +57,7 @@ func TestViewFrozenPredicate(t *testing.T) {
 			}
 			encode := func(f filters.Filter) []byte {
 				t.Helper()
-				frame, err := s.serializeControl(f)
+				frame, err := s.encodeControl(f)
 				if err != nil {
 					t.Fatal(err)
 				}
