@@ -62,6 +62,14 @@ When another session destroys a queue, the old handle becomes unusable. Acquire 
 a fresh handle. Some proxies retain destroyed IDs on the observing stream, so new acquisitions use a
 fresh queue stream. Other queues and pending requests keep their existing stream until they finish.
 
+A successful topic publish includes the assigned channel and opaque position. For one channel per batch,
+use `coherence.PublishBatch(ctx, pub, values)`. The publisher chooses a channel once for the whole batch.
+The client accepts up to `publisher.MaxBatchValues` (65,536) values subject to the service byte budget.
+A returned slice follows input order. Inspect it even on error. A non-nil entry carries the server's reported
+position, and `errors.Is(err, coherence.ErrTopicFull)` signals capacity pressure. Resolve inconsistent replies
+(`ErrInvalidPublishResult`) or missing positions before deciding whether to retry. Closing a publisher stops
+new publishes. Already dispatched calls still await their own replies or deadlines.
+
 #### <a name="start"></a> Starting a gRPC enabled Coherence cluster
 
 Before testing the Go client, you must ensure a Coherence cluster is available. 

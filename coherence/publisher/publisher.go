@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2025, 2026 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -11,6 +11,8 @@ import (
 	"math"
 	"math/rand/v2"
 	"sync/atomic"
+
+	topics "github.com/oracle/coherence-go-client/v2/proto/topics"
 )
 
 var (
@@ -19,10 +21,15 @@ var (
 	//_ OrderingOption = &OrderByValue{}
 )
 
+// MaxBatchValues bounds the number of per-value outcomes in one batch.
+const MaxBatchValues = 65536
+
 // PublishStatus provides the result of a publish operation.
 type PublishStatus struct {
 	PublishedChannel  int32
 	RemainingCapacity int32
+	// Position is the opaque location assigned by the topic.
+	Position *topics.TopicPosition
 }
 
 // Options provides options for creating a publisher.
