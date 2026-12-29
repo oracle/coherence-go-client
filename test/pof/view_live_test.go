@@ -84,6 +84,12 @@ func TestLiveCQC(t *testing.T) {
 				}
 				defer view.Close()
 				awaitView(t, view, map[string]int32{"a": 12})
+				rows, err := view.Select(func(_ string, v *int32) bool { return v != nil && *v > 11 })
+				if err != nil || len(rows) != 1 || rows[0].Key != "a" || *rows[0].Value != 12 {
+					t.Fatal(rows, err)
+				}
+				*rows[0].Value = 0
+				awaitView(t, view, map[string]int32{"a": 12})
 				all, err := coherence.NewContinuousQueryCache(ctx, cache, filters.Always())
 				if err != nil {
 					t.Fatal(err)
@@ -190,6 +196,8 @@ func liveKeyView(t *testing.T, address, format, storage string) {
 	}
 	keyEvent(coherence.ViewInsert)
 	keyEvent(coherence.ViewSynchronized)
+	g.Expect(set.Select(func(key string) bool { return key == "a" })).To(gomega.Equal([]string{"a"}))
+	g.Expect(set.Select(func(key string) bool { return key == "b" })).To(gomega.BeEmpty())
 	keys, err := set.Snapshot()
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	g.Expect(keys).To(gomega.Equal([]string{"a"}))
@@ -279,6 +287,9 @@ func liveProjectedView(t *testing.T, address, format, storage string) {
 		t.Helper()
 		result := base + n
 		g.Expect(index.Keys(&result)).To(gomega.Equal([]string{"a"}))
+		g.Expect(coherence.RangeKeys(index, &result, &result, true, true)).To(gomega.Equal([]string{"a"}))
+		g.Expect(coherence.RangeKeys(index, &result, nil, false, true)).To(gomega.BeEmpty())
+		g.Expect(view.Select(func(k string, v *int64) bool { return k == "a" && v != nil && *v == result })).To(gomega.HaveLen(1))
 	}
 	expect(11)
 	matches(11)
@@ -309,6 +320,8 @@ func liveProjectedView(t *testing.T, address, format, storage string) {
 	}, 6*time.Second).Should(gomega.BeTrue())
 	g.Expect(view.ContainsKey("a")).To(gomega.BeTrue())
 	g.Expect(index.Keys(nil)).To(gomega.Equal([]string{"a"}))
+	g.Expect(coherence.RangeKeys(index, nil, nil, false, false)).To(gomega.BeEmpty())
+	g.Expect(view.Select(func(_ string, v *int64) bool { return v == nil })).To(gomega.HaveLen(1))
 	g.Expect(read(coherence.ViewUpdate).NewValue).To(gomega.BeNil())
 	put(0)
 	g.Eventually(view.Size, 6*time.Second).Should(gomega.Equal(0))
@@ -322,11 +335,14 @@ func liveProjectedView(t *testing.T, address, format, storage string) {
 	expect(19)
 	_, err = index.Keys(nil)
 	g.Expect(errors.Is(err, coherence.ErrViewUnavailable)).To(gomega.BeTrue())
+	_, err = coherence.RangeKeys(index, nil, nil, false, false)
+	g.Expect(errors.Is(err, coherence.ErrViewUnavailable)).To(gomega.BeTrue())
 	replacement, err := view.Index(32)
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	defer replacement.Close()
 	latest := base + 19
 	g.Expect(replacement.Keys(&latest)).To(gomega.Equal([]string{"a"}))
+	g.Expect(coherence.RangeKeys(replacement, &latest, nil, true, false)).To(gomega.Equal([]string{"a"}))
 	replacement.Close()
 	expect(19)
 	reset := read(coherence.ViewReset)

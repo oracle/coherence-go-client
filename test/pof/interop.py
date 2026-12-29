@@ -184,7 +184,7 @@ def main():
                         "TestJavaAccountExample", "TestLivePOFEvolution", "TestLivePortableHierarchy", "TestLivePOFExpiry", "TestLiveCacheExpiry",
                         "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLivePathControls",
                         "TestLiveKeyIdentity", "TestLiveLike", "TestLivePrimitiveTypes", "TestLiveTaggedContainers",
-                        "TestLiveViewPredicates", "TestLiveRepairKeys", "TestLiveAssociatedQueries", "TestLiveEventMetadata",
+                        "TestLiveCQC", "TestLiveViewPredicates", "TestLiveRepairKeys", "TestLiveAssociatedQueries", "TestLiveEventMetadata",
                         "TestLiveQueryParity", "TestLiveContinuousAggregation", "TestLiveOrderedIndexes", "TestLiveAggregators",
                         "TestLiveProcessors", "TestLiveNearPOF", "TestLiveValueTypes",
                         "TestLiveExtendControls", "TestLiveNearPresent", "TestLiveNearReaders", "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}

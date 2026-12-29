@@ -9,7 +9,6 @@ package coherence
 import (
 	"context"
 	"errors"
-	"maps"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 )
@@ -72,27 +71,7 @@ func (s *ProjectedQueryCache[K, V, E]) Get(key K) (*E, bool, error) {
 // Snapshot returns one detached image. A slice keeps distinct wire keys
 // separate even when they compare equal in Go.
 func (s *ProjectedQueryCache[K, V, E]) Snapshot() ([]Entry[K, *E], error) {
-	c := s.view
-	c.mu.Lock()
-	err := c.readErrorLocked()
-	rows := maps.Clone(c.image.rows)
-	c.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	result := make([]Entry[K, *E], 0, len(rows))
-	for k, v := range rows {
-		key, err := c.bc.valueKey(k)
-		if err != nil {
-			return nil, err
-		}
-		value, err := s.codec.Deserialize([]byte(v))
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, Entry[K, *E]{Key: key, Value: value})
-	}
-	return result, nil
+	return s.Select(nil)
 }
 
 // ContainsKey checks local membership, including null projections.

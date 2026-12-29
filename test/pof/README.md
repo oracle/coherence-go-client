@@ -1323,6 +1323,12 @@ null membership, deletion, generation retirement and reattachment after
 recovery. Unit tests compare against a local scan for boxed Integer and
 Long, multiple keys per result and a separate byte limit on each index.
 
+The same live suite filters detached rows and keys with `Select` and reads
+inclusive, exclusive and open-ended ranges with `coherence.RangeKeys`.
+[Local query tests](../../coherence/view_query_test.go) exercise tied
+ranks, nulls, signed zeros, NaN, dirty repairs and commits during decoding.
+A gap retires both the equality and range lookups on that generation.
+
 Local change streams on both views check the initial image, transitions,
 a reset followed by synchronized replacement and early close. The keys-only
 stream also checks deletion on expiry. The projected stream verifies both
