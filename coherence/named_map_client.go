@@ -13,6 +13,7 @@ import (
 	"github.com/oracle/coherence-go-client/v2/coherence/aggregators"
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
+	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 	"github.com/oracle/coherence-go-client/v2/coherence/processors"
 	"sync"
 	"time"
@@ -225,7 +226,11 @@ func InvokeAllBlind[K comparable, V any](ctx context.Context, nm NamedMap[K, V],
 //	}
 //	fmt.Println("Minimum age of people with keys 3, 4 and 5 is", *minAge)
 func AggregateKeys[K comparable, V, R any](ctx context.Context, nm NamedMap[K, V], keys []K, aggr aggregators.Aggregator[R]) (*R, error) {
-	return executeAggregate[K, V, R](ctx, nm.getBaseClient(), keys, nil, aggr)
+	bc := nm.getBaseClient()
+	if bc.format == "pof" && aggregators.IsQueryRecorder(aggr) {
+		return nil, fmt.Errorf("%w: QueryRecorder does not support explicit keys", pof.ErrUnsupported)
+	}
+	return executeAggregate[K, V, R](ctx, bc, keys, nil, aggr)
 }
 
 // AggregateFilter performs an aggregating operation (identified by aggregator) against the

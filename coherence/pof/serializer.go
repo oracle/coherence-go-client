@@ -84,6 +84,12 @@ func (s Serializer[T]) deserialize(data []byte, key bool) (*T, error) {
 // keeps any present frame, including null.
 func (s Serializer[T]) DeserializeResult(data []byte) (*T, error) {
 	switch reflect.TypeFor[T]() {
+	case reflect.TypeFor[QueryRecord]():
+		record, err := DecodeQueryRecord(data)
+		if err != nil {
+			return nil, err
+		}
+		return any(record).(*T), nil
 	case reflect.TypeFor[RawValue](), reflect.TypeFor[Compact](), reflect.TypeFor[ObjectArray](), reflect.TypeFor[BigDecimal]():
 		return s.Deserialize(data)
 	}

@@ -116,11 +116,16 @@ def main():
         src = s2.MAIN / "java/grpc/client/interop"
         recovery = src / "recovery"
         cp = s2.compile_fixture(deps, temp, [
+            HERE / "RecorderFixtures.java",
             src / "PortableFixtures.java", recovery / "InteropBarriers.java",
             recovery / "InteropReferenceCache.java", recovery / "RecoveryCommands.java",
             JAVA / "SnapshotBarrier.java", HERE / "KeyPeer.java", HERE / "AssociationFixtures.java",
             HERE / "HierarchyFixtures.java",
         ])
+        records = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.RecorderFixtures"])
+        if records != (HERE / "testdata/recorder.hex").read_bytes():
+            raise ValueError("Java recorder fixtures changed")
+        print("Verified Java recorder fixtures", file=sys.stderr)
         # Run the unmodified supplemental Java generator against this release.
         routes = HERE / "testdata/association-pof-config.xml"
         resource = root / "tests/fixtures/pof/association-pof-config.xml"
