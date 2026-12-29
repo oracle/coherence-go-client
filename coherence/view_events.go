@@ -205,7 +205,9 @@ func (g *viewGeneration[K, V]) commit(ctx context.Context, stage viewImage, affe
 		return errImageCapacity
 	}
 	for k := range affected {
-		if value, ok := stage.rows[k]; ok {
+		value, ok := stage.rows[k]
+		c.notifyLocked(k, value, ok)
+		if ok {
 			c.image.rows[k] = value
 		} else {
 			delete(c.image.rows, k)

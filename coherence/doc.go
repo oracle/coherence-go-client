@@ -875,6 +875,36 @@ more than once. Use deterministic mappings without side effects. An
 error fails construction or invalidates the live generation, just like
 a decoding failure. For server-side event extraction see [ListenProjected].
 
+Follow local changes on a values, keys-only or projected view using
+[ContinuousQueryCache.Changes]. For example, for a view of at most 100 keys:
+
+	for change, err := range view.Changes(ctx, 256, 1<<20) {
+	    if err != nil {
+	        return err
+	    }
+	    switch change.Kind {
+	    case coherence.ViewReset:
+	        fmt.Println("discard the old local copy")
+	    case coherence.ViewSynchronized:
+	        fmt.Println("initial or replacement image complete")
+	    default:
+	        fmt.Println(change.Kind, change.Key)
+	    }
+	}
+
+Each iteration subscribes to the committed local image. Initial rows arrive
+as inserts before the synchronization marker. Changes to a row leaving the
+predicate are deletes. Equal value frames are suppressed. A gap withdraws
+queued changes and sends a reset. A consumer may already have seen earlier
+changes, so discard its entire copy before handling replacement inserts.
+This stream reflects local commitments and may coalesce server writes.
+
+Allow enough queue slots for the initial image, markers and changes that
+arrive while processing it. The separate byte limit counts pending keys
+and both encoded values. Overflow returns [ErrViewCapacity] to that
+consumer. Start a new iteration for a fresh image. Breaking the loop or
+canceling its context releases the subscription without closing the view.
+
 Views support comparisons, ranges, set membership, Like, Regex, Present,
 Contains, ContainsAny, ContainsAll and logical combinations. Use identity,
 a property or a chain of properties on the value or key. Direct Pof extractors
