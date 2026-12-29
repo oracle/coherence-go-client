@@ -12,7 +12,7 @@ import (
 	"reflect"
 	"slices"
 
-	ctl "github.com/oracle/coherence-go-client/v2/internal/pofcontrol"
+	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
 
 // Both InKeySet and processor maps erase the key's static type. An int

@@ -9,12 +9,14 @@ package pofcontrol
 import (
 	"reflect"
 	"strings"
+
+	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
 
 // VectorExtractor accepts a single vector, either the entry itself or
 // a property path. MultiExtractor returns a projection, not a vector.
 func VectorExtractor(v any) (id int32, ok bool) {
-	e, ok := v.(Encoder)
+	e, ok := v.(ctl.Encoder)
 	if !ok || (reflect.ValueOf(e).Kind() == reflect.Pointer && reflect.ValueOf(e).IsNil()) {
 		return 0, false
 	}
@@ -30,7 +32,7 @@ func VectorExtractor(v any) (id int32, ok bool) {
 		name, valid := o.Fields[0].(string)
 		return o.ID, valid && strings.TrimSpace(name) != "" && !strings.ContainsAny(name, "(),.")
 	case 50: // ChainedExtractor
-		parts, valid := o.Fields[0].(Array)
+		parts, valid := o.Fields[0].(ctl.Array)
 		if !valid || len(parts) == 0 {
 			return 0, false
 		}

@@ -6,7 +6,7 @@
 
 package filters
 
-import ctl "github.com/oracle/coherence-go-client/v2/internal/pofcontrol"
+import ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 
 // Type IDs and inherited property positions come from coherence-pof-config.xml.
 // writeObject preserves boxed width, null, false and zero even at property 1.

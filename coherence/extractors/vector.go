@@ -11,7 +11,8 @@ import (
 	"math"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
-	ctl "github.com/oracle/coherence-go-client/v2/internal/pofcontrol"
+	"github.com/oracle/coherence-go-client/v2/internal/pofcontrol"
+	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
 
 type binaryQuantIndex[E any] struct {
@@ -38,7 +39,7 @@ func (*binaryQuantIndex[E]) MarshalJSON() ([]byte, error) {
 }
 
 func (idx *binaryQuantIndex[E]) POFControl() ctl.Object {
-	id, ok := ctl.VectorExtractor(idx.ValueExtractor)
+	id, ok := pofcontrol.VectorExtractor(idx.ValueExtractor)
 	if !ok || idx.factor <= 0 || idx.factor > math.MaxInt32 {
 		return ctl.Object{}
 	}

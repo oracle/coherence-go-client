@@ -12,7 +12,7 @@ import (
 	"reflect"
 	"unicode/utf8"
 
-	ctl "github.com/oracle/coherence-go-client/v2/internal/pofcontrol"
+	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
 
 type writer struct {

@@ -4,11 +4,14 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
+// Package pofcontrol implements bindings shared by multiple cache operations.
 package pofcontrol
 
 import (
 	"math"
 	"slices"
+
+	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
 
 // Path is the SimplePofPath shared by PofExtractor and PofUpdater.
@@ -29,9 +32,9 @@ func NewPath(indexes []int32) Path {
 	return Path{slices.Clone(indexes)}
 }
 
-func (p Path) POFControl() Object {
+func (p Path) POFControl() ctl.Object {
 	if len(p.indexes) == 0 {
-		return Object{}
+		return ctl.Object{}
 	}
-	return New(140, p.indexes)
+	return ctl.New(140, p.indexes)
 }

@@ -13,12 +13,13 @@ import (
 	"strings"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
-	ctl "github.com/oracle/coherence-go-client/v2/internal/pofcontrol"
+	"github.com/oracle/coherence-go-client/v2/internal/pofcontrol"
+	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
 
 // PofExtractor selects a binary property of the original cache entry.
 type PofExtractor[E any] struct {
-	path   ctl.Path
+	path   pofcontrol.Path
 	target int32
 }
 
@@ -28,7 +29,7 @@ type PofExtractor[E any] struct {
 // pof.Binary or string to specify the Java type of compact or missing fields.
 // Unsupported types and invalid paths fail during request serialization.
 func Pof[E any](indexes ...int32) *PofExtractor[E] {
-	return &PofExtractor[E]{path: ctl.NewPath(indexes)}
+	return &PofExtractor[E]{path: pofcontrol.NewPath(indexes)}
 }
 
 // FromKey returns a new extractor targeting the binary key.

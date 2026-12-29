@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"reflect"
 
-	ctl "github.com/oracle/coherence-go-client/v2/internal/pofcontrol"
+	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
 
 // MarshalControl encodes a supported cache operation using Java's built-in
