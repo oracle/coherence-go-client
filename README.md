@@ -30,7 +30,7 @@ to a Coherence Cluster using gRPC for the network transport.
 * [Key extraction and POF paths](test/pof/README.md#key-extraction-and-pof-paths) for projections, filters, indexes, aggregation and updates to individual binary fields.
 * [POF vector search](test/pof/README.md#pof-vector-search) with float, signed-byte and bit vectors, document chunks and binary quantization indexes on Coherence AI servers.
 * [Independent near-cache readers](test/pof/README.md#independent-near-cache-readers) for typed values and encoded POF frames, each with its own capacity, expiry, statistics and lifetime.
-* Support for simple and double-ended queues in Coherence Community Edition 25.03+ and commercial version 14.1.2.0+
+* FIFO, paged and double-ended queues, and topics with publishers and durable subscriber groups. See [messaging support](#messaging-transport).
 * Full support for Go generics in all Coherence API's
 
 #### Requirements
@@ -39,8 +39,6 @@ to a Coherence Cluster using gRPC for the network transport.
 * Go 1.26 or later
 
 Building the Java test fixtures for the default Coherence CE `27.01-SNAPSHOT` requires JDK 21.
-
-> Note: If you wish to use the queues API in the latest release, you must use CE 24.09 or commercial version 14.1.2.0.x.
 
 > Note: If you wish to use Go versions < 1.23 you can use v2.0.0 of the client.
 
@@ -77,6 +75,40 @@ can be redelivered on a new subscriber. With automatic commits the client decode
 then commits the last received position on each channel. On failure `Receive` returns the decoded batch
 and a `*subscriber.AutoCommitError`. Inspect `Confirmed` and the failed `Channel` before taking action.
 A failure can leave an uncertain outcome on that channel. Subsequent channels are left uncommitted.
+
+##### Messaging capabilities
+
+The following CE builds were exercised with a native Java peer and the Go gRPC client.
+
+| CE build | FIFO, paged and deque with insertion index | Per-offer expiry | TopicService |
+| --- | --- | --- | --- |
+| 14.1.2-0-10 | Yes | Unavailable | Init returns FailedPrecondition |
+| 15.1.1-0-6, 26.1.0-0-0, 26.10, 27.01 snapshot 78 | Yes | Both ends of a deque and FIFO tails | Yes |
+
+Use `coherence.Append(ctx, q, value, ttl)` or `coherence.Prepend(ctx, deque, value, ttl)` for the
+signed 64-bit insertion index. Zero is a valid index. Use zero TTL for the queue default, a positive
+whole number of milliseconds for expiry, or `coherence.QueueExpiryNever`. On 14.1.2.0.10 a nonzero TTL
+returns `ErrQueueExpiryUnsupported`. Other unrecognized requests surface the server error. The client
+never substitutes a plain offer for an unsupported expiry.
+
+Use the following functions with a live handle. Each call observes the service at the time of that request.
+Group membership and ownership can change between calls.
+
+| Handle | Package functions |
+| --- | --- |
+| NamedTopic | `ChannelCount`, `SubscriberGroups`, `RemainingMessages` for a durable group and optional channel list |
+| Subscriber | `OwnedChannels`, `SubscriberHeartbeat`, `SubscriberHeads`, `LastCommitted`, `IsPositionCommitted`, `Seek`, `ReceiveWait` |
+
+The simple subscriber's `Receive` may return an empty batch. `ReceiveWait(ctx, sub)` waits under one
+deadline, backing off only after a successful empty reply. Use an explicit context deadline for a longer wait.
+`Seek` takes a channel and opaque position and returns the actual position and next head. Serialize
+application processing and explicit commits around a seek. Check server positions before resuming after
+a disconnect. The service can change ownership and redeliver uncommitted values.
+
+The Go API uses v1 simple subscribers. It exposes explicit heartbeats and synchronous publish capacity
+feedback. It has no client-side backlog queue, automatic replay, general blocking queue adapter, collection
+iterator or full subscriber connector. A topic-proxy GetTails request failed on the tested builds and
+is outside this API.
 
 #### <a name="start"></a> Starting a gRPC enabled Coherence cluster
 

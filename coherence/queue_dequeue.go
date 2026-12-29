@@ -21,7 +21,7 @@ type NamedDequeue[V any] interface {
 
 	// OfferHead inserts the specific value at the head of this queue if it is possible to do
 	// so immediately without violating capacity restrictions. If queue is full then
-	// [ErrQueueFailedCapacity] is returned, if error is nil the element was added to the queue.
+	// [ErrQueueFailedOffer] is returned, if error is nil the element was added to the queue.
 	OfferHead(ctx context.Context, value V) error
 
 	// PollTail retrieves and removes the tail of this queue. If error is nil and the returned
@@ -108,7 +108,8 @@ func (nd *namedDequeue[V]) RemoveLifecycleListener(listener QueueLifecycleListen
 }
 
 func (nd *namedDequeue[V]) OfferTail(ctx context.Context, value V) error {
-	return offerInternal[V](ctx, nd.baseQueueClient, value, pb1.NamedQueueRequestType_OfferTail)
+	_, err := Append(ctx, nd, value, 0)
+	return err
 }
 
 func (nd *namedDequeue[V]) PeekHead(ctx context.Context) (*V, error) {
@@ -120,7 +121,8 @@ func (nd *namedDequeue[V]) PollHead(ctx context.Context) (*V, error) {
 }
 
 func (nd *namedDequeue[V]) OfferHead(ctx context.Context, value V) error {
-	return offerInternal[V](ctx, nd.baseQueueClient, value, pb1.NamedQueueRequestType_OfferHead)
+	_, err := Prepend(ctx, nd, value, 0)
+	return err
 }
 
 func (nd *namedDequeue[V]) PollTail(ctx context.Context) (*V, error) {
