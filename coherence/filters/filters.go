@@ -580,7 +580,7 @@ func QueryScope(f Filter) (associated bool, err error) {
 			return false, nil
 		}
 	default:
-		if !IsQueryOnly(f) {
+		if !restricted(f, true, 0) {
 			return false, nil
 		}
 	}
@@ -594,12 +594,16 @@ func restricted(f Filter, event bool, depth int) bool {
 		return true
 	}
 	switch v := f.(type) {
+	case eventSelector:
+		return event || depth > 0 || !v.validEvent()
 	case *inKeySetFilter, *keyAssociatedFilter:
 		return true
 	case *MapEventFilter:
 		return event || (v != nil && v.singleFilterHolder != nil && restricted(v.Filter, false, depth+1))
 	case MapEventFilter:
 		return event || (v.singleFilterHolder != nil && restricted(v.Filter, false, depth+1))
+	case *priorityFilter:
+		return restricted(v.Filter, true, depth+1)
 	case *notFilter:
 		return restricted(v.Filter, event, depth+1)
 	case interface{ predicates() []Filter }:

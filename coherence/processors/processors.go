@@ -202,7 +202,7 @@ func (ap *compositeProcessor) AndThen(next Processor) Processor {
 // A conditional processor runs against one entry at a time. Even when
 // nested in a composite it cannot apply a partition or key-set restriction.
 func marshalConditional(f filters.Filter, wire any) ([]byte, error) {
-	if filters.IsQueryOnly(f) {
+	if filters.IsQueryOnly(f) || filters.IsEventSelector(f) {
 		return nil, fmt.Errorf("key restrictions cannot be used as processor conditions")
 	}
 	return json.Marshal(wire)

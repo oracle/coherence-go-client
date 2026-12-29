@@ -37,6 +37,9 @@ func (w *writer) control(value any, depth int) error {
 		return fmt.Errorf("%w: control %T", ErrUnsupported, value)
 	}
 	binding := e.POFControl()
+	if depth != 0 && (binding.ID == 85 || binding.ID == 88 || binding.ID == 203) {
+		return fmt.Errorf("%w: event selectors must be standalone listener filters", ErrUnsupported)
+	}
 	if binding.ID == 251 && depth != 0 {
 		return fmt.Errorf("%w: QueryRecorder must be a standalone aggregation", ErrUnsupported)
 	}

@@ -127,11 +127,15 @@ def main():
             src / "PortableFixtures.java", recovery / "InteropBarriers.java",
             recovery / "InteropReferenceCache.java", recovery / "RecoveryCommands.java",
             JAVA / "SnapshotBarrier.java", HERE / "KeyPeer.java", HERE / "AssociationFixtures.java",
-            HERE / "HierarchyFixtures.java",
+            HERE / "HierarchyFixtures.java", HERE / "ExtendFixtures.java",
         ])
         if args.protocol == "1":
             from messaging import run_messaging
             run_messaging(s2, cp, test, args.ce)
+        controls = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.ExtendFixtures"])
+        if controls != (HERE.parents[1] / "coherence/testdata/extend.hex").read_bytes():
+            raise ValueError("Java event, index or priority controls changed")
+        print("Verified Java event, index and priority controls", file=sys.stderr)
         records = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.RecorderFixtures"])
         if records != (HERE / "testdata/recorder.hex").read_bytes():
             raise ValueError("Java recorder fixtures changed")
@@ -183,7 +187,7 @@ def main():
                         "TestLiveViewPredicates", "TestLiveRepairKeys", "TestLiveAssociatedQueries", "TestLiveEventMetadata",
                         "TestLiveQueryParity", "TestLiveContinuousAggregation", "TestLiveOrderedIndexes", "TestLiveAggregators",
                         "TestLiveProcessors", "TestLiveNearPOF", "TestLiveValueTypes",
-                        "TestLiveNearPresent", "TestLiveNearReaders", "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
+                        "TestLiveExtendControls", "TestLiveNearPresent", "TestLiveNearReaders", "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
             if not args.ce.startswith("14.1.2-"):
                 required.add("TestLiveVectors")
             pattern = "^(" + "|".join(sorted(required)) + ")$" if args.driver else (

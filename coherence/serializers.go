@@ -76,7 +76,7 @@ func (s *Session) queryOnlyError() error {
 }
 
 func (s *Session) serializeControl(value any) ([]byte, error) {
-	if f, ok := value.(filters.Filter); ok && filters.IsQueryOnly(f) {
+	if f, ok := value.(filters.Filter); ok && (filters.IsQueryOnly(f) || filters.IsEventSelector(f)) {
 		return nil, s.queryOnlyError()
 	}
 	return s.encodeControl(value)
