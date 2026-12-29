@@ -267,6 +267,21 @@ streamed from the backend using a filter or an open query.  Depending
 upon the operation, each result element is wrapped in one of the structs
 [StreamedEntry], [StreamedValue] or [StreamedKey] which wraps an error and a
 Key and/or a Value. As always, the Err object must be checked for errors before accessing the Key or Value fields.
+To group concurrent reads on one source, share a [NewReadBundler] among
+callers. For example, collect up to 32 calls for up to two milliseconds:
+
+	reader, err := coherence.NewReadBundler(namedMap, 32, 2*time.Millisecond)
+	if err != nil {
+	    return err
+	}
+	defer reader.Close()
+	value, present, err := reader.Get(ctx, key)
+
+Each caller receives a detached result, with a presence flag to distinguish
+a stored null from a miss. Calls with outgoing gRPC metadata run separately.
+Use direct GetAll when all keys are already available. Bundled reads bypass
+near caches and never combine writes.
+
 For filtered queries you can also use [StreamEntries], [StreamKeys] and
 [StreamValues]. Each iterator starts one query when iteration begins. It
 retains duplicate results and returns a nil value pointer for a stored null.

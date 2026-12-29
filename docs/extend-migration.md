@@ -60,6 +60,24 @@ POF readers preserve key widths and owned frames. Refresh would also have
 to verify each incoming payload, avoid caching a transformed value and
 fence late fills and old generations. Use invalidation for POF today.
 
+## Grouping concurrent reads
+
+Share one [ReadBundler](../coherence/read_bundle.go) per source for overlapping
+Get calls. Choose the caller count and maximum delay. A full batch starts
+immediately. The collection delay counts toward each caller's request
+deadline. A later call cannot join a request already sent to the server.
+
+The reader issues GetAll directly, bypassing near caches. Duplicate keys
+share a request but each caller gets its own decoded result. Transport and
+unexpected-row errors fail the batch, while a value decoding failure affects
+only the callers for that value. Cancellation removes one caller and the last
+departure cancels the RPC. Requests carrying outgoing gRPC metadata run
+separately. Close cancels outstanding reads and leaves the source open.
+
+Each batch buffers up to one value per requested key until clean completion.
+Choose a batch size suitable for the expected value sizes. This API adds no
+write buffering, transaction boundaries or ordering across concurrent calls.
+
 ## Writing safely
 
 The [Extend continuous query cache](https://github.com/oracle/coherence-cpp-extend-client/blob/7e496a1f9b077fd79966e16470776262f3fd12f8/include/public/coherence/net/cache/ContinuousQueryCache.hpp)
