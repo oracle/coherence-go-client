@@ -121,9 +121,14 @@ Keep projections read-only because there is no general inverse.
   operate on server-side binary entries. For local application records,
   [Property and WithProperty](../coherence/pof/edit.go) preserve unknown
   fields without a registered reader. They do not traverse collections
-  or resolve graph references. For a reference-enabled peer, use
-  [EncodeGraph and DecodeGraph](../coherence/pof/graph.go) with a separate
-  frame of unbound application records.
+  or resolve graph references.
   [Messaging capabilities](../README.md#messaging-capabilities) are
   tested against Java peers. Their scope is independent of Extend cache
   compatibility.
+
+## Reference-enabled records
+
+For a reference-enabled POF peer, [EncodeGraph and DecodeGraph](../coherence/pof/graph.go)
+preserve shared and cyclic references between unbound application records.
+Use an independent identity table per frame. The default typed codecs still
+reject references. See [the Java examples](../test/pof/README.md#references-between-application-records).
