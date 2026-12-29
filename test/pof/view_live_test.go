@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/onsi/gomega"
 	"github.com/oracle/coherence-go-client/v2/coherence"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 )
@@ -42,6 +43,7 @@ func TestLiveCQC(t *testing.T) {
 	for _, format := range []string{"json", "pof"} {
 		for _, storage := range []string{"pof", "java"} {
 			t.Run(format+"/"+storage, func(t *testing.T) {
+				t.Run("keySet", func(t *testing.T) { liveKeyView(t, address, format, storage) })
 				ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 				defer cancel()
 				open := func() *coherence.Session {
@@ -131,4 +133,68 @@ func TestLiveCQC(t *testing.T) {
 			})
 		}
 	}
+}
+
+func liveKeyView(t *testing.T, address, format, storage string) {
+	g := gomega.NewWithT(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	local, relay := startGapRelay(t, address, nil)
+	open := func(addr string) *coherence.Session {
+		s, err := coherence.NewSession(ctx, coherence.WithAddress(addr), coherence.WithPlainText(), coherence.WithFormat(format))
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		checkNegotiated(t, s, format)
+		t.Cleanup(s.Close)
+		return s
+	}
+	name := storage + "-key-view-" + uuid.NewString()
+	reader, peer := open(local), open(address)
+	// This binding deliberately cannot read the integers sent by the peer.
+	m, err := coherence.GetNamedMap[string, string](reader, name)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	w, err := coherence.GetNamedCache[string, any](peer, name)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	defer func() { g.Expect(w.Destroy(ctx)).To(gomega.Succeed()) }()
+	put := func(value int32) {
+		t.Helper()
+		_, err := w.Put(ctx, "a", value)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+	}
+	put(12)
+	relay.sourceReady.Store(true)
+	set, err := coherence.NewContinuousKeySet(ctx, m, aboveTen(), coherence.WithViewCapacity(1, 4))
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	defer set.Close()
+	expect := func(n int) {
+		t.Helper()
+		g.Eventually(set.Size, 6*time.Second).Should(gomega.Equal(n))
+		g.Expect(set.ContainsKey("a")).To(gomega.Equal(n == 1))
+		g.Expect(set.Status().Bytes).To(gomega.Equal(4 * n))
+	}
+	expect(1)
+	keys, err := set.Snapshot()
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(keys).To(gomega.Equal([]string{"a"}))
+	keys[0] = "changed"
+	put(0)
+	expect(0)
+	put(23)
+	expect(1)
+	relay.interrupt.Store(true)
+	put(0)
+	expect(0)
+	g.Expect(set.Status().ResyncCount).To(gomega.Equal(uint64(1)))
+	_, err = w.PutWithExpiry(ctx, "a", int32(30), time.Second)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	expect(1)
+	expect(0)
+	set.Close()
+	g.Expect(set.WaitReady(ctx)).To(gomega.MatchError(coherence.ErrViewClosed))
+	_, err = w.Put(ctx, "null", nil)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	all, err := coherence.NewContinuousKeySet(ctx, m, filters.Always())
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	defer all.Close()
+	g.Expect(all.ContainsKey("null")).To(gomega.BeTrue())
+	g.Expect(m.ContainsKey(ctx, "null")).To(gomega.BeTrue())
 }

@@ -18,6 +18,7 @@ var errPendingCapacity = fmt.Errorf("%w: pending events", ErrViewCapacity)
 // A queued change owns its frames. The zero value requires a filtered
 // read, including when an event races the snapshot or an earlier repair.
 type viewChange struct {
+	enter  bool
 	remove bool
 	value  string
 }
@@ -48,7 +49,8 @@ func (g *viewGeneration[K, V]) event(ids []int64, kind int32, key, value []byte)
 	querying := busy && inflight == (viewChange{})
 	direct := c.status.State == ViewReady && !querying && remove != upsert
 	event := eventTypeFromID(kind)
-	if !direct || !upsert || (event != EntryInserted && event != EntryUpdated) {
+	enter := direct && upsert && (event == EntryInserted || event == EntryUpdated)
+	if c.options.keysOnly || !enter {
 		value = nil
 	}
 	size := g.pendingBytes - len(queued.value)
@@ -64,7 +66,7 @@ func (g *viewGeneration[K, V]) event(ids []int64, kind int32, key, value []byte)
 	}
 	g.pendingBytes = size + len(value)
 	c.status.QueueHighWater = max(c.status.QueueHighWater, g.pending)
-	g.dirty[string(key)] = viewChange{remove: direct && remove && (event == EntryUpdated || event == EntryDeleted), value: string(value)}
+	g.dirty[string(key)] = viewChange{enter: c.options.keysOnly && enter, remove: direct && remove && (event == EntryUpdated || event == EntryDeleted), value: string(value)}
 	select {
 	case g.wake <- struct{}{}:
 	default:
@@ -140,6 +142,9 @@ func (g *viewGeneration[K, V]) refresh() error {
 		affected[k] = raw
 		switch {
 		case change.remove:
+		case change.enter:
+			stage.rows[k] = ""
+			stage.bytes += len(k)
 		case change.value != "":
 			// Reuse the owned event frames already charged to the buffer.
 			if _, err = c.bc.valueSerializer.Deserialize([]byte(change.value)); err != nil {

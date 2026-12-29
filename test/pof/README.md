@@ -1285,6 +1285,12 @@ collection predicates, key comparisons and direct POF paths. Each view
 observes expiry, recovers a deliberately missed insert and receives a
 subsequent delete. Binary paths require POF storage and a POF session.
 
+The keys-only cases use a string value binding while a peer writes integers.
+They exercise predicate entry and exit, a missed removal, recovery, expiry
+and a present null. A four-byte budget fits the serialized key alone.
+Scripted tests require two lite subscriptions, key-only requests, a 257-key
+overlap and a second repair of a key changed while the last batch is in flight.
+
 The [CQC live tests](view_live_test.go) use separate reader and writer sessions
 for each protocol, client format and storage service. The [v1 timing test](view_barrier_test.go)
 holds the actual terminal responses for both listener registrations, the full

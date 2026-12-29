@@ -51,9 +51,10 @@ type ViewStatus struct {
 	LastError                    error
 }
 
-// ViewOption configures a read-only ContinuousQueryCache.
+// ViewOption configures a read-only ContinuousQueryCache or ContinuousKeySet.
 type ViewOption func(*viewOptions)
 type viewOptions struct {
+	keysOnly                                bool
 	entries, bytes, dirty, buffer, attempts int
 	recoveryTimeout, verification           time.Duration
 }
@@ -133,6 +134,10 @@ func (s *Session) freezePredicate(predicate filters.Filter) (*viewPredicate, err
 // then waits for a complete, reconciled image. The caller's context bounds
 // initialization only. The source and its session remain caller-owned.
 func NewContinuousQueryCache[K comparable, V any](ctx context.Context, source NamedMap[K, V], predicate filters.Filter, options ...ViewOption) (*ContinuousQueryCache[K, V], error) {
+	return newContinuousQueryCache(ctx, source, predicate, false, options...)
+}
+
+func newContinuousQueryCache[K comparable, V any](ctx context.Context, source NamedMap[K, V], predicate filters.Filter, keysOnly bool, options ...ViewOption) (*ContinuousQueryCache[K, V], error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -142,7 +147,7 @@ func NewContinuousQueryCache[K comparable, V any](ctx context.Context, source Na
 	if !filters.IsViewPredicate(predicate) {
 		return nil, fmt.Errorf("unsupported view predicate %T", predicate)
 	}
-	opt := viewOptions{entries: 10000, bytes: 64 << 20, dirty: 1024, buffer: 8 << 20, recoveryTimeout: 30 * time.Second, attempts: 5}
+	opt := viewOptions{keysOnly: keysOnly, entries: 10000, bytes: 64 << 20, dirty: 1024, buffer: 8 << 20, recoveryTimeout: 30 * time.Second, attempts: 5}
 	for _, option := range options {
 		if option == nil {
 			return nil, errors.New("nil view option")

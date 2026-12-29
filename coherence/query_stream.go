@@ -226,7 +226,7 @@ func filteredQuery[K comparable, V, R any](ctx context.Context, bc *baseClient[K
 		if wireKind == pb1.NamedCacheRequestType_QueryEntries {
 			err = bc.queryEntries(ctx, filter, order, emit)
 		} else {
-			err = bc.queryScalar(ctx, wireKind, filter, order, emit)
+			err = bc.queryScalar(ctx, bc.session.v1StreamManagerCache, wireKind, filter, order, emit)
 		}
 		if err != nil {
 			sendQueryError(ctx, out, err, func(e error) R { return row(nil, nil, e) })
@@ -256,7 +256,7 @@ func sendQueryError[R any](ctx context.Context, out chan R, err error, failure f
 	out <- failure(context.Cause(ctx))
 }
 
-func (bc *baseClient[K, V]) queryScalar(ctx context.Context, kind pb1.NamedCacheRequestType, filter, order []byte, emit func([]byte, []byte) error) error {
+func (bc *baseClient[K, V]) queryScalar(ctx context.Context, manager *streamManagerV1, kind pb1.NamedCacheRequestType, filter, order []byte, emit func([]byte, []byte) error) error {
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
@@ -268,7 +268,6 @@ func (bc *baseClient[K, V]) queryScalar(ctx context.Context, kind pb1.NamedCache
 		return emit(nil, data)
 	}
 	if bc.getProtocolVersion() > 0 {
-		manager := bc.session.v1StreamManagerCache
 		var req *pb1.ProxyRequest
 		var err error
 		if keys {
