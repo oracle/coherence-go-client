@@ -66,9 +66,10 @@ A successful topic publish includes the assigned channel and opaque position. Fo
 use `coherence.PublishBatch(ctx, pub, values)`. The publisher chooses a channel once for the whole batch.
 The client accepts up to `publisher.MaxBatchValues` (65,536) values subject to the service byte budget.
 A returned slice follows input order. Inspect it even on error. A non-nil entry carries the server's reported
-position, and `errors.Is(err, coherence.ErrTopicFull)` signals capacity pressure. Resolve inconsistent replies
-(`ErrInvalidPublishResult`) or missing positions before deciding whether to retry. Closing a publisher stops
-new publishes. Already dispatched calls still await their own replies or deadlines.
+position. The server can include per-value errors in its accepted count, so count only the returned
+positions as confirmed publications. `errors.Is(err, coherence.ErrTopicFull)` signals capacity pressure.
+Resolve inconsistent replies (`ErrInvalidPublishResult`) or missing positions before deciding whether to
+retry. Closing a publisher stops new publishes. Already dispatched calls still await their own replies or deadlines.
 
 Simple subscribers do not expose a non-consuming peek on the v1 service. `Peek` returns
 `coherence.ErrPeekUnsupported` without reading or committing. Use `Receive` for delivery.

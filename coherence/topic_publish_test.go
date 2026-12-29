@@ -8,6 +8,7 @@ package coherence
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/oracle/coherence-go-client/v2/coherence/publisher"
 	topics "github.com/oracle/coherence-go-client/v2/proto/topics"
 	pb "github.com/oracle/coherence-go-client/v2/proto/v1"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 )
 
@@ -37,7 +39,7 @@ func TestPublishResults(t *testing.T) {
 		{"accepted", 0, 2, []*row{published(0), published(1)}, nil},
 		{"full", topics.PublishStatus_TopicFull, 0, nil, ErrTopicFull},
 		{"partial", topics.PublishStatus_TopicFull, 1, []*row{published(0)}, ErrTopicFull},
-		{"full with error", topics.PublishStatus_TopicFull, 1, []*row{published(0), denied}, ErrTopicFull},
+		{"extra error slot", topics.PublishStatus_TopicFull, 1, []*row{published(0), denied}, ErrInvalidPublishResult},
 		{"unknown", 7, 0, nil, ErrInvalidPublishResult},
 		{"negative", 0, -1, nil, ErrInvalidPublishResult},
 		{"too many", 0, 3, nil, ErrInvalidPublishResult},
@@ -46,7 +48,7 @@ func TestPublishResults(t *testing.T) {
 		{"nil", 0, 2, []*row{nil, published(1)}, ErrInvalidPublishResult},
 		{"invalid", 0, 2, []*row{published(-1), published(1)}, ErrInvalidPublishResult},
 		{"count", 0, 1, []*row{published(0), published(1)}, ErrInvalidPublishResult},
-		{"contradiction", 0, 2, []*row{published(0), denied}, ErrInvalidPublishResult},
+		{"missing full slot", topics.PublishStatus_TopicFull, 2, []*row{published(0)}, ErrInvalidPublishResult},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result := &topics.PublishResult{Channel: 4, RemainingCapacity: 7, AcceptedCount: tc.accepted, Status: tc.status, ValueStatus: tc.rows}
@@ -74,9 +76,41 @@ func TestPublishResults(t *testing.T) {
 	if _, err := publishResults(1, 1, &topics.PublishResult{Channel: 2, AcceptedCount: 1, ValueStatus: []*row{published(0)}}); !errors.Is(err, ErrInvalidPublishResult) {
 		t.Fatal(err)
 	}
-	got, err := publishResults(4, 2, &topics.PublishResult{Channel: 4, AcceptedCount: 1, ValueStatus: []*row{denied, published(0)}})
-	if err == nil || !strings.Contains(err.Error(), "denied") || got[0] != nil || got[1] == nil {
-		t.Fatalf("mixed results: %v, %v", got, err)
+}
+
+// TopicHelper.toProtobufPublishResult on CE 15.1.1, 26.1, 26.10 and 27.01.
+// Channel 4, acceptedCount 2, an error at index 0 and a position at index 1.
+// Only the optional Java exception bytes were removed.
+func TestPublishReportedErrors(t *testing.T) {
+	const slots = "30073a0a12080a0664656e6965643a470a450a430a34747970652e676f6f676c" +
+		"65617069732e636f6d2f636f686572656e63652e746f7069632e76312e5061676564506f736974696f6e120b0881808080808080101003"
+	for _, tc := range []struct {
+		name, wire string
+		submitted  int
+		full       bool
+	}{
+		{"mixed", "08042802" + slots, 2, false},
+		{"full prefix", "080418012802" + slots, 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := hex.DecodeString(tc.wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := &topics.PublishResult{}
+			if err = proto.Unmarshal(data, r); err != nil {
+				t.Fatal(err)
+			}
+			got, err := publishResults(4, tc.submitted, r)
+			if err == nil || !strings.Contains(err.Error(), "publish value 0: denied") ||
+				errors.Is(err, ErrInvalidPublishResult) || errors.Is(err, ErrTopicFull) != tc.full {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(got) != tc.submitted || got[0] != nil || got[1] == nil ||
+				!proto.Equal(got[1].Position, published(3).GetPosition()) || (tc.full && got[2] != nil) {
+				t.Fatalf("mixed results: %v", got)
+			}
+		})
 	}
 }
 

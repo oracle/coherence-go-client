@@ -104,7 +104,6 @@ func publishResults(channel int32, count int, r *topics.PublishResult) ([]*publi
 		return nil, fmt.Errorf("%w: status %d", ErrInvalidPublishResult, r.Status)
 	}
 	statuses := make([]*publisher.PublishStatus, count)
-	accepted := 0
 	for i, v := range r.ValueStatus {
 		if failure := v.GetError(); failure != nil {
 			failures = append(failures, fmt.Errorf("publish value %d: %s", i, failure.Message))
@@ -122,11 +121,13 @@ func publishResults(channel int32, count int, r *topics.PublishResult) ([]*publi
 				continue
 			}
 		}
-		accepted++
 		statuses[i] = &publisher.PublishStatus{PublishedChannel: r.Channel, RemainingCapacity: r.RemainingCapacity, Position: pos}
 	}
-	if accepted != int(r.AcceptedCount) || (len(r.ValueStatus) != count && r.Status == topics.PublishStatus_Success) {
-		failures = append(failures, fmt.Errorf("%w: %d positions for %d accepted of %d", ErrInvalidPublishResult, accepted, r.AcceptedCount, count))
+	// Java TopicHelper emits one status per accepted slot, including errors.
+	// Only positions confirm publication. A full topic may leave a suffix unreported.
+	reported := len(r.ValueStatus)
+	if reported != int(r.AcceptedCount) || (reported != count && r.Status == topics.PublishStatus_Success) {
+		failures = append(failures, fmt.Errorf("%w: %d statuses for %d accepted of %d", ErrInvalidPublishResult, reported, r.AcceptedCount, count))
 	}
 	if len(failures) == 1 {
 		return statuses, failures[0]
