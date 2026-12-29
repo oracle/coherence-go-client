@@ -29,7 +29,7 @@ to a Coherence Cluster using gRPC for the network transport.
 * [POF value types and indexed records](test/pof/README.md#pof-value-types) with primitive arrays, signed 128-bit integers, [exact decimals and uniform containers](test/pof/README.md#tagged-and-uniform-values), calendar values, owned frames and optional [near-cache invalidation](test/pof/README.md#pof-near-cache-configuration).
 * [Key extraction and POF paths](test/pof/README.md#key-extraction-and-pof-paths) for projections, filters, indexes, aggregation and updates to individual binary fields.
 * [POF vector search](test/pof/README.md#pof-vector-search) with float, signed-byte and bit vectors, document chunks and binary quantization indexes on Coherence AI servers.
-* Near cache support to cache frequently accessed data in the Go client to avoid sending requests across the network
+* [Independent near-cache readers](test/pof/README.md#independent-near-cache-readers) for typed values and encoded POF frames, each with its own capacity, expiry, statistics and lifetime.
 * Support for simple and double-ended queues in Coherence Community Edition 25.03+ and commercial version 14.1.2.0+
 * Full support for Go generics in all Coherence API's
 

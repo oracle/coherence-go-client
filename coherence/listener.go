@@ -336,7 +336,8 @@ func (bc *baseClient[K, V]) newListenerGroup(key *K, encodedKey []byte, filter f
 // issue requests on the stream that delivered the event. Only the internal
 // near-cache listener performs local maintenance inline on the receive loop.
 func (bc *baseClient[K, V]) isNearCacheListener(listener MapListener[K, V]) bool {
-	return bc.nearCacheListener != nil && listener == bc.nearCacheListener
+	_, reader := listener.(*readerListener[K, V])
+	return reader || bc.nearCacheListener != nil && listener == bc.nearCacheListener
 }
 
 // A delivery owns the listener snapshot taken by the receiver. Keep typed
@@ -447,6 +448,7 @@ func (bc *baseClient[K, V]) listenerGap() {
 	defer r.mu.Unlock()
 	r.paused = true
 	r.deliveries = nil
+	bc.readers.reset(!bc.listenerActive() || bc.session.IsClosed())
 	if bc.nearCache != nil {
 		bc.nearCache.Clear()
 	}
@@ -474,7 +476,7 @@ func (bc *baseClient[K, V]) dispatchMapEvent(event *mapEvent[K, V], ids []int64)
 	}
 	r.mu.Lock()
 	var async []MapListener[K, V]
-	var nearCache MapListener[K, V]
+	var local []MapListener[K, V]
 	collect := func(group *listenerGroup[K, V]) {
 		if group == nil {
 			return
@@ -488,7 +490,7 @@ func (bc *baseClient[K, V]) dispatchMapEvent(event *mapEvent[K, V], ids []int64)
 		}
 		for listener := range group.listeners {
 			if bc.isNearCacheListener(listener) {
-				nearCache = listener
+				local = append(local, listener)
 			} else {
 				async = append(async, listener)
 			}
@@ -510,8 +512,10 @@ func (bc *baseClient[K, V]) dispatchMapEvent(event *mapEvent[K, V], ids []int64)
 	// The last ACK opens the near-cache gate before every handle's
 	// callback worker has resumed. Process changes as soon as reads can
 	// start, including in that interval.
-	if nearCache != nil && r.set.recovery.available() {
-		nearCache.dispatch(event)
+	if len(local) > 0 && r.set.recovery.available() {
+		for _, l := range local {
+			l.dispatch(event)
+		}
 	}
 	r.mu.Unlock()
 }

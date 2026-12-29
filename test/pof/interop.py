@@ -172,7 +172,7 @@ def main():
                         "TestLiveViewPredicates", "TestLiveRepairKeys", "TestLiveAssociatedQueries", "TestLiveEventMetadata",
                         "TestLiveQueryParity", "TestLiveOrderedIndexes", "TestLiveAggregators",
                         "TestLiveProcessors", "TestLiveNearPOF", "TestLiveValueTypes",
-                        "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
+                        "TestLiveNearReaders", "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
             if not args.ce.startswith("14.1.2-"):
                 required.add("TestLiveVectors")
             pattern = "^(" + "|".join(sorted(required)) + ")$" if args.driver else (
