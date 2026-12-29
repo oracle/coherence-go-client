@@ -233,6 +233,9 @@ func (s *Session) currentQueue(name string) (queueHandle, error) {
 
 // Serialize acquisitions without holding the handle registry across an RPC.
 func getQueue[V any](ctx context.Context, s *Session, name string, kind NamedQueueType) (NamedQueue[V], error) {
+	if err := checkMessageType[V](s); err != nil {
+		return nil, err
+	}
 	ctx, cancel := s.messagingContext(ctx)
 	defer cancel()
 	leave, err := s.queueGate.enter(ctx)
@@ -269,7 +272,7 @@ func getQueue[V any](ctx context.Context, s *Session, name string, kind NamedQue
 	if err != nil {
 		return nil, err
 	}
-	bq := &baseQueueClient[V]{queueType: kind, name: name, queueID: r.id, session: s, manager: m, valueSerializer: sessionSerializer[V](s), mutex: &sync.RWMutex{}}
+	bq := &baseQueueClient[V]{queueType: kind, name: name, queueID: r.id, session: s, manager: m, valueSerializer: messageSerializer[V](s), mutex: &sync.RWMutex{}}
 	var q interface {
 		NamedQueue[V]
 		queueHandle

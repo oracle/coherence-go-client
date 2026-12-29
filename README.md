@@ -44,7 +44,9 @@ Building the Java test fixtures for the default Coherence CE `27.01-SNAPSHOT` re
 
 #### Messaging transport
 
-Queues and topics use separate v1 service streams on the session connection. Use a JSON session.
+Queues and topics use separate v1 service streams on the session connection. JSON is the default.
+For [typed POF messaging](test/pof/README.md#portable-messaging), supply both
+`coherence.WithFormat("pof")` and `coherence.WithPOFMessaging()` when opening the session.
 Each operation shares one context deadline across service initialization, sending and the terminal reply.
 An already cancelled call is never dispatched. After dispatch, a cancellation, timeout or connection loss can leave
 the outcome unknown. The client does not replay the operation. Check application state before retrying an

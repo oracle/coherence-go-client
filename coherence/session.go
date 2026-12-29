@@ -32,7 +32,7 @@ import (
 )
 
 var (
-	errPOFMessaging = fmt.Errorf("%w: queues, deques and topics", pof.ErrUnsupported)
+	errPOFMessaging = fmt.Errorf("%w: queues, deques and topics require WithPOFMessaging", pof.ErrUnsupported)
 	errPOFNearCache = fmt.Errorf("%w: POF near caching requires ListenAllInvalidate", pof.ErrUnsupported)
 	// ErrInvalidFormat indicates an unsupported session serialization format.
 	ErrInvalidFormat             = errors.New("format must be 'json' or 'pof'")
@@ -103,6 +103,7 @@ type SessionOptions struct {
 	Scope              string
 	Format             string
 	POFRegistry        *pof.Registry
+	POFMessaging       bool
 	ClientCertPath     string
 	ClientKeyPath      string
 	CaCertPath         string
@@ -237,6 +238,9 @@ func configuredSession(ctx context.Context, options ...func(*SessionOptions)) (*
 		return nil, ErrInvalidFormat
 	}
 
+	if session.sessOpts.POFMessaging && session.sessOpts.Format != "pof" {
+		return nil, fmt.Errorf("%w: WithPOFMessaging requires WithFormat(\"pof\")", ErrInvalidFormat)
+	}
 	session.genericSerializer = sessionSerializer[any](session)
 
 	// if no address option sent in then use the env or defaults
@@ -344,6 +348,14 @@ func WithAddress(host string) func(sessionOptions *SessionOptions) {
 // alongside WithFormat("pof"). NewSession snapshots the registry.
 func WithPOFRegistry(registry *pof.Registry) func(*SessionOptions) {
 	return func(s *SessionOptions) { s.POFRegistry = registry }
+}
+
+// WithPOFMessaging enables typed POF queue, deque and topic operations on a
+// session using WithFormat("pof"). The same registry and scope apply to all
+// services. Null messages, opaque frames and subscriber filters or transformers
+// are outside this contract.
+func WithPOFMessaging() func(*SessionOptions) {
+	return func(o *SessionOptions) { o.POFMessaging = true }
 }
 
 // WithFormat selects the session serializer, "json" (default) or "pof".
