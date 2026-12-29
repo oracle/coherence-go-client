@@ -112,3 +112,17 @@ func (o *Options) String() string {
 	return fmt.Sprintf("options{SubscriberGroup=%v, filter=%v, MaxMessages=%v, AutoCommit=%v, Transformer=%v, Channels=%v}",
 		subGroup, o.Filter, o.MaxMessages, o.AutoCommit, o.Extractor, o.Channels)
 }
+
+// AutoCommitError identifies the first failed channel in a decoded batch.
+// Confirmed lists the earlier channels whose commits succeeded. Later
+// channels were not attempted. The failed channel's outcome may be unknown.
+type AutoCommitError struct {
+	Channel   int32
+	Confirmed []int32
+	Err       error
+}
+
+func (e *AutoCommitError) Error() string {
+	return fmt.Sprintf("automatic commit on channel %d after %v: %v", e.Channel, e.Confirmed, e.Err)
+}
+func (e *AutoCommitError) Unwrap() error { return e.Err }

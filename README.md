@@ -70,6 +70,14 @@ position, and `errors.Is(err, coherence.ErrTopicFull)` signals capacity pressure
 (`ErrInvalidPublishResult`) or missing positions before deciding whether to retry. Closing a publisher stops
 new publishes. Already dispatched calls still await their own replies or deadlines.
 
+Simple subscribers do not expose a non-consuming peek on the v1 service. `Peek` returns
+`coherence.ErrPeekUnsupported` without reading or committing. Use `Receive` for delivery.
+Manual subscribers commit an explicit channel and position. For durable groups, an uncommitted message
+can be redelivered on a new subscriber. With automatic commits the client decodes the entire batch,
+then commits the last received position on each channel. On failure `Receive` returns the decoded batch
+and a `*subscriber.AutoCommitError`. Inspect `Confirmed` and the failed `Channel` before taking action.
+A failure can leave an uncertain outcome on that channel. Subsequent channels are left uncommitted.
+
 #### <a name="start"></a> Starting a gRPC enabled Coherence cluster
 
 Before testing the Go client, you must ensure a Coherence cluster is available. 
