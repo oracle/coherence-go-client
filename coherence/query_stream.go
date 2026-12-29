@@ -268,7 +268,7 @@ func (bc *baseClient[K, V]) queryScalar(ctx context.Context, manager *streamMana
 		return emit(nil, data)
 	}
 	if bc.getProtocolVersion() > 0 {
-		var req *pb1.ProxyRequest
+		var req *cacheRequest
 		var err error
 		if keys {
 			req, err = manager.newKeySetRequest(bc.name, filter)

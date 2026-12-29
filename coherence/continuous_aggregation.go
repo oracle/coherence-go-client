@@ -108,7 +108,7 @@ func (c *ContinuousAggregation[K, V, R]) request(parent context.Context, op pb.C
 		return nil, err
 	}
 	const kind = pb.NamedCacheRequestType_ContinuousAggregation
-	envelope, err := newNamedCacheRequest(&cache.CacheId, kind, payload)
+	req, err := m.newCacheRequest(&cache.CacheId, kind, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -116,10 +116,8 @@ func (c *ContinuousAggregation[K, V, R]) request(parent context.Context, op pb.C
 		return nil, err
 	}
 	var result *wrapperspb.BytesValue
-	err = m.streamResponses(ctx, m.newProxyRequest(envelope), kind, func(r *pb.NamedCacheResponse) error {
-		// NamedCacheProxyProtocol.response omits the ID on unary data.
-		// The request ID must match and an explicit cache ID must agree.
-		if op != pb.ContinuousAggregationRequest_Query || result != nil || (r.GetCacheId() != 0 && r.GetCacheId() != cache.CacheId) || r.GetMessage() == nil {
+	err = m.streamResponses(ctx, req, kind, func(r *pb.NamedCacheResponse) error {
+		if op != pb.ContinuousAggregationRequest_Query || result != nil || r.GetMessage() == nil {
 			return fmt.Errorf("unexpected continuous aggregation %s response", op)
 		}
 		result = &wrapperspb.BytesValue{}

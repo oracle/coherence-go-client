@@ -70,7 +70,7 @@ func getEnvOrNil(key string) *string {
 	return &value
 }
 
-func (m *streamManagerV1) newEnsureCacheRequest(cache string) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newEnsureCacheRequest(cache string) (*cacheRequest, error) {
 	req := &pb1.EnsureCacheRequest{
 		Cache: cache,
 	}
@@ -149,28 +149,28 @@ func getQueueType(queueType NamedQueueType) pb1.NamedQueueType {
 	return pb1.NamedQueueType_Deque
 }
 
-func (m *streamManagerV1) newGenericNamedCacheRequest(cache string, requestType pb1.NamedCacheRequestType) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newGenericNamedCacheRequest(cache string, requestType pb1.NamedCacheRequestType) (*cacheRequest, error) {
 	return m.newWrapperProxyRequest(cache, requestType, nil)
 }
 
-func (m *streamManagerV1) newGetRequest(cache string, key []byte) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newGetRequest(cache string, key []byte) (*cacheRequest, error) {
 	return m.newSingleValueBasedRequest(pb1.NamedCacheRequestType_Get, cache, key)
 }
 
-func (m *streamManagerV1) newRemoveRequest(cache string, key []byte) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newRemoveRequest(cache string, key []byte) (*cacheRequest, error) {
 	return m.newSingleValueBasedRequest(pb1.NamedCacheRequestType_Remove, cache, key)
 }
 
-func (m *streamManagerV1) newContainsKeyRequest(cache string, key []byte) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newContainsKeyRequest(cache string, key []byte) (*cacheRequest, error) {
 	return m.newSingleValueBasedRequest(pb1.NamedCacheRequestType_ContainsKey, cache, key)
 }
 
-func (m *streamManagerV1) newContainsValueRequest(cache string, value []byte) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newContainsValueRequest(cache string, value []byte) (*cacheRequest, error) {
 	return m.newSingleValueBasedRequest(pb1.NamedCacheRequestType_ContainsValue, cache, value)
 }
 
 // newSingleValueBasedRequest creates a request where the message contains a single bytes value.
-func (m *streamManagerV1) newSingleValueBasedRequest(reqType pb1.NamedCacheRequestType, cache string, key []byte) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newSingleValueBasedRequest(reqType pb1.NamedCacheRequestType, cache string, key []byte) (*cacheRequest, error) {
 	keyBytes := wrapperspb.Bytes(key)
 
 	anyReq, err := anypb.New(keyBytes)
@@ -181,20 +181,20 @@ func (m *streamManagerV1) newSingleValueBasedRequest(reqType pb1.NamedCacheReque
 	return m.newWrapperProxyRequest(cache, reqType, anyReq)
 }
 
-func (m *streamManagerV1) newRemoveMappingRequest(cache string, key []byte, value []byte) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newRemoveMappingRequest(cache string, key []byte, value []byte) (*cacheRequest, error) {
 	return m.newKeyAndValueBasedRequest(pb1.NamedCacheRequestType_RemoveMapping, cache, key, value)
 }
 
-func (m *streamManagerV1) newReplaceRequest(cache string, key []byte, value []byte) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newReplaceRequest(cache string, key []byte, value []byte) (*cacheRequest, error) {
 	return m.newKeyAndValueBasedRequest(pb1.NamedCacheRequestType_Replace, cache, key, value)
 }
 
-func (m *streamManagerV1) newContainsEntryRequest(cache string, key []byte, value []byte) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newContainsEntryRequest(cache string, key []byte, value []byte) (*cacheRequest, error) {
 	return m.newKeyAndValueBasedRequest(pb1.NamedCacheRequestType_ContainsEntry, cache, key, value)
 }
 
 // newKeyAndValueBasedRequest creates a request where the message contains a BinaryKeyAndValue
-func (m *streamManagerV1) newKeyAndValueBasedRequest(reqType pb1.NamedCacheRequestType, cache string, key []byte, value []byte) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newKeyAndValueBasedRequest(reqType pb1.NamedCacheRequestType, cache string, key []byte, value []byte) (*cacheRequest, error) {
 	request := &pb1.BinaryKeyAndValue{
 		Key:   key,
 		Value: value,
@@ -209,7 +209,7 @@ func (m *streamManagerV1) newKeyAndValueBasedRequest(reqType pb1.NamedCacheReque
 }
 
 // newPageOfEntriesRequest creates a request for a page of entries using the given cookie
-func (m *streamManagerV1) newPageOfEntriesRequest(cache string, cookie []byte) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newPageOfEntriesRequest(cache string, cookie []byte) (*cacheRequest, error) {
 	anyReq, err := anypb.New(wrapperspb.Bytes(cookie))
 	if err != nil {
 		return nil, err
@@ -219,7 +219,7 @@ func (m *streamManagerV1) newPageOfEntriesRequest(cache string, cookie []byte) (
 }
 
 // newPageOfEntriesRequest creates a request for a page of keys using the given cookie
-func (m *streamManagerV1) newPageOfKeysRequest(cache string, cookie []byte) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newPageOfKeysRequest(cache string, cookie []byte) (*cacheRequest, error) {
 	anyReq, err := anypb.New(wrapperspb.Bytes(cookie))
 	if err != nil {
 		return nil, err
@@ -228,7 +228,7 @@ func (m *streamManagerV1) newPageOfKeysRequest(cache string, cookie []byte) (*pb
 	return m.newWrapperProxyRequest(cache, pb1.NamedCacheRequestType_PageOfKeys, anyReq)
 }
 
-func (m *streamManagerV1) newPutRequest(reqType pb1.NamedCacheRequestType, cache string, key []byte, value []byte, ttl time.Duration) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newPutRequest(reqType pb1.NamedCacheRequestType, cache string, key []byte, value []byte, ttl time.Duration) (*cacheRequest, error) {
 	millis := ttl.Milliseconds()
 	putRequest := &pb1.PutRequest{
 		Key:   key,
@@ -245,7 +245,7 @@ func (m *streamManagerV1) newPutRequest(reqType pb1.NamedCacheRequestType, cache
 }
 
 func (m *streamManagerV1) newMapListenerRequest(cache string, subscribe bool, keyOrFilter *pb1.KeyOrFilter, filterID int64,
-	lite bool, synchronous bool, priming bool, trigger []byte) (*pb1.ProxyRequest, error) {
+	lite bool, synchronous bool, priming bool, trigger []byte) (*cacheRequest, error) {
 	mapListenerRequest := &pb1.MapListenerRequest{
 		Subscribe:   subscribe,
 		KeyOrFilter: keyOrFilter,
@@ -264,7 +264,7 @@ func (m *streamManagerV1) newMapListenerRequest(cache string, subscribe bool, ke
 	return m.newWrapperProxyRequest(cache, pb1.NamedCacheRequestType_MapListener, anyReq)
 }
 
-func (m *streamManagerV1) newIndexRequest(cache string, add bool, binExtractor []byte, sorted *bool, binComparator []byte) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newIndexRequest(cache string, add bool, binExtractor []byte, sorted *bool, binComparator []byte) (*cacheRequest, error) {
 	indexRequest := &pb1.IndexRequest{
 		Add:        add,
 		Extractor:  binExtractor,
@@ -280,7 +280,7 @@ func (m *streamManagerV1) newIndexRequest(cache string, add bool, binExtractor [
 	return m.newWrapperProxyRequest(cache, pb1.NamedCacheRequestType_Index, anyReq)
 }
 
-func (m *streamManagerV1) newAggregateRequest(cache string, agent []byte, keysOrFilter *pb1.KeysOrFilter) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newAggregateRequest(cache string, agent []byte, keysOrFilter *pb1.KeysOrFilter) (*cacheRequest, error) {
 	aggregateRequest := &pb1.ExecuteRequest{
 		Agent: agent,
 		Keys:  keysOrFilter,
@@ -294,7 +294,7 @@ func (m *streamManagerV1) newAggregateRequest(cache string, agent []byte, keysOr
 	return m.newWrapperProxyRequest(cache, pb1.NamedCacheRequestType_Aggregate, anyReq)
 }
 
-func (m *streamManagerV1) newPutAllRequest(cache string, entries []*pb1.BinaryKeyAndValue, ttl time.Duration) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newPutAllRequest(cache string, entries []*pb1.BinaryKeyAndValue, ttl time.Duration) (*cacheRequest, error) {
 	millis := ttl.Milliseconds()
 	putAllRequest := &pb1.PutAllRequest{
 		Entries: entries,
@@ -309,7 +309,7 @@ func (m *streamManagerV1) newPutAllRequest(cache string, entries []*pb1.BinaryKe
 	return m.newWrapperProxyRequest(cache, pb1.NamedCacheRequestType_PutAll, anyReq)
 }
 
-func (m *streamManagerV1) newGetAllRequest(cache string, keys [][]byte) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newGetAllRequest(cache string, keys [][]byte) (*cacheRequest, error) {
 	getAllRequest := &pb1.CollectionOfBytesValues{
 		Values: keys,
 	}
@@ -322,7 +322,7 @@ func (m *streamManagerV1) newGetAllRequest(cache string, keys [][]byte) (*pb1.Pr
 	return m.newWrapperProxyRequest(cache, pb1.NamedCacheRequestType_GetAll, anyReq)
 }
 
-func (m *streamManagerV1) newInvokeRequest(cache string, agent []byte, keysOrFilter *pb1.KeysOrFilter) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newInvokeRequest(cache string, agent []byte, keysOrFilter *pb1.KeysOrFilter) (*cacheRequest, error) {
 	invokeRequest := &pb1.ExecuteRequest{
 		Agent: agent,
 		Keys:  keysOrFilter,
@@ -336,7 +336,7 @@ func (m *streamManagerV1) newInvokeRequest(cache string, agent []byte, keysOrFil
 	return m.newWrapperProxyRequest(cache, pb1.NamedCacheRequestType_Invoke, anyReq)
 }
 
-func (m *streamManagerV1) newEntrySetRequest(cache string, filter []byte, comparator []byte) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newEntrySetRequest(cache string, filter []byte, comparator []byte) (*cacheRequest, error) {
 	entrySetRequest := &pb1.QueryRequest{
 		Filter:     filter,
 		Comparator: comparator,
@@ -350,7 +350,7 @@ func (m *streamManagerV1) newEntrySetRequest(cache string, filter []byte, compar
 	return m.newWrapperProxyRequest(cache, pb1.NamedCacheRequestType_QueryEntries, anyReq)
 }
 
-func (m *streamManagerV1) newValuesFilterRequest(cache string, filter []byte, comparator []byte) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newValuesFilterRequest(cache string, filter []byte, comparator []byte) (*cacheRequest, error) {
 	entrySetRequest := &pb1.QueryRequest{
 		Filter:     filter,
 		Comparator: comparator,
@@ -364,7 +364,7 @@ func (m *streamManagerV1) newValuesFilterRequest(cache string, filter []byte, co
 	return m.newWrapperProxyRequest(cache, pb1.NamedCacheRequestType_QueryValues, anyReq)
 }
 
-func (m *streamManagerV1) newKeySetRequest(cache string, filter []byte) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newKeySetRequest(cache string, filter []byte) (*cacheRequest, error) {
 	entrySetRequest := &pb1.QueryRequest{
 		Filter: filter,
 	}
@@ -377,7 +377,7 @@ func (m *streamManagerV1) newKeySetRequest(cache string, filter []byte) (*pb1.Pr
 	return m.newWrapperProxyRequest(cache, pb1.NamedCacheRequestType_QueryKeys, anyReq)
 }
 
-func (m *streamManagerV1) newReplaceMappingRequest(cache string, key []byte, prevValue []byte, newValue []byte) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newReplaceMappingRequest(cache string, key []byte, prevValue []byte, newValue []byte) (*cacheRequest, error) {
 	replaceMappingRequest := &pb1.ReplaceMappingRequest{
 		Key:           key,
 		PreviousValue: prevValue,
@@ -393,26 +393,33 @@ func (m *streamManagerV1) newReplaceMappingRequest(cache string, key []byte, pre
 }
 
 func (m *streamManagerV1) newProxyRequest(message *anypb.Any) *pb1.ProxyRequest {
-	return &pb1.ProxyRequest{
-		Id: m.session.NextRequestID(),
-		Request: &pb1.ProxyRequest_Message{
-			Message: message,
-		},
-	}
+	req := &pb1.ProxyRequest{}
+	m.initProxyRequest(req, message)
+	return req
 }
 
-func newNamedCacheRequest(cacheID *int32, reqType pb1.NamedCacheRequestType, message *anypb.Any) (*anypb.Any, error) {
-	req := &pb1.NamedCacheRequest{
-		Type:    reqType,
-		CacheId: cacheID,
-		Message: message,
-	}
+func (m *streamManagerV1) initProxyRequest(req *pb1.ProxyRequest, message *anypb.Any) {
+	req.Id = m.session.NextRequestID()
+	req.Request = &pb1.ProxyRequest_Message{Message: message}
+}
 
-	anyReq, err := anypb.New(req)
+// Retain the cache ID captured when building the request. Looking it up
+// by name on reply can select a replacement handle. Unpacking the request
+// again would copy potentially large keys and values.
+type cacheRequest struct {
+	pb1.ProxyRequest
+	cacheID int32
+}
+
+func (m *streamManagerV1) newCacheRequest(cacheID *int32, reqType pb1.NamedCacheRequestType, message *anypb.Any) (*cacheRequest, error) {
+	req := &pb1.NamedCacheRequest{Type: reqType, CacheId: cacheID, Message: message}
+	envelope, err := anypb.New(req)
 	if err != nil {
 		return nil, err
 	}
-	return anyReq, nil
+	call := &cacheRequest{cacheID: req.GetCacheId()}
+	m.initProxyRequest(&call.ProxyRequest, envelope)
+	return call, nil
 }
 
 func newNamedQueueRequest(queueID *int32, reqType pb1.NamedQueueRequestType, message *anypb.Any) (*anypb.Any, error) {
@@ -429,7 +436,7 @@ func newNamedQueueRequest(queueID *int32, reqType pb1.NamedQueueRequestType, mes
 	return anyReq, nil
 }
 
-func (m *streamManagerV1) newWrapperProxyRequest(cache string, requestType pb1.NamedCacheRequestType, message *anypb.Any) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newWrapperProxyRequest(cache string, requestType pb1.NamedCacheRequestType, message *anypb.Any) (*cacheRequest, error) {
 	var cacheID *int32
 
 	// Keep lookup and request ID allocation in the same generation.
@@ -447,13 +454,7 @@ func (m *streamManagerV1) newWrapperProxyRequest(cache string, requestType pb1.N
 		}
 	}
 
-	ncRequest, err := newNamedCacheRequest(cacheID, requestType, message)
-
-	if err != nil {
-		return nil, err
-	}
-
-	return m.newProxyRequest(ncRequest), nil
+	return m.newCacheRequest(cacheID, requestType, message)
 }
 
 func (m *streamManagerV1) newWrapperProxyQueueRequest(queueID *int32, requestType pb1.NamedQueueRequestType, message *anypb.Any) (*pb1.ProxyRequest, error) {

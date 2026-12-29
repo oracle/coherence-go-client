@@ -673,7 +673,7 @@ func (m *streamManagerV1) remove(ctx context.Context, cache string, key []byte) 
 	return m.genericRequest(ctx, req, pb1.NamedCacheRequestType_Remove)
 }
 
-func (m *streamManagerV1) genericRequest(ctx context.Context, req *pb1.ProxyRequest, namedCacheReqType pb1.NamedCacheRequestType) (*[]byte, error) {
+func (m *streamManagerV1) genericRequest(ctx context.Context, req *cacheRequest, namedCacheReqType pb1.NamedCacheRequestType) (*[]byte, error) {
 	result, err := m.cacheValue(ctx, req, namedCacheReqType)
 	if err != nil {
 		return nil, err
@@ -735,7 +735,7 @@ func (m *streamManagerV1) containsKey(ctx context.Context, cache string, key []b
 }
 
 // boolRequest decodes a completed boolean operation.
-func (m *streamManagerV1) boolRequest(ctx context.Context, reqType pb1.NamedCacheRequestType, req *pb1.ProxyRequest) (bool, error) {
+func (m *streamManagerV1) boolRequest(ctx context.Context, reqType pb1.NamedCacheRequestType, req *cacheRequest) (bool, error) {
 	result, err := m.cacheValue(ctx, req, reqType)
 	if err != nil {
 		return false, err
@@ -830,7 +830,7 @@ func (m *streamManagerV1) invoke(ctx context.Context, cache string, agent []byte
 }
 
 // binaryRows adapts the normal response route for the integration helpers.
-func (m *streamManagerV1) binaryRows(ctx context.Context, req *pb1.ProxyRequest, kind pb1.NamedCacheRequestType) <-chan BinaryKeyAndValue {
+func (m *streamManagerV1) binaryRows(ctx context.Context, req *cacheRequest, kind pb1.NamedCacheRequestType) <-chan BinaryKeyAndValue {
 	out := make(chan BinaryKeyAndValue, 1)
 	ctx, cancel := m.session.ensureContext(ctx)
 	go func() {

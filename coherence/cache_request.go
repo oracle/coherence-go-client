@@ -19,7 +19,7 @@ import (
 // Each request belongs to one stream. The writer may outlive its caller
 // while gRPC waits for flow control, but never holds the response lock.
 // Only the writer releases its slot, even if the caller has already left.
-func (m *streamManagerV1) submitRequest(ctx context.Context, req *pb.ProxyRequest, kind pb.NamedCacheRequestType) (proxyRequestChannel, error) {
+func (m *streamManagerV1) submitRequest(ctx context.Context, req *cacheRequest, kind pb.NamedCacheRequestType) (proxyRequestChannel, error) {
 	if err := context.Cause(ctx); err != nil {
 		return proxyRequestChannel{}, err
 	}
@@ -69,7 +69,7 @@ func (m *streamManagerV1) submitRequest(ctx context.Context, req *pb.ProxyReques
 			return
 		}
 		// Send may see EOF before Recv supplies the actual status.
-		if err := stream.grpcStream.Send(req); err != nil && !errors.Is(err, io.EOF) {
+		if err := stream.grpcStream.Send(&req.ProxyRequest); err != nil && !errors.Is(err, io.EOF) {
 			route.sendErr <- err
 		}
 	}()
@@ -87,7 +87,7 @@ func (m *streamManagerV1) cleanupRequest(id int64) {
 
 // A payload is provisional until Complete. A matching Error, interruption
 // or cancellation discards it. Never replay a possibly applied mutation.
-func (m *streamManagerV1) cacheResponse(ctx context.Context, req *pb.ProxyRequest, kind pb.NamedCacheRequestType) (*pb.NamedCacheResponse, error) {
+func (m *streamManagerV1) cacheResponse(ctx context.Context, req *cacheRequest, kind pb.NamedCacheRequestType) (*pb.NamedCacheResponse, error) {
 	ctx, cancel := m.session.ensureContext(ctx)
 	if cancel != nil {
 		defer cancel()
@@ -105,10 +105,15 @@ func (m *streamManagerV1) cacheResponse(ctx context.Context, req *pb.ProxyReques
 	}
 	switch kind {
 	case pb.NamedCacheRequestType_Clear, pb.NamedCacheRequestType_Truncate, pb.NamedCacheRequestType_Index, pb.NamedCacheRequestType_PutAll:
-		// These operations may complete without an intermediate message.
+		if result != nil {
+			return nil, fmt.Errorf("unexpected %s response", kind)
+		}
 	case pb.NamedCacheRequestType_EnsureCache:
-		if result.GetCacheId() == 0 {
-			return nil, errors.New("missing ensured cache ID")
+		if result.GetCacheId() <= 0 {
+			return nil, errors.New("missing or invalid ensured cache ID")
+		}
+		if result.Message != nil {
+			return nil, errors.New("unexpected EnsureCache payload")
 		}
 	default:
 		if result.GetMessage() == nil {
@@ -118,12 +123,12 @@ func (m *streamManagerV1) cacheResponse(ctx context.Context, req *pb.ProxyReques
 	return result, nil
 }
 
-func (m *streamManagerV1) cacheValue(ctx context.Context, req *pb.ProxyRequest, kind pb.NamedCacheRequestType) (*anypb.Any, error) {
+func (m *streamManagerV1) cacheValue(ctx context.Context, req *cacheRequest, kind pb.NamedCacheRequestType) (*anypb.Any, error) {
 	result, err := m.cacheResponse(ctx, req, kind)
 	return result.GetMessage(), err
 }
 
-func (m *streamManagerV1) sendForAck(ctx context.Context, req *pb.ProxyRequest, kind pb.NamedCacheRequestType) (*pendingAck, error) {
+func (m *streamManagerV1) sendForAck(ctx context.Context, req *cacheRequest, kind pb.NamedCacheRequestType) (*pendingAck, error) {
 	r, err := m.submitRequest(ctx, req, kind)
 	if err != nil {
 		return nil, err

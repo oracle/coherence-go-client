@@ -50,7 +50,7 @@ func (m *streamManagerV1) invokeOne(ctx context.Context, name string, key, proce
 	return result, nil
 }
 
-func (m *streamManagerV1) streamEntries(ctx context.Context, req *pb1.ProxyRequest, kind pb1.NamedCacheRequestType, emit func([]byte, []byte) error) error {
+func (m *streamManagerV1) streamEntries(ctx context.Context, req *cacheRequest, kind pb1.NamedCacheRequestType, emit func([]byte, []byte) error) error {
 	return m.streamResponses(ctx, req, kind, func(resp *pb1.NamedCacheResponse) error {
 		if resp.GetMessage() == nil {
 			return fmt.Errorf("missing %s response", kind)
@@ -63,7 +63,7 @@ func (m *streamManagerV1) streamEntries(ctx context.Context, req *pb1.ProxyReque
 	})
 }
 
-func (m *streamManagerV1) streamResponses(ctx context.Context, req *pb1.ProxyRequest, kind pb1.NamedCacheRequestType, emit func(*pb1.NamedCacheResponse) error) error {
+func (m *streamManagerV1) streamResponses(ctx context.Context, req *cacheRequest, kind pb1.NamedCacheRequestType, emit func(*pb1.NamedCacheResponse) error) error {
 	route, err := m.submitRequest(ctx, req, kind)
 	if err != nil {
 		return err
@@ -89,6 +89,11 @@ func (m *streamManagerV1) streamResponses(ctx context.Context, req *pb1.ProxyReq
 			}
 			if resp.namedCacheResponse == nil || resp.namedCacheResponse.Type != pb1.ResponseType_Message {
 				return fmt.Errorf("invalid %s response", kind)
+			}
+			// Java omits the cache ID on some ordinary responses.
+			// EnsureCache assigns the ID and is validated at completion.
+			if id := resp.namedCacheResponse.CacheId; kind != pb1.NamedCacheRequestType_EnsureCache && id != 0 && id != req.cacheID {
+				return fmt.Errorf("unexpected cache ID %d in %s response (want %d)", id, kind, req.cacheID)
 			}
 			if err := emit(resp.namedCacheResponse); err != nil {
 				return err

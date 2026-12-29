@@ -261,20 +261,14 @@ func (s *Session) restoreCacheStream(ctx context.Context, sets map[*listenerSet]
 	stream := m.eventStream
 	for set := range sets {
 		req, err := m.newEnsureCacheRequest(set.name)
-		var id int32
-		if err == nil {
-			err = m.streamResponses(ctx, req, pb.NamedCacheRequestType_EnsureCache, func(response *pb.NamedCacheResponse) error {
-				id = response.GetCacheId()
-				return nil
-			})
-		}
 		if err != nil {
 			return &stream.listenerStream, stream.cancel, err
 		}
-		if id == 0 {
-			return &stream.listenerStream, stream.cancel, errors.New("missing restored cache ID")
+		result, err := m.cacheResponse(ctx, req, pb.NamedCacheRequestType_EnsureCache)
+		if err != nil {
+			return &stream.listenerStream, stream.cancel, err
 		}
-		s.cacheIDMap.Add(set.name, id)
+		s.cacheIDMap.Add(set.name, result.CacheId)
 	}
 	for set := range sets {
 		for _, w := range set.routes {
