@@ -106,7 +106,7 @@ func InvokeMutator(method string, args ...interface{}) Processor {
 }
 
 // Increment creates an Increment Processor that increments the numeric value of the
-// specified property by the specified value. With POF an empty property selects
+// specified property by the specified value. An empty property selects
 // the whole numeric value. If postInc is true then
 // return the value as it was before it was incremented, or if false return the
 // value as it is after it is incremented.
@@ -115,7 +115,7 @@ func Increment[I Number](property string, value I, postInc ...bool) Processor {
 }
 
 // Multiply creates a Multiply Processor that multiplies the numeric value of the
-// specified property by the specified value. With POF an empty property selects
+// specified property by the specified value. An empty property selects
 // the whole numeric value. If postInc is true then
 // return the value as it was before it was incremented, or if false return the
 // value as it is after it is incremented.
@@ -361,7 +361,7 @@ func newMethodInvocationProcessor(property string, isMutator bool, args []interf
 type numberIncrementor[I Number] struct {
 	*abstractProcessor
 	Manipulator   ctl.Encoder `json:"manipulator,omitempty"`
-	IncBy         I           `json:"increment,omitempty"`
+	IncBy         I           `json:"increment"`
 	ReturnPostInc bool        `json:"postInc"`
 }
 
@@ -379,7 +379,7 @@ func newNumberIncrementor[I Number](manipulator ctl.Encoder, incBy I, postInc ..
 type numberMultiplier[I Number] struct {
 	*abstractProcessor
 	Manipulator     ctl.Encoder `json:"manipulator,omitempty"`
-	MultiplyBy      I           `json:"multiplier,omitempty"`
+	MultiplyBy      I           `json:"multiplier"`
 	ReturnPostValue bool        `json:"postMultiplication"`
 }
 
@@ -457,7 +457,12 @@ func newUniversalUpdater(propertyName string) *universalUpdater {
 	return &universalUpdater{universalUpdaterType, propertyName}
 }
 
-func newCompositeIncrementor[I Number](propertyName string) *compositeIncrementor[I] {
+func newCompositeIncrementor[I Number](propertyName string) ctl.Encoder {
+	// Java's PropertyProcessor operates directly on the value when
+	// the manipulator is absent. An empty UniversalExtractor is invalid.
+	if propertyName == "" {
+		return nil
+	}
 	ve := extractors.Extract[I](propertyName)
 	return &compositeIncrementor[I]{
 		Type:      compositeUpdaterType,
