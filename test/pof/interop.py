@@ -119,6 +119,7 @@ def main():
             src / "PortableFixtures.java", recovery / "InteropBarriers.java",
             recovery / "InteropReferenceCache.java", recovery / "RecoveryCommands.java",
             JAVA / "SnapshotBarrier.java", HERE / "KeyPeer.java", HERE / "AssociationFixtures.java",
+            HERE / "HierarchyFixtures.java",
         ])
         # Run the unmodified supplemental Java generator against this release.
         routes = HERE / "testdata/association-pof-config.xml"
@@ -129,6 +130,9 @@ def main():
         if frames != (HERE / "testdata/association.hex").read_bytes():
             raise ValueError("Java association fixtures changed")
         print("Verified Java association fixtures", file=sys.stderr)
+        hierarchy = ["java", "-cp", cp, "grpc.client.interop.HierarchyFixtures"]
+        if subprocess.check_output(hierarchy) != (HERE / "testdata/hierarchy.hex").read_bytes():
+            raise ValueError("Java hierarchy fixtures changed")
         # Extend only the temporary copy of the S2 registry.
         config = root / "grpc/client/interop/conversion/pof-config.xml"
         mapping = ET.parse(config)
@@ -157,7 +161,7 @@ def main():
             if sorted_results:
                 env["GO_POF_TEST_SORTED"] = "1"
             required = {"TestLivePOF", "TestLiveRawValues", "TestJavaSnapshotBarrier", "TestJavaKeyExchange",
-                        "TestJavaAccountExample", "TestLivePOFEvolution", "TestLivePOFExpiry",
+                        "TestJavaAccountExample", "TestLivePOFEvolution", "TestLivePortableHierarchy", "TestLivePOFExpiry",
                         "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLivePathControls",
                         "TestLiveKeyIdentity", "TestLiveLike", "TestLivePrimitiveTypes", "TestLiveTaggedContainers",
                         "TestLiveViewPredicates", "TestLiveRepairKeys", "TestLiveAssociatedQueries", "TestLiveEventMetadata",
@@ -170,6 +174,7 @@ def main():
                 "^Test(Live|JavaKeyExchange|JavaSnapshotBarrier|JavaAccountExample)"
             )
             passed = set()
+            verified_hierarchy = False
             cmd = [test, "-test.v", "-test.timeout=4m", "-test.run=" + pattern]
             with subprocess.Popen(cmd, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
                 try:
@@ -177,6 +182,10 @@ def main():
                         print(line, end="", file=sys.stderr, flush=True)
                         if line.startswith("--- PASS: "):
                             passed.add(line.split()[2])
+                        if line.startswith("HIERARCHY "):
+                            subprocess.run(hierarchy + line.split()[1:], check=True)
+                            verified_hierarchy = True
+                            print("Java verified three stored hierarchy edits", file=sys.stderr)
                         if line.startswith("PEER "):
                             command = line.split()[1]
                             kind = {"route": "PLAN" if line.rstrip().endswith(" plan") else "ROUTE",
@@ -186,6 +195,8 @@ def main():
                             print(reply, file=process.stdin, flush=True)
                     if process.wait(timeout=10):
                         raise RuntimeError("Go interoperability tests failed")
+                    if not verified_hierarchy:
+                        raise RuntimeError("Missing hierarchy edits")
                     if required - passed:
                         raise RuntimeError(f"Missing successful tests: {sorted(required - passed)}")
                     print(json.dumps(dict(passed=sorted(passed), protocol="v" + args.protocol)), flush=True)

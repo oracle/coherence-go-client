@@ -23,6 +23,7 @@ type Registry struct {
 }
 
 type registration struct {
+	portable    *portableSchema
 	id, version int32
 	versionable bool
 	typ         reflect.Type
@@ -46,7 +47,7 @@ func RegisterVersionable[T any](registry *Registry, id, version int32, write fun
 
 func register[T any](registry *Registry, id, version, lastIndex int32, versionable bool, write func(*Writer, T), read func(*Reader) T) error {
 	typ := reflect.TypeFor[T]()
-	builtin := typ == reflect.TypeFor[RawValue]() || typ == reflect.TypeFor[DocumentChunk]() || typ == reflect.TypeFor[QueryResult]() ||
+	builtin := typ == reflect.TypeFor[PortableState]() || typ == reflect.TypeFor[RawValue]() || typ == reflect.TypeFor[DocumentChunk]() || typ == reflect.TypeFor[QueryResult]() ||
 		typ == reflect.TypeFor[Compact]() || typ == reflect.TypeFor[UserType]() ||
 		typ == reflect.TypeFor[BigInteger]() || typ == reflect.TypeFor[Date]() ||
 		typ == reflect.TypeFor[Time]() || typ == reflect.TypeFor[Timestamp]() ||
@@ -59,6 +60,16 @@ func register[T any](registry *Registry, id, version, lastIndex int32, versionab
 	}
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
+	reg := registration{id: id, versionable: versionable, version: version, typ: typ, lastIndex: lastIndex,
+		write: func(w *Writer, value any) { write(w, value.(T)) },
+		read:  func(r *Reader) any { return read(r) },
+	}
+	return registry.add(reg)
+}
+
+// The caller holds the registry lock across validation and publication of both mappings.
+func (registry *Registry) add(reg registration) error {
+	id, typ := reg.id, reg.typ
 	if registry.byID == nil {
 		registry.byID = make(map[int32]registration)
 		registry.byType = make(map[reflect.Type]registration)
@@ -68,10 +79,6 @@ func register[T any](registry *Registry, id, version, lastIndex int32, versionab
 	}
 	if _, ok := registry.byType[typ]; ok {
 		return fmt.Errorf("POF type %v already registered", typ)
-	}
-	reg := registration{id: id, versionable: versionable, version: version, typ: typ, lastIndex: lastIndex,
-		write: func(w *Writer, value any) { write(w, value.(T)) },
-		read:  func(r *Reader) any { return read(r) },
 	}
 	registry.byID[id] = reg
 	registry.byType[typ] = reg

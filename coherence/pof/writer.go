@@ -263,6 +263,9 @@ func (w *writer) element(v any, depth int, declared UniformType) error {
 		// and the session registry. Unbound encoding never uses callbacks.
 		if w.codec != nil && w.controls == nil {
 			if reg, ok := w.codec.byType[reflect.TypeOf(v)]; ok {
+				if reg.portable != nil {
+					return w.portable(reg, reflect.ValueOf(v), depth)
+				}
 				out := Writer{obj: object{typeID: reg.id, version: reg.version}}
 				reg.write(&out, v)
 				if out.err != nil {

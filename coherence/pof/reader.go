@@ -249,8 +249,11 @@ func (r *reader) object(id int32, depth int) (any, error) {
 		return nil, errInvalid
 	}
 	obj := object{typeID: id, version: version}
+	var schema *portableSchema
 	if r.codec != nil && !r.validateOnly {
-		if reg, ok := r.codec.byID[id]; ok && reg.lastIndex >= 0 {
+		if reg, ok := r.codec.byID[id]; ok && reg.portable != nil {
+			schema = reg.portable
+		} else if ok && reg.lastIndex >= 0 {
 			obj.evolution = Evolution{typeID: id, version: reg.version, lastIndex: reg.lastIndex, dataVersion: version}
 		}
 	}
@@ -260,7 +263,11 @@ func (r *reader) object(id int32, depth int) (any, error) {
 	if id >= 1000 {
 		r.operationResult = false
 	}
-	err = r.properties(&obj, depth)
+	if schema != nil {
+		err = r.portableLevels(&obj, schema, depth)
+	} else {
+		err = r.properties(&obj, depth)
+	}
 	r.operationResult = result
 	if err != nil || r.validateOnly {
 		return nil, err
