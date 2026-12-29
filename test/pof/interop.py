@@ -86,6 +86,17 @@ def main():
             with zipfile.ZipFile(jar) as archive:
                 sorted_results = helper in archive.namelist()
             break
+    # Both protocols and unordered key pages require a proxy with #248.
+    # Keep the opt-in live test pinned to the verified build 82 class.
+    netty = "com/oracle/coherence/grpc/proxy/NettyNamedCacheService.class"
+    limit_pages = False
+    for jar in deps.split(os.pathsep):
+        if Path(jar).name.startswith("coherence-grpc-proxy-"):
+            with zipfile.ZipFile(jar) as archive:
+                if netty in archive.namelist():
+                    digest = hashlib.sha256(archive.read(netty)).hexdigest()
+                    limit_pages = sorted_results and digest == "c7c6f81c4ae5db4e6d471d14d7be767987a12578a1199d3df3941a6f04ddbe1f"
+                    break
     continuous = False
     for jar in deps.split(os.pathsep):
         if Path(jar).name.startswith("coherence-grpc-"):
@@ -188,6 +199,9 @@ def main():
                         "TestLiveExtractedViews", "TestLiveQueryParity", "TestLiveContinuousAggregation", "TestLiveOrderedIndexes", "TestLiveAggregators",
                         "TestLiveProcessors", "TestLiveNearPOF", "TestLiveValueTypes",
                         "TestLiveExtendControls", "TestLiveNearPresent", "TestLiveNearReaders", "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
+            if limit_pages:
+                env["GO_POF_TEST_LIMIT"] = "1"
+                required.add("TestLiveQueryPager")
             if not args.ce.startswith("14.1.2-"):
                 required.add("TestLiveVectors")
             pattern = "^(" + "|".join(sorted(required)) + ")$" if args.driver else (

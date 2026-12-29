@@ -20,6 +20,11 @@ establish the same event, consistency or lifetime guarantees.
 | Receive selected fields from the server | [ListenProjected](../test/pof/README.md#projected-map-events) | The server applies an extractor to the event values. Transformed events go to their filter IDs. Close the subscription explicitly. v0 has no expiry flag. |
 | Maintain a numeric result or distinct set in the cluster | [NewContinuousAggregation](../test/pof/README.md#continuous-aggregation) | Register, query and remove a shared definition. Only its owner should remove it. Closing a client does not remove it. |
 
+For random access on a proxy with the sorted-query and LimitFilter fixes,
+use [QueryPager](../coherence/query_pager.go). Each page is a fresh query
+with a zero-based page number. Concurrent changes and ties can shift
+boundaries. The streaming APIs below keep one query in flight.
+
 For [unfiltered scans](../test/pof/README.md#paged-iteration) use the
 server's paged iterators. A filtered page size limits the batch handed to
 your code, not the server's sort or query work. Older proxies can lose

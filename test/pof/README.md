@@ -351,6 +351,28 @@ v0 rejected that request. The same ordered example passed on 27.01
 snapshot 78. No version check, client sorting or query replay is needed
 for a single stream.
 
+### Server-side page navigation
+
+Use `NewEntryPager`, `NewKeyPager` or `NewValuePager` only on proxies with the
+[sorted query](https://github.com/oracle/coherence/issues/228) and
+[LimitFilter](https://github.com/oracle/coherence/issues/248) fixes. The
+[public API test](query_pager_live_test.go) runs on the verified build 82
+Netty implementation. The client does not infer capability from a version
+string. Older proxies can silently omit results or apply ordering incorrectly.
+
+`Next(ctx)` starts at page zero. `Page(ctx, n)` jumps to a zero-based page,
+and `Previous(ctx)` requests the preceding page. After a short or empty
+page, Next returns no rows locally. Page can refresh the result or restart
+at zero. Each request uses a fresh server query with the original frozen
+predicate, optional comparator, page size and offset. No anchor or cookie
+is retained. A failed or canceled request discards partial rows and leaves
+the position unchanged. Use one request at a time.
+
+There is no cross-request snapshot. Equal ranks can move between pages
+and writes or ownership changes can cause omissions or repetitions.
+Use a single streamed query for sequential processing. Neither form limits
+the work needed for a server sort.
+
 ### Queries scoped to a partition
 
 Call `AssociatedWith` last on the filter passed to a keys, entries or values
