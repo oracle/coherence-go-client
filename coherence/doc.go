@@ -927,6 +927,26 @@ more than once. Use deterministic mappings without side effects. An
 error fails construction or invalidates the live generation, just like
 a decoding failure. For server-side event extraction see [ListenProjected].
 
+Use [NewExtractedQueryCache] to extract a property on the server instead.
+For example, given a map of accounts, the following view receives owners
+for matching accounts and keeps null owners as members.
+
+	owners, err := coherence.NewExtractedQueryCache(ctx, accounts, predicate,
+	    extractors.Extract[string]("owner"))
+	if err != nil {
+	    return err
+	}
+	defer owners.Close()
+
+Identity, properties and property chains on materialized values are
+supported. The server applies the original filter to the source entries,
+runs an extractor processor for scans and repairs, and transforms upsert
+events. Leave and delete notifications need only the key. An untransformed
+update triggers a repair. On v0 a separate filtered key query guards against
+silent omissions by older proxies. The temporary key set has the same entry
+and byte limits as the view. Concurrent membership changes between the two
+queries can cause an opening error or withdrawal and fresh recovery.
+
 Use [ProjectedQueryCache.Index] for repeated local equality lookups. An
 index covers one generation. For instance, to look up all passing keys:
 

@@ -39,6 +39,7 @@ type viewProxy struct {
 
 type viewCall struct {
 	keysOnly bool
+	agent    []byte
 	stream   v1.ProxyService_SubChannelServer
 	id       int64
 	filter   []byte
@@ -84,6 +85,12 @@ func (p *viewProxy) SubChannel(stream v1.ProxyService_SubChannelServer) error {
 				}
 				continue
 			}
+		case v1.NamedCacheRequestType_Invoke:
+			q := &v1.ExecuteRequest{}
+			if err = op.Message.UnmarshalTo(q); err != nil {
+				return err
+			}
+			c.filter, c.agent = q.Keys.GetFilter(), q.Agent
 		case v1.NamedCacheRequestType_QueryEntries, v1.NamedCacheRequestType_QueryKeys:
 			c.keysOnly = op.Type == v1.NamedCacheRequestType_QueryKeys
 			if p.interrupt.Swap(false) {

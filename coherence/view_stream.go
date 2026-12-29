@@ -20,6 +20,7 @@ import (
 // and cache ID cannot alias an identical predicate on a sibling view. No
 // application callbacks or value deserializers run on this receive path.
 type viewObserver struct {
+	projected bool
 	cacheID   int32
 	event     func(ids []int64, kind int32, key, value []byte)
 	lifecycle func(MapLifecycleEventType)
@@ -42,11 +43,21 @@ func (o *viewObserver) receive(r *pb.NamedCacheResponse) {
 			o.lost(err)
 			return
 		}
-		o.event(e.FilterIds, e.Id, e.Key, e.NewValue)
+		o.deliver(e.FilterIds, e.Id, e.Key, e.NewValue, e.TransformationState == pb.MapEventMessage_TRANSFORMED)
 	}
 }
 
+func (o *viewObserver) deliver(ids []int64, kind int32, key, value []byte, transformed bool) {
+	// An ordinary event never supplies a server projection. Ambiguous
+	// upserts are resolved by the existing bounded filtered repair.
+	if o.projected && !transformed {
+		value = nil
+	}
+	o.event(ids, kind, key, value)
+}
+
 type viewStream[K comparable, V any] struct {
+	server     *serverProjection
 	keysOnly   bool
 	bc         *baseClient[K, V]
 	legacy     *mapEventManager[K, V]
@@ -96,9 +107,15 @@ func (s *viewStream[K, V]) subscribe(ctx context.Context, predicate filters.Filt
 		filters.MaskDeleted | filters.MaskUpdatedLeft,
 		add,
 	} {
-		frame, err := s.bc.session.serializeControl(filters.NewEventFilter(mask, predicate))
-		if err != nil {
-			return err
+		var frame []byte
+		var err error
+		if i == 1 && s.server != nil {
+			frame = s.server.upsert
+		} else {
+			frame, err = s.bc.session.serializeControl(filters.NewEventFilter(mask, predicate))
+			if err != nil {
+				return err
+			}
 		}
 		g := &s.groups[i]
 		g.filter, g.lite = frame, i == 0 || s.keysOnly
@@ -152,6 +169,9 @@ func (s *viewStream[K, V]) close() {
 }
 
 func (s *viewStream[K, V]) query(ctx context.Context, frame []byte, emit func([]byte, []byte) error) error {
+	if s.server != nil {
+		return s.queryProjection(ctx, frame, emit)
+	}
 	if s.keysOnly {
 		return s.bc.queryScalar(ctx, s.manager, pb.NamedCacheRequestType_QueryKeys, frame, nil, emit)
 	}
