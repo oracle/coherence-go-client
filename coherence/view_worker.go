@@ -117,6 +117,7 @@ func (c *ContinuousQueryCache[K, V]) startGeneration() *viewGeneration[K, V] {
 	g.ctx, g.cancel = context.WithCancelCause(c.life)
 	g.stream.bc = c.bc
 	g.stream.keysOnly = c.options.keysOnly
+	g.stream.server = c.options.server
 	for i := range g.stream.groups {
 		g.stream.groups[i].filterID = nextFilterID()
 	}
@@ -201,7 +202,7 @@ func (g *viewGeneration[K, V]) bootstrap(parent context.Context, recovery bool) 
 	defer cancel()
 	stop := context.AfterFunc(g.ctx, cancel)
 	defer stop()
-	o := &viewObserver{event: g.event, lost: g.lost, lifecycle: g.lifecycle}
+	o := &viewObserver{projected: c.options.server != nil, event: g.event, lost: g.lost, lifecycle: g.lifecycle}
 	if err := g.stream.open(ctx, c.source, o); err != nil {
 		return err
 	}

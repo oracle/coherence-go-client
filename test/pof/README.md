@@ -1318,6 +1318,13 @@ update. [Scripted tests](projected_view_test.go) cover changes that leave
 the projection equal, a real mismatch, 257-key repair, failed mappings
 and the combined event and staging limit.
 
+[Server-side projections](server_view_live_test.go) check property extraction
+on an Account with a separate balance predicate. The POF reader has no
+Account binding. A null projection still represents a matching entry.
+The tests check updates, entry and exit, deletion and reload after a stream
+interruption. Scripted tests verify the same extractor processor on repair,
+publication only after completion, and independent membership checks for v0.
+
 Local equality indexes on projected views check migration between buckets,
 null membership, deletion, generation retirement and reattachment after
 recovery. Unit tests compare against a local scan for boxed Integer and

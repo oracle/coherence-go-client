@@ -54,6 +54,7 @@ type ViewStatus struct {
 // ViewOption configures a read-only continuous view.
 type ViewOption func(*viewOptions)
 type viewMode struct {
+	server   *serverProjection
 	keysOnly bool
 	project  func(context.Context, []byte) ([]byte, error)
 }
@@ -171,6 +172,11 @@ func newContinuousQueryCache[K comparable, V any](ctx context.Context, source Na
 	frozen, err := bc.session.freezePredicate(predicate)
 	if err != nil {
 		return nil, err
+	}
+	if opt.server != nil {
+		if err = opt.server.freeze(bc.session, frozen, opt); err != nil {
+			return nil, err
+		}
 	}
 	life, stop := context.WithCancelCause(context.Background())
 	c := &ContinuousQueryCache[K, V]{
