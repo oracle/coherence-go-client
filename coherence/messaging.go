@@ -121,10 +121,16 @@ func (m *streamManagerV1) retireMessaging() {
 	s := m.session
 	s.clientMutex.Lock()
 	defer s.clientMutex.Unlock()
-	if s.v1StreamManagerQueue == m {
-		s.v1StreamManagerQueue = nil
-		clear(s.queues)
-		s.queueIDMap.Clear()
+	if s.v1StreamManagerQueue == m || s.drainingQueues[m] {
+		if s.v1StreamManagerQueue == m {
+			s.v1StreamManagerQueue = nil
+		}
+		delete(s.drainingQueues, m)
+		for _, name := range m.queueNames {
+			delete(s.queues, name)
+			s.queueIDMap.Remove(name)
+		}
+		clear(m.queueNames)
 	}
 	if s.v1StreamManagerTopics == m {
 		s.v1StreamManagerTopics = nil
@@ -140,6 +146,9 @@ func (m *streamManagerV1) retireMessaging() {
 func (s *Session) closeMessaging() {
 	s.clientMutex.RLock()
 	managers := []*streamManagerV1{s.v1StreamManagerQueue, s.v1StreamManagerTopics}
+	for m := range s.drainingQueues {
+		managers = append(managers, m)
+	}
 	s.clientMutex.RUnlock()
 	for _, m := range managers {
 		if m != nil {
@@ -232,6 +241,17 @@ func (m *streamManagerV1) messagingCall(ctx context.Context, req *pb.ProxyReques
 	}
 	if m.session.IsClosed() {
 		return nil, ErrClosed
+	}
+	if m.proxyProtocol == queueServiceProtocol {
+		s := m.session
+		s.clientMutex.Lock()
+		if m != s.v1StreamManagerQueue && !s.drainingQueues[m] {
+			s.clientMutex.Unlock()
+			return nil, ErrMessagingDisconnected
+		}
+		m.queueCalls++
+		s.clientMutex.Unlock()
+		defer m.finishQueueCall()
 	}
 	n := proto.Size(req)
 	m.mutex.Lock()

@@ -119,31 +119,77 @@ func (bq *baseQueueClient[V]) generateQueueLifecycleEvent(client interface{}, ev
 	}
 }
 
+// On peer destruction the proxy can still resolve the name to the retired
+// ID on this stream. Send new ensures to a fresh stream, but let every other
+// handle and in-flight request finish on the generation that owns its ID.
+func (m *streamManagerV1) drainQueues() {
+	s := m.session
+	if s.v1StreamManagerQueue == m {
+		s.v1StreamManagerQueue = nil
+		if s.drainingQueues == nil {
+			s.drainingQueues = make(map[*streamManagerV1]bool)
+		}
+		s.drainingQueues[m] = true
+	}
+	m.closeDrainedQueues()
+}
+
+// Requires session.clientMutex. Session.Close also cancels streams with live siblings.
+func (m *streamManagerV1) closeDrainedQueues() {
+	s := m.session
+	if s.drainingQueues[m] && len(m.queueNames) == 0 && m.queueCalls == 0 {
+		delete(s.drainingQueues, m)
+		m.eventStream.cancel()
+	}
+}
+
+func (m *streamManagerV1) finishQueueCall() {
+	s := m.session
+	s.clientMutex.Lock()
+	defer s.clientMutex.Unlock()
+	m.queueCalls--
+	m.closeDrainedQueues()
+}
+
+type queueHandle interface {
+	QueueEventSubmitter
+	queueManager() *streamManagerV1
+	destroyPending() bool
+}
+
+func (bq *baseQueueClient[V]) queueManager() *streamManagerV1 { return bq.manager }
+func (bq *baseQueueClient[V]) destroyPending() bool           { return bq.destroying }
+
 func (m *streamManagerV1) queueEvent(resp *pb1.NamedQueueResponse) {
 	s := m.session
 	s.clientMutex.Lock()
-	if m != s.v1StreamManagerQueue {
+	name, found := m.queueNames[resp.QueueId]
+	if !found {
+		// The last local handle may already have been released. The service
+		// can still retain that name and send its deactivation later.
+		if resp.Type == pb1.NamedQueueResponseType_Destroyed && s.v1StreamManagerQueue == m {
+			m.drainQueues()
+		}
 		s.clientMutex.Unlock()
 		return
 	}
-	name := s.queueIDMap.KeyFromValue(resp.QueueId)
-	if name == nil {
-		s.clientMutex.Unlock()
-		return
-	}
-	client := s.queues[*name]
+	client := s.queues[name]
 	if resp.Type == pb1.NamedQueueResponseType_Destroyed {
-		delete(s.queues, *name)
-		s.queueIDMap.Remove(*name)
+		delete(m.queueNames, resp.QueueId)
+		delete(s.queues, name)
+		s.queueIDMap.Remove(name)
+		if !client.destroyPending() {
+			m.drainQueues()
+		} else {
+			m.closeDrainedQueues()
+		}
 	}
 	s.clientMutex.Unlock()
-	if listener, ok := client.(QueueEventSubmitter); ok {
-		switch resp.Type {
-		case pb1.NamedQueueResponseType_Destroyed:
-			listener.generateQueueLifecycleEvent(client, QueueDestroyed)
-		case pb1.NamedQueueResponseType_Truncated:
-			listener.generateQueueLifecycleEvent(client, QueueTruncated)
-		}
+	switch resp.Type {
+	case pb1.NamedQueueResponseType_Destroyed:
+		client.generateQueueLifecycleEvent(client, QueueDestroyed)
+	case pb1.NamedQueueResponseType_Truncated:
+		client.generateQueueLifecycleEvent(client, QueueTruncated)
 	}
 }
 
@@ -159,6 +205,29 @@ func GetNamedQueue[V any](ctx context.Context, session *Session, queueName strin
 	return getQueue[V](ctx, session, queueName, queueType)
 }
 
+// Existing siblings keep the stream that assigned their ID, even if a
+// new generation has since issued the same numeric ID to another queue.
+func (s *Session) currentQueue(name string) (queueHandle, error) {
+	s.clientMutex.RLock()
+	q := s.queues[name]
+	pending := q != nil && q.destroyPending()
+	s.clientMutex.RUnlock()
+	if q == nil {
+		return nil, nil
+	}
+	owner := q.queueManager()
+	select {
+	case <-owner.eventStream.done:
+		owner.retireMessaging()
+		return nil, nil
+	default:
+	}
+	if pending {
+		return nil, ErrQueueDestroyedOrReleased
+	}
+	return q, nil
+}
+
 // Serialize acquisitions without holding the handle registry across an RPC.
 func getQueue[V any](ctx context.Context, s *Session, name string, kind NamedQueueType) (NamedQueue[V], error) {
 	ctx, cancel := s.messagingContext(ctx)
@@ -168,13 +237,13 @@ func getQueue[V any](ctx context.Context, s *Session, name string, kind NamedQue
 		return nil, err
 	}
 	defer leave()
-	m, err := s.openMessaging(ctx, queueServiceProtocol)
+	if s.IsClosed() {
+		return nil, ErrClosed
+	}
+	existing, err := s.currentQueue(name)
 	if err != nil {
 		return nil, err
 	}
-	s.clientMutex.RLock()
-	existing := s.queues[name]
-	s.clientMutex.RUnlock()
 	if existing != nil {
 		q, ok := existing.(NamedQueue[V])
 		if !ok {
@@ -185,6 +254,10 @@ func getQueue[V any](ctx context.Context, s *Session, name string, kind NamedQue
 		}
 		return q, nil
 	}
+	m, err := s.openMessaging(ctx, queueServiceProtocol)
+	if err != nil {
+		return nil, err
+	}
 	req, err := m.newEnsureQueueRequest(name, kind)
 	if err != nil {
 		return nil, err
@@ -194,7 +267,10 @@ func getQueue[V any](ctx context.Context, s *Session, name string, kind NamedQue
 		return nil, err
 	}
 	bq := &baseQueueClient[V]{queueType: kind, name: name, queueID: r.id, session: s, manager: m, valueSerializer: sessionSerializer[V](s), mutex: &sync.RWMutex{}}
-	var q NamedQueue[V] = &namedQueue[V]{bq}
+	var q interface {
+		NamedQueue[V]
+		queueHandle
+	} = &namedQueue[V]{bq}
 	if kind == Dequeue {
 		q = &namedDequeue[V]{bq}
 	}
@@ -206,6 +282,13 @@ func getQueue[V any](ctx context.Context, s *Session, name string, kind NamedQue
 	if s.v1StreamManagerQueue != m {
 		return nil, ErrMessagingDisconnected
 	}
+	if m.queueNames == nil {
+		m.queueNames = make(map[int32]string)
+	}
+	if prior, ok := m.queueNames[r.id]; ok && prior != name {
+		return nil, errors.New("queue ID already belongs to another handle")
+	}
+	m.queueNames[r.id] = name
 	s.queueIDMap.Add(name, r.id)
 	s.queues[name] = q
 	return q, nil
@@ -272,6 +355,8 @@ func releaseInternal[V any](ctx context.Context, bc *baseQueueClient[V], destroy
 	}
 	delete(s.queues, bc.name)
 	s.queueIDMap.Remove(bc.name)
+	delete(bc.manager.queueNames, bc.queueID)
+	bc.manager.closeDrainedQueues()
 	s.clientMutex.Unlock()
 	bc.generateQueueLifecycleEvent(q, event)
 	return nil
