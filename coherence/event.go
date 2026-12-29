@@ -256,6 +256,7 @@ type mapEvent[K comparable, V any] struct {
 	// isExpired indicates if the event is an expiry event, only valid for gRPC v1
 	isExpired bool
 
+	transformed bool
 	isPriming   bool
 	isSynthetic bool
 }
@@ -264,6 +265,7 @@ type mapEvent[K comparable, V any] struct {
 func newMapEvent[K comparable, V any](source NamedMap[K, V], response *proto.MapEventResponse) *mapEvent[K, V] {
 	return &mapEvent[K, V]{
 		source:        source,
+		transformed:   response.TransformationState == proto.MapEventResponse_TRANSFORMED,
 		eventType:     eventTypeFromID(response.Id),
 		isPriming:     response.Priming,
 		isSynthetic:   response.Synthetic,

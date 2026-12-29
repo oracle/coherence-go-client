@@ -323,7 +323,7 @@ func (bc *baseClient[K, V]) newListenerGroup(key *K, encodedKey []byte, filter f
 		}
 	} else {
 		switch filter.(type) {
-		case filters.MapEventFilter, *filters.MapEventFilter:
+		case filters.MapEventFilter, *filters.MapEventFilter, *projectionFilter:
 		default:
 			filter = filters.NewEventFilterFromFilter(filter)
 		}
@@ -499,7 +499,9 @@ func (bc *baseClient[K, V]) dispatchMapEvent(event *mapEvent[K, V], ids []int64)
 	}
 	// A JSON object decoded into an interface key is not hashable.
 	// Still deliver filter events so the near cache can invalidate.
-	if key != nil && reflect.ValueOf(*key).Comparable() {
+	// A projected event belongs only to its transformer filter IDs. A key
+	// listener receives a separate event containing the original values.
+	if !event.transformed && key != nil && reflect.ValueOf(*key).Comparable() {
 		collect(r.keys[*key])
 	}
 	for _, id := range ids {

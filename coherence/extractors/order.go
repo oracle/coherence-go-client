@@ -31,6 +31,12 @@ type propertyOrder[E any] struct{ extractorComparator[E] }
 
 func (*propertyOrder[E]) Compare(any, any) (int, error) { return 0, nil }
 
+// IsValueExtractor reports whether the extractor can run on a materialized
+// value, without the entry or its binary form.
+func IsValueExtractor[E any](e ValueExtractor[any, E]) bool {
+	return materialized(e)
+}
+
 // Only identity, named properties and chains of those extractors can
 // compare materialized values. An entry-based projection is not a property.
 func materialized(part any) bool {

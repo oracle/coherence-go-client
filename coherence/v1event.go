@@ -12,6 +12,7 @@ import pb1 "github.com/oracle/coherence-go-client/v2/proto/v1"
 func newMapEventV1[K comparable, V any](source NamedMap[K, V], response *pb1.MapEventMessage) *mapEvent[K, V] {
 	return &mapEvent[K, V]{
 		source:        source,
+		transformed:   response.TransformationState == pb1.MapEventMessage_TRANSFORMED,
 		eventType:     eventTypeFromID(response.Id),
 		keyBytes:      &response.Key,
 		oldValueBytes: &response.OldValue,
