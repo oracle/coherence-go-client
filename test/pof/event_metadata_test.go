@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/onsi/gomega"
 	"github.com/oracle/coherence-go-client/v2/coherence"
+	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 )
 
@@ -29,6 +30,7 @@ func TestLiveEventMetadata(t *testing.T) {
 	for _, format := range []string{"json", "pof"} {
 		for _, store := range []string{"pof", "java"} {
 			t.Run(format+"/"+store, func(t *testing.T) {
+				t.Run("projected", func(t *testing.T) { checkProjectedEvents(t, address, format, store) })
 				for _, kind := range []string{"priming", "key", "filter"} {
 					t.Run(kind, func(t *testing.T) {
 						t.Parallel()
@@ -197,4 +199,95 @@ func checkEventMetadata(t *testing.T, address, format, store, kind string) {
 	}
 	g.Expect(values).To(gomega.BeEmpty())
 	g.Expect(flags).To(gomega.BeEmpty())
+}
+
+func checkProjectedEvents(t *testing.T, address, format, store string) {
+	t.Helper()
+	g := gomega.NewWithT(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
+	defer cancel()
+	local, relay := startGapRelay(t, address, nil)
+	name := store + "-project-" + uuid.NewString()
+	get := func(addr string) (*coherence.Session, coherence.NamedCache[string, string]) {
+		s, err := coherence.NewSession(ctx, coherence.WithAddress(addr), coherence.WithPlainText(), coherence.WithFormat(format))
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		t.Cleanup(s.Close)
+		checkNegotiated(t, s, format)
+		m, err := coherence.GetNamedCache[string, string](s, name)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		return s, m
+	}
+	s, m := get(local)
+	_, peer := get(address)
+	put := func(v string) {
+		t.Helper()
+		_, err := peer.Put(ctx, "k", v)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+	}
+	put("one")
+	type result struct {
+		event coherence.ProjectedEvent[string, int32]
+		err   error
+	}
+	projected := make(chan result, 16)
+	sub, err := coherence.ListenProjected(ctx, m, nil, extractors.Extract[int32]("length()"), func(e coherence.ProjectedEvent[string, int32], err error) {
+		projected <- result{e, err}
+	})
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	raw := make(chan coherence.MapEvent[string, string], 16)
+	key := coherence.NewMapListener[string, string]().OnUpdated(func(e coherence.MapEvent[string, string]) { raw <- e })
+	g.Expect(m.AddKeyListener(ctx, key, "k")).To(gomega.Succeed())
+	ordinary := make(chan coherence.MapEvent[string, string], 16)
+	all := coherence.NewMapListener[string, string]().OnUpdated(func(e coherence.MapEvent[string, string]) { ordinary <- e })
+	g.Expect(m.AddListener(ctx, all)).To(gomega.Succeed())
+	change := func(old, value string, active bool) {
+		t.Helper()
+		put(value)
+		for _, ch := range []chan coherence.MapEvent[string, string]{raw, ordinary} {
+			var e coherence.MapEvent[string, string]
+			g.Eventually(ch, 5*time.Second).Should(gomega.Receive(&e))
+			g.Expect(e.NewValue()).To(gomega.HaveValue(gomega.Equal(value)))
+			g.Expect(e.OldValue()).To(gomega.HaveValue(gomega.Equal(old)))
+		}
+		if active {
+			var got result
+			g.Eventually(projected, 5*time.Second).Should(gomega.Receive(&got))
+			g.Expect(got.err).NotTo(gomega.HaveOccurred())
+			g.Expect(got.event.Key).To(gomega.Equal("k"))
+			g.Expect(got.event.Type).To(gomega.Equal(coherence.EntryUpdated))
+			g.Expect(got.event.Old).To(gomega.HaveValue(gomega.Equal(int32(len(old)))))
+			g.Expect(got.event.New).To(gomega.HaveValue(gomega.Equal(int32(len(value)))))
+			g.Expect(got.event.Priming || got.event.Synthetic).To(gomega.BeFalse())
+			if s.GetProtocolVersion() == 0 {
+				g.Expect(got.event.Expired).To(gomega.BeNil())
+			} else {
+				g.Expect(got.event.Expired).To(gomega.HaveValue(gomega.BeFalse()))
+			}
+		}
+	}
+	change("one", "three", true)
+	before := relay.opened.Load()
+	relay.generation.Add(1)
+	put("missed")
+	g.Eventually(relay.opened.Load, 6*time.Second).Should(gomega.BeNumerically(">", before))
+	barrier := coherence.NewMapListener[string, string]()
+	g.Eventually(func() error {
+		err := m.AddKeyListener(ctx, barrier, "marker")
+		if err != nil && !errors.Is(err, coherence.ErrListenerUnavailable) {
+			return gomega.StopTrying("projection recovery failed").Wrap(err)
+		}
+		return err
+	}, 6*time.Second).Should(gomega.Succeed())
+	g.Expect(m.RemoveKeyListener(ctx, barrier, "marker")).To(gomega.Succeed())
+	change("missed", "two", true)
+	g.Expect(sub.Close(ctx)).To(gomega.Succeed())
+	g.Expect(sub.Close(ctx)).To(gomega.Succeed())
+	change("two", "after", false)
+	change("after", "last", false)
+	g.Expect(projected).To(gomega.BeEmpty())
+	g.Expect(raw).To(gomega.BeEmpty())
+	g.Expect(ordinary).To(gomega.BeEmpty())
+	g.Expect(m.RemoveListener(ctx, all)).To(gomega.Succeed())
+	g.Expect(m.RemoveKeyListener(ctx, key, "k")).To(gomega.Succeed())
+	g.Expect(peer.Destroy(ctx)).To(gomega.Succeed())
 }

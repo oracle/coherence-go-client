@@ -1340,6 +1340,51 @@ Only v1 supplies `IsExpired()`. On v0 it returns `false, coherence.ErrNotSupport
 and TTL expiry from explicit deletion. They repeat the checks across stream
 recovery, including lite subscriptions upgraded to shared full delivery.
 
+### Projected map events
+
+Use `ListenProjected` when the callback needs one property of the old
+and new values. For example, given a cache of strings keyed by string,
+receive the length of each changed value.
+
+```go
+sub, err := coherence.ListenProjected(ctx, messages, nil,
+    extractors.Extract[int32]("length()"),
+    func(e coherence.ProjectedEvent[string, int32], err error) {
+        if err != nil {
+            log.Print(err)
+            return
+        }
+        if e.New != nil {
+            fmt.Println(e.Key, e.Type, *e.New)
+        }
+    })
+if err != nil {
+    return err
+}
+// When finished, pass a live context to sub.Close(ctx).
+```
+
+A nil predicate matches all entries. For a subset, pass a supported
+view predicate on the original values. The
+server applies the extractor to materialized values. Identity, property
+and chained property extractors are supported. Key, binary path and multi
+extractors are rejected. The server's class access rules still apply.
+
+The key keeps its source type. The selected property's type determines
+the new and old value pointers, which can be nil on insertion, deletion
+or a null result. An absent expiry flag is nil on v0. A decoding failure
+is delivered to the callback. Check the error first. The subscription
+shares the acknowledged listener registry and its recovery behavior.
+A gap can lose events. Closing unregisters just this callback, and queued
+callbacks may finish. Ordinary key listeners receive original values.
+
+A map trigger changes writes across clients. It has a different lifetime
+from a projected listener. In a split-member test on CE 27.01 snapshot
+78 a Java FilterTrigger continued to ignore rejected writes from a peer
+after the session that installed it closed. Explicit removal from the
+peer restored normal writes. Go does not install cache-wide triggers
+through the listener API.
+
 ### Independent near-cache readers
 
 Open one or more read-only readers on an existing `NamedMap` or

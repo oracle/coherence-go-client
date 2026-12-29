@@ -22,7 +22,7 @@ to a Coherence Cluster using gRPC for the network transport.
 * [Streaming queries and server-side ordering](test/pof/README.md#streaming-queries-and-server-side-ordering) with JSON or POF, independent range bounds, [filtered query pages](test/pof/README.md#filtered-query-pages) and [cancellable paged iterators](test/pof/README.md#paged-iteration)
 * Cluster-side manipulation of map entries using EntryProcessors
 * Registration of listeners to be notified of:
-  * mutations such as insert, update and delete on Maps
+  * mutations such as insert, update and delete on Maps, including [projected map events](test/pof/README.md#projected-map-events)
   * map lifecycle events such as truncated, released or destroyed
   * session lifecycle events such as connected, disconnected, reconnected and closed 
 * Support for storing Go structs as JSON as well as the ability to serialize to Java objects on the server for access from other Coherence language API's 
