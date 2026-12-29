@@ -90,7 +90,7 @@ func (m *streamManagerV1) newEnsureQueueRequest(queue string, queueType NamedQue
 		return nil, err
 	}
 
-	return m.newWrapperProxyQueueRequest("", pb1.NamedQueueRequestType_EnsureQueue, anyReq)
+	return m.newWrapperProxyQueueRequest(nil, pb1.NamedQueueRequestType_EnsureQueue, anyReq)
 }
 
 func (m *streamManagerV1) newEnsureTopicRequest(topicName string) (*pb1.ProxyRequest, error) {
@@ -147,10 +147,6 @@ func getQueueType(queueType NamedQueueType) pb1.NamedQueueType {
 
 func (m *streamManagerV1) newGenericNamedCacheRequest(cache string, requestType pb1.NamedCacheRequestType) (*pb1.ProxyRequest, error) {
 	return m.newWrapperProxyRequest(cache, requestType, nil)
-}
-
-func (m *streamManagerV1) newGenericNamedQueueRequest(cache string, requestType pb1.NamedQueueRequestType) (*pb1.ProxyRequest, error) {
-	return m.newWrapperProxyQueueRequest(cache, requestType, nil)
 }
 
 func (m *streamManagerV1) newGetRequest(cache string, key []byte) (*pb1.ProxyRequest, error) {
@@ -456,17 +452,7 @@ func (m *streamManagerV1) newWrapperProxyRequest(cache string, requestType pb1.N
 	return m.newProxyRequest(ncRequest), nil
 }
 
-func (m *streamManagerV1) newWrapperProxyQueueRequest(queue string, requestType pb1.NamedQueueRequestType, message *anypb.Any) (*pb1.ProxyRequest, error) {
-	var queueID *int32
-
-	// validate the queue ID if it is not an ensure queue request
-	if queue != "" {
-		queueID = m.session.getQueueID(queue)
-		if queueID == nil {
-			return nil, getQueueIDMessage(queue)
-		}
-	}
-
+func (m *streamManagerV1) newWrapperProxyQueueRequest(queueID *int32, requestType pb1.NamedQueueRequestType, message *anypb.Any) (*pb1.ProxyRequest, error) {
 	ncRequest, err := newNamedQueueRequest(queueID, requestType, message)
 
 	if err != nil {

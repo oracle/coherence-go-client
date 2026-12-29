@@ -95,7 +95,7 @@ func newTopicStream(t *testing.T) (*topicStream, NamedTopic[int]) {
 	}
 	s := &topicStream{sent: make(chan int64, 1)}
 	s.manager = &streamManagerV1{
-		session: session, requests: make(map[int64]proxyRequestChannel),
+		session: session, proxyProtocol: topicServiceProtocol, requests: make(map[int64]proxyRequestChannel),
 		eventStream: &eventStreamV1{grpcStream: s, listenerStream: newListenerStream()},
 	}
 	session.v1StreamManagerTopics = s.manager
@@ -323,8 +323,8 @@ func (s *topicStream) retryDestroy(t *testing.T, topic NamedTopic[int]) {
 // Publisher and subscriber IDs can collide. Their stream proxy IDs are distinct.
 func (s *topicStream) children() (*topicPublisher[int], *topicSubscriber[int]) {
 	session := s.manager.session
-	pub := &topicPublisher[int]{session: session, publisherID: 7, proxyID: 11}
-	sub := &topicSubscriber[int]{session: session, SubscriberID: 7, proxyID: 12}
+	pub := &topicPublisher[int]{session: session, manager: s.manager, publisherID: 7, proxyID: 11}
+	sub := &topicSubscriber[int]{session: session, manager: s.manager, SubscriberID: 7, proxyID: 12}
 	session.publishers = map[int64]any{7: pub}
 	session.subscribers = map[int64]any{7: sub}
 	session.publisherIDMap.Add(7, 11)

@@ -8,6 +8,7 @@ package coherence
 
 import (
 	"context"
+
 	pb1 "github.com/oracle/coherence-go-client/v2/proto/v1"
 )
 
@@ -37,74 +38,23 @@ type namedDequeue[V any] struct {
 }
 
 func GetNamedDeQueue[V any](ctx context.Context, session *Session, queueName string) (NamedDequeue[V], error) {
-	if session.sessOpts.Format == "pof" {
-		return nil, errPOFMessaging
-	}
-	var (
-		existingQueue interface{}
-		ok            bool
-		err           error
-		queueType     = Dequeue
-	)
-
-	session.mapMutex.Lock()
-
-	if existingQueue, ok = session.queues[queueName]; ok {
-		defer session.mapMutex.Unlock()
-
-		existing, ok2 := existingQueue.(NamedDequeue[V])
-		if !ok2 {
-			return nil, getExistingError("NamedDequeue", queueName)
-		}
-
-		if existing.GetType() != queueType {
-			return nil, getDifferentQueueTypeError(queueName, queueType)
-		}
-
-		session.debug("using existing NameDequeue: %v", existing)
-		return existing, nil
-	}
-
-	session.queues[queueName] = nil
-	session.mapMutex.Unlock()
-
-	bq, err := ensureQueueInternal[V](ctx, session, queueName, queueType)
+	q, err := getQueue[V](ctx, session, queueName, Dequeue)
 	if err != nil {
 		return nil, err
 	}
-
-	queue := &namedDequeue[V]{
-		baseQueueClient: bq,
-	}
-
-	session.queues[queueName] = queue
-
-	return queue, nil
-}
-
-func ensureQueueInternal[V any](ctx context.Context, session *Session, queueName string, queueType NamedQueueType) (*baseQueueClient[V], error) {
-	if err := ensureV1StreamManagerQueue(session); err != nil {
-		return nil, err
-	}
-
-	queueID, err := session.v1StreamManagerQueue.ensureQueue(ctx, queueName, queueType)
-	if err != nil {
-		return nil, err
-	}
-
-	return newBaseQueueClient[V](ctx, session, queueName, queueType, *queueID)
+	return q.(NamedDequeue[V]), nil
 }
 
 func (nd *namedDequeue[V]) Clear(ctx context.Context) error {
-	if nd.isDestroyed || nd.isReleased {
+	if !nd.active() {
 		return ErrQueueDestroyedOrReleased
 	}
 
-	return nd.baseQueueClient.session.v1StreamManagerQueue.genericQueueRequest(ctx, pb1.NamedQueueRequestType_Clear, nd.name)
+	return nd.manager.genericQueueRequest(ctx, pb1.NamedQueueRequestType_Clear, nd.queueID)
 }
 
 func (nd *namedDequeue[V]) Destroy(ctx context.Context) error {
-	if nd.isDestroyed || nd.isReleased {
+	if !nd.active() {
 		return ErrQueueDestroyedOrReleased
 	}
 
@@ -112,19 +62,19 @@ func (nd *namedDequeue[V]) Destroy(ctx context.Context) error {
 }
 
 func (nd *namedDequeue[V]) IsEmpty(ctx context.Context) (bool, error) {
-	if nd.isDestroyed || nd.isReleased {
+	if !nd.active() {
 		return false, ErrQueueDestroyedOrReleased
 	}
 
-	return nd.baseQueueClient.session.v1StreamManagerQueue.genericBoolValueQueue(ctx, pb1.NamedQueueRequestType_IsEmpty, nd.name)
+	return nd.manager.genericBoolValueQueue(ctx, pb1.NamedQueueRequestType_IsEmpty, nd.queueID)
 }
 
 func (nd *namedDequeue[V]) IsReady(ctx context.Context) (bool, error) {
-	if nd.isDestroyed || nd.isReleased {
+	if !nd.active() {
 		return false, ErrQueueDestroyedOrReleased
 	}
 
-	return nd.baseQueueClient.session.v1StreamManagerQueue.genericBoolValueQueue(ctx, pb1.NamedQueueRequestType_IsReady, nd.name)
+	return nd.manager.genericBoolValueQueue(ctx, pb1.NamedQueueRequestType_IsReady, nd.queueID)
 }
 
 func (nd *namedDequeue[V]) Release() {
@@ -132,15 +82,15 @@ func (nd *namedDequeue[V]) Release() {
 }
 
 func (nd *namedDequeue[V]) Size(ctx context.Context) (int32, error) {
-	if nd.isDestroyed || nd.isReleased {
+	if !nd.active() {
 		return 0, ErrQueueDestroyedOrReleased
 	}
 
-	return nd.baseQueueClient.session.v1StreamManagerQueue.sizeQueue(ctx, nd.name)
+	return nd.manager.sizeQueue(ctx, nd.queueID)
 }
 
 func (nd *namedDequeue[V]) AddLifecycleListener(listener QueueLifecycleListener[V]) error {
-	if nd.isDestroyed || nd.isReleased {
+	if !nd.active() {
 		return ErrQueueDestroyedOrReleased
 	}
 
@@ -149,7 +99,7 @@ func (nd *namedDequeue[V]) AddLifecycleListener(listener QueueLifecycleListener[
 }
 
 func (nd *namedDequeue[V]) RemoveLifecycleListener(listener QueueLifecycleListener[V]) error {
-	if nd.isDestroyed || nd.isReleased {
+	if !nd.active() {
 		return ErrQueueDestroyedOrReleased
 	}
 

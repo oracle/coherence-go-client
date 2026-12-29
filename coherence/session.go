@@ -91,6 +91,7 @@ type Session struct {
 	requestID             int64                // request id for gRPC v1
 	filterID              int64                // filter id for gRPC v1
 	v1StreamManagerCache  *streamManagerV1
+	queueGate, topicGate  messagingGate
 	v1StreamManagerQueue  *streamManagerV1
 	v1StreamManagerTopics *streamManagerV1
 }
@@ -478,6 +479,7 @@ func (s *Session) ID() string {
 // Close closes a connection.
 func (s *Session) Close() {
 	if !s.closed.Swap(true) {
+		s.closeMessaging()
 		for _, r := range s.recoveries() {
 			r.stop()
 		}

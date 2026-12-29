@@ -81,15 +81,18 @@ func (rm responseMessage) String() string {
 
 // proxyRequestChannel holds response messages channel.
 type proxyRequestChannel struct {
-	done   chan struct{}
-	stream *eventStreamV1
-	ack    chan error
-	ch     chan responseMessage
-	query  *entryQuery
+	messaging *messagingRequest
+	done      chan struct{}
+	stream    *eventStreamV1
+	ack       chan error
+	ch        chan responseMessage
+	query     *entryQuery
 }
 
 // streamManagerV1 holds the data for a gRPC V1 connection.
 type streamManagerV1 struct {
+	writer                messagingGate
+	messagingBytes        int
 	view                  *viewObserver
 	session               *Session
 	mutex                 sync.RWMutex
@@ -176,6 +179,9 @@ func (m *streamManagerV1) initialize(stream pb1.ProxyService_SubChannelClient) (
 	if err != nil {
 		return nil, err
 	}
+	if m.proxyProtocol != cacheServiceProtocol && response.GetId() != request.Id {
+		return nil, errors.New("unexpected messaging Init response ID")
+	}
 	if failure := response.GetError(); failure != nil {
 		return nil, fmt.Errorf("proxy initialization failed: %s", failure.Message)
 	}
@@ -187,6 +193,9 @@ func (m *streamManagerV1) initialize(stream pb1.ProxyService_SubChannelClient) (
 }
 
 func (m *streamManagerV1) receive(stream *eventStreamV1) {
+	if m.proxyProtocol == queueServiceProtocol || m.proxyProtocol == topicServiceProtocol {
+		defer m.retireMessaging()
+	}
 	defer close(stream.done)
 	defer stream.cancel()
 	if m.proxyProtocol == cacheServiceProtocol && m.view == nil {
@@ -259,9 +268,9 @@ func (m *streamManagerV1) rejectMalformedResponse(id int64, err error) {
 		return
 	}
 	m.mutex.RLock()
-	query := m.requests[id].query
+	route := m.requests[id]
 	m.mutex.RUnlock()
-	if query != nil {
+	if route.query != nil || route.messaging != nil {
 		message := err.Error()
 		m.processResponse(id, &responseMessage{err: &message})
 	}
@@ -309,7 +318,7 @@ func (m *streamManagerV1) String() string {
 }
 
 func (m *streamManagerV1) processResponse(reqID int64, resp *responseMessage) {
-	if reqID == 0 && resp.namedCacheResponse != nil {
+	if reqID == 0 && resp.namedCacheResponse != nil && m.proxyProtocol == cacheServiceProtocol {
 		if m.view != nil {
 			m.view.receive(resp.namedCacheResponse)
 			return
@@ -378,22 +387,7 @@ func (m *streamManagerV1) processResponse(reqID int64, resp *responseMessage) {
 
 	// process queue event
 	if reqID == 0 && resp.namedQueueResponse != nil {
-		// find the queueName from the queueID
-		queueName := m.session.queueIDMap.KeyFromValue(resp.namedQueueResponse.QueueId)
-		if queueName == nil {
-			m.session.debugConnection("cannot find queue for queue id %v", queueName)
-		} else {
-			if existingQueue, ok := m.session.queues[*queueName]; ok {
-				if queueEventSubmitter, ok2 := existingQueue.(QueueEventSubmitter); ok2 {
-					switch resp.namedQueueResponse.Type {
-					case pb1.NamedQueueResponseType_Destroyed:
-						queueEventSubmitter.generateQueueLifecycleEvent(existingQueue, QueueDestroyed)
-					case pb1.NamedQueueResponseType_Truncated:
-						queueEventSubmitter.generateQueueLifecycleEvent(existingQueue, QueueTruncated)
-					}
-				}
-			}
-		}
+		m.queueEvent(resp.namedQueueResponse)
 		return
 	}
 
@@ -408,6 +402,11 @@ func (m *streamManagerV1) processResponse(reqID int64, resp *responseMessage) {
 	// received a named cache or queue response, so write the response to the channel for the originating request
 	m.mutex.Lock()
 	e, ok := m.requests[reqID]
+	if e.messaging != nil {
+		m.dispatchMessaging(reqID, e.messaging, resp)
+		m.mutex.Unlock()
+		return
+	}
 	if e.done != nil {
 		m.mutex.Unlock()
 		select {
@@ -454,6 +453,10 @@ func processTopicEvent(m *streamManagerV1, resp *responseMessage) {
 	// Resolve the proxy ID and handle together so a late event cannot
 	// accidentally target a replacement with the same name.
 	m.session.clientMutex.RLock()
+	if m != m.session.v1StreamManagerTopics {
+		m.session.clientMutex.RUnlock()
+		return
+	}
 	topicName := m.session.topicIDMap.KeyFromValue(resp.namedTopicResponse.ProxyId)
 	if topicName != nil {
 		client := m.session.topics[*topicName]
@@ -591,48 +594,14 @@ func (m *streamManagerV1) submit(req *pb1.ProxyRequest, requestType pb1.NamedCac
 
 // ensureCache issues the ensure cache request. This must be done before any requests to access caches can be issued.
 func (m *streamManagerV1) ensureCache(ctx context.Context, cache string) (*int32, error) {
-	return m.ensure(ctx, cache, m.session.cacheIDMap /** -1 signifies cache **/, -1)
-}
-
-// ensure ensures a queue or cache.
-func (m *streamManagerV1) ensure(ctx context.Context, name string, IDMap safeMap[string, int32], queueType NamedQueueType, isTopicFlag ...bool) (*int32, error) {
-	var (
-		ID          *int32
-		err         error
-		req         *v1.ProxyRequest
-		isQueue     = queueType >= 0
-		isTopic     bool
-		requestType proxyRequestChannel
-	)
-
-	if len(isTopicFlag) > 0 && isTopicFlag[0] {
-		isTopic = true
-	}
-
-	if isQueue {
-		req, err = m.newEnsureQueueRequest(name, queueType)
-	} else if isTopic {
-		req, err = m.newEnsureTopicRequest(name)
-	} else {
-		req, err = m.newEnsureCacheRequest(name)
-	}
-
+	req, err := m.newEnsureCacheRequest(cache)
 	if err != nil {
 		return nil, err
 	}
-
-	if isQueue {
-		requestType, err = m.submitQueueRequest(req, pb1.NamedQueueRequestType_EnsureQueue)
-	} else if isTopic {
-		requestType, err = m.submitTopicRequest(req, pb1topics.TopicServiceRequestType_EnsureTopic)
-	} else {
-		requestType, err = m.submitRequest(req, pb1.NamedCacheRequestType_EnsureCache)
-	}
-
+	requestType, err := m.submitRequest(req, pb1.NamedCacheRequestType_EnsureCache)
 	if err != nil {
 		return nil, err
 	}
-
 	newCtx, cancel := m.session.ensureContext(ctx)
 	if cancel != nil {
 		defer cancel()
@@ -651,11 +620,8 @@ func (m *streamManagerV1) ensure(ctx context.Context, name string, IDMap safeMap
 		return nil, err
 	}
 
-	// store the cache/topic/queue id in the session, no lock required as already locked
-	ID = &message.Value
-	IDMap.Add(name, *ID)
-
-	return ID, nil
+	m.session.cacheIDMap.Add(cache, message.Value)
+	return &message.Value, nil
 }
 
 // clearCache issues a truncate cache request.
@@ -1387,14 +1353,25 @@ func getCacheIDMessage(cache string) error {
 	return fmt.Errorf("unable to find cache id for cache named [%s]", cache)
 }
 
-func getQueueIDMessage(cache string) error {
-	return fmt.Errorf("unable to find queue id for queue named [%s]", cache)
-}
-
 func getTopicIDMessage(topic string) error {
 	return fmt.Errorf("unable to find topic id for topic named [%s]", topic)
 }
 
 func getUnmarshallError(message string, err error) error {
 	return fmt.Errorf("unable to unpack %v message %v", message, err)
+}
+
+func (m *streamManagerV1) returnSizeRequest(newCtx context.Context, ch chan responseMessage) (int32, error) {
+	result, err := waitForResponse(newCtx, ch)
+	if err != nil {
+		return 0, err
+	}
+
+	var message = &wrapperspb.Int32Value{}
+	if err = result.UnmarshalTo(message); err != nil {
+		err = getUnmarshallError("sizeResponse", err)
+		return 0, err
+	}
+
+	return message.Value, nil
 }

@@ -194,7 +194,7 @@ func (tp *topicPublisher[V]) generatePublisherLifecycleEvent(_ interface{}, even
 			(*l).getEmitter().emit(eventType, event)
 		}
 	}
-	if eventType == PublisherDestroyed {
+	if eventType != PublisherReleased {
 		go notify()
 	} else {
 		notify()

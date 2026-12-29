@@ -232,7 +232,7 @@ func (ts *topicSubscriber[V]) generateSubscriberLifecycleEvent(_ interface{}, ev
 			(*l).getEmitter().emit(eventType, event)
 		}
 	}
-	if eventType == SubscriberDestroyed {
+	if eventType != SubscriberReleased {
 		go notify()
 	} else {
 		notify()
