@@ -10,6 +10,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
+	"sync"
+
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/publisher"
 	"github.com/oracle/coherence-go-client/v2/coherence/subscriber"
@@ -19,9 +22,6 @@ import (
 	pb1 "github.com/oracle/coherence-go-client/v2/proto/v1"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
-	"math/rand/v2"
-	"strings"
-	"sync"
 )
 
 const (
@@ -148,6 +148,17 @@ func GetNamedTopic[V any](ctx context.Context, session *Session, topicName strin
 		f(topicOptions)
 	}
 
+	ctx, cancel := session.messagingContext(ctx)
+	defer cancel()
+	leave, err := session.topicGate.enter(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
+	m, err := session.openMessaging(ctx, topicServiceProtocol)
+	if err != nil {
+		return nil, err
+	}
 	session.clientMutex.Lock()
 	if existing, ok := session.topics[topicName]; ok {
 		defer session.clientMutex.Unlock()
@@ -161,26 +172,37 @@ func GetNamedTopic[V any](ctx context.Context, session *Session, topicName strin
 		return t, nil
 	}
 
-	session.topics[topicName] = nil
 	session.clientMutex.Unlock()
-
-	bt, err := ensureTopicInternal[V](ctx, session, topicName, topicOptions)
-	session.clientMutex.Lock()
-	defer session.clientMutex.Unlock()
+	req, err := m.newEnsureTopicRequest(topicName)
 	if err != nil {
-		delete(session.topics, topicName)
-		session.topicIDMap.Remove(topicName)
 		return nil, err
 	}
-
+	r, err := m.messagingCall(ctx, req, replyID)
+	if err != nil {
+		return nil, err
+	}
+	if err = m.ensureTopicChannels(ctx, topicName, topicOptions.ChannelCount); err != nil {
+		return nil, err
+	}
+	bt := &baseTopicsClient[V]{manager: m, session: session, name: topicName, topicID: r.id,
+		valueSerializer: sessionSerializer[V](session), topicOpts: topicOptions}
+	session.clientMutex.Lock()
+	defer session.clientMutex.Unlock()
+	if session.IsClosed() {
+		return nil, ErrClosed
+	}
+	if session.v1StreamManagerTopics != m {
+		return nil, ErrMessagingDisconnected
+	}
+	session.topicIDMap.Add(topicName, r.id)
 	newTopic := &namedTopic[V]{baseTopicsClient: bt}
 	session.topics[topicName] = newTopic
 	return newTopic, nil
 }
 
 type topicPublisher[V any] struct {
+	manager              *streamManagerV1
 	session              *Session
-	namedTopic           *baseTopicsClient[V] // may be nil if created outside topic
 	topicName            string
 	proxyID              int32
 	publisherID          int64
@@ -221,7 +243,7 @@ func (tp *topicPublisher[V]) Publish(ctx context.Context, value V) (*publisher.P
 		return nil, err
 	}
 
-	return tp.session.v1StreamManagerTopics.publishToTopic(ctx, tp.proxyID, publishChannel, binValue)
+	return tp.manager.publishToTopic(ctx, tp.proxyID, publishChannel, binValue)
 }
 
 func (tp *topicPublisher[V]) isClosed() bool {
@@ -248,7 +270,7 @@ func (tp *topicPublisher[V]) Close(ctx context.Context) error {
 		return ErrPublisherClosed
 	}
 	tp.generatePublisherLifecycleEvent(tp, PublisherReleased)
-	return tp.session.v1StreamManagerTopics.destroyPublisherOrSubscriber(ctx, tp.proxyID, pb1topics.TopicServiceRequestType_DestroyPublisher)
+	return tp.manager.destroyPublisherOrSubscriber(ctx, tp.proxyID, pb1topics.TopicServiceRequestType_DestroyPublisher)
 }
 
 func (tp *topicPublisher[V]) String() string {
@@ -262,10 +284,10 @@ func (tp *topicPublisher[V]) ensureTopicChannel() int32 {
 }
 
 type baseTopicsClient[V any] struct {
+	manager              *streamManagerV1
 	session              *Session
 	valueSerializer      Serializer[V]
 	name                 string
-	ctx                  context.Context
 	topicID              int32
 	destroying           bool // guarded by session.clientMutex
 	topicOpts            *topic.Options
@@ -288,7 +310,7 @@ func (bt *baseTopicsClient[V]) Destroy(ctx context.Context) error {
 
 	// TopicDestroyed can arrive on the response stream before Complete.
 	// Neither the handle table nor a lifecycle callback may block that stream.
-	if err := s.v1StreamManagerTopics.destroyTopic(ctx, bt.name); err != nil {
+	if err := bt.manager.destroyTopic(ctx, bt.name); err != nil {
 		s.clientMutex.Lock()
 		bt.destroying = false
 		s.clientMutex.Unlock()
@@ -325,28 +347,28 @@ func (bt *baseTopicsClient[V]) CreatePublisher(ctx context.Context, options ...f
 	if !bt.active() {
 		return nil, ErrTopicDestroyedOrReleased
 	}
-	return CreatePublisher[V](ctx, bt.session, bt.name, options...)
+	return createPublisher[V](ctx, bt.session, bt, bt.name, options...)
 }
 
 func (bt *baseTopicsClient[V]) CreateSubscriber(ctx context.Context, options ...func(cache *subscriber.Options)) (Subscriber[V], error) {
 	if !bt.active() {
 		return nil, ErrTopicDestroyedOrReleased
 	}
-	return CreateSubscriber[V](ctx, bt.session, bt.name, options...)
+	return createSubscriber[V](ctx, bt.session, bt, bt.name, options...)
 }
 
 func (bt *baseTopicsClient[V]) CreateSubscriberGroup(ctx context.Context, subscriberGroup string, options ...func(o *subscribergroup.Options)) error {
 	if !bt.active() {
 		return ErrTopicDestroyedOrReleased
 	}
-	return CreateSubscriberGroup(ctx, bt.session, bt.name, subscriberGroup, options...)
+	return createSubscriberGroup(ctx, bt.session, bt.manager, bt.name, subscriberGroup, options...)
 }
 
 func (bt *baseTopicsClient[V]) DestroySubscriberGroup(ctx context.Context, subscriberGroup string) error {
 	if !bt.active() {
 		return ErrTopicDestroyedOrReleased
 	}
-	return DestroySubscriberGroup(ctx, bt.session, bt.topicID, subscriberGroup)
+	return bt.manager.destroySubscriberGroup(ctx, bt.topicID, subscriberGroup)
 }
 
 // currentTopic requires session.clientMutex. Check handle identity, not just
@@ -359,9 +381,12 @@ func (bt *baseTopicsClient[V]) currentTopic() *namedTopic[V] {
 	return t
 }
 
-func newPublisher[V any](session *Session, bt *baseTopicsClient[V], result *publisher.EnsurePublisherResult, topicName string, options *publisher.Options) (Publisher[V], error) {
+func newPublisher[V any](session *Session, m *streamManagerV1, result *publisher.EnsurePublisherResult, topicName string, options *publisher.Options) (Publisher[V], error) {
+	if result.ChannelCount <= 0 || result.ProxyID == 0 {
+		return nil, errors.New("invalid publisher response")
+	}
 	tp := &topicPublisher[V]{
-		namedTopic:          bt,
+		manager:             m,
 		publisherID:         result.PublisherID,
 		session:             session,
 		options:             options,
@@ -382,15 +407,24 @@ func newPublisher[V any](session *Session, bt *baseTopicsClient[V], result *publ
 
 	session.clientMutex.Lock()
 	defer session.clientMutex.Unlock()
+	if session.IsClosed() {
+		return nil, ErrClosed
+	}
+	if m != session.v1StreamManagerTopics {
+		return nil, ErrMessagingDisconnected
+	}
 	session.publishers[result.PublisherID] = tp
 
 	session.publisherIDMap.Add(tp.publisherID, tp.proxyID)
 	return tp, nil
 }
 
-func newSubscriber[V any](session *Session, bt *baseTopicsClient[V], result *subscriber.EnsureSubscriberResult, topicName string, options *subscriber.Options) (Subscriber[V], error) {
+func newSubscriber[V any](session *Session, m *streamManagerV1, result *subscriber.EnsureSubscriberResult, topicName string, options *subscriber.Options) (Subscriber[V], error) {
+	if result.ProxyID == 0 {
+		return nil, errors.New("invalid subscriber response")
+	}
 	ts := &topicSubscriber[V]{
-		namedTopic:      bt,
+		manager:         m,
 		SubscriberID:    result.SubscriberID,
 		UUID:            result.UUID,
 		session:         session,
@@ -403,6 +437,12 @@ func newSubscriber[V any](session *Session, bt *baseTopicsClient[V], result *sub
 
 	session.clientMutex.Lock()
 	defer session.clientMutex.Unlock()
+	if session.IsClosed() {
+		return nil, ErrClosed
+	}
+	if m != session.v1StreamManagerTopics {
+		return nil, ErrMessagingDisconnected
+	}
 	session.subscribers[result.SubscriberID] = ts
 
 	session.subscriberIDMap.Add(ts.SubscriberID, ts.proxyID)
@@ -411,8 +451,8 @@ func newSubscriber[V any](session *Session, bt *baseTopicsClient[V], result *sub
 }
 
 type topicSubscriber[V any] struct {
+	manager              *streamManagerV1
 	session              *Session
-	namedTopic           *baseTopicsClient[V] // may be nil if created outside topic
 	topicName            string
 	proxyID              int32
 	SubscriberID         int64
@@ -455,7 +495,7 @@ func (ts *topicSubscriber[V]) Close(ctx context.Context) error {
 		return ErrSubscriberClosed
 	}
 	ts.generateSubscriberLifecycleEvent(ts, SubscriberReleased)
-	return ts.session.v1StreamManagerTopics.destroyPublisherOrSubscriber(ctx, ts.proxyID, pb1topics.TopicServiceRequestType_DestroySubscriber)
+	return ts.manager.destroyPublisherOrSubscriber(ctx, ts.proxyID, pb1topics.TopicServiceRequestType_DestroySubscriber)
 }
 
 func peekOrReceiveInternal[V any](ctx context.Context, ts *topicSubscriber[V], maxMessages *int32, isReceive bool) ([]*pb1topics.TopicElement, error) {
@@ -463,7 +503,7 @@ func peekOrReceiveInternal[V any](ctx context.Context, ts *topicSubscriber[V], m
 		return nil, ErrSubscriberClosed
 	}
 
-	return ts.session.v1StreamManagerTopics.peekOrReceive(ctx, ts.proxyID, maxMessages, isReceive)
+	return ts.manager.peekOrReceive(ctx, ts.proxyID, maxMessages, isReceive)
 }
 
 func commitInternal[V any](ctx context.Context, ts *topicSubscriber[V], channel int32, position *pb1topics.TopicPosition) (*subscriber.CommitResponse, error) {
@@ -471,14 +511,14 @@ func commitInternal[V any](ctx context.Context, ts *topicSubscriber[V], channel 
 		return nil, ErrSubscriberClosed
 	}
 
-	return ts.session.v1StreamManagerTopics.commit(ctx, ts.proxyID, channel, position)
+	return ts.manager.commit(ctx, ts.proxyID, channel, position)
 }
 
 func (ts *topicSubscriber[V]) DestroySubscriberGroup(ctx context.Context, subscriberGroup string) error {
 	if ts.isClosed() {
 		return ErrSubscriberClosed
 	}
-	return ts.session.v1StreamManagerTopics.destroySubscriberGroup(ctx, ts.proxyID, subscriberGroup)
+	return ts.manager.destroySubscriberGroup(ctx, ts.proxyID, subscriberGroup)
 }
 
 func (ts *topicSubscriber[V]) Peek(ctx context.Context) ([]*subscriber.ReceiveResponse[V], error) {
@@ -544,23 +584,6 @@ func (ts *topicSubscriber[V]) decodeAll(response []*pb1topics.TopicElement) ([]*
 	return values, nil
 }
 
-func newBaseTopicsClient[V any](ctx context.Context, session *Session, queueName string, topicID int32, topicOpts *topic.Options) (*baseTopicsClient[V], error) {
-	if session.IsClosed() {
-		return nil, ErrClosed
-	}
-
-	bq := baseTopicsClient[V]{
-		ctx:             ctx,
-		name:            queueName,
-		topicID:         topicID,
-		session:         session,
-		valueSerializer: sessionSerializer[V](session),
-		topicOpts:       topicOpts,
-	}
-
-	return &bq, nil
-}
-
 func ensurePublisherOptions(options ...func(cache *publisher.Options)) *publisher.Options {
 	publisherOptions := &publisher.Options{
 		ChannelCount: defaultChannelCount,
@@ -578,20 +601,27 @@ func ensurePublisherOptions(options ...func(cache *publisher.Options)) *publishe
 // CreatePublisher creates a topic publisher when provided a topicName. You do not have to had created
 // a topic, but it is equivalent to called CreatePublisher on a [NamedTopic].
 func CreatePublisher[V any](ctx context.Context, session *Session, topicName string, options ...func(cache *publisher.Options)) (Publisher[V], error) {
+	return createPublisher[V](ctx, session, nil, topicName, options...)
+}
+
+func createPublisher[V any](ctx context.Context, session *Session, parent *baseTopicsClient[V], topicName string, options ...func(cache *publisher.Options)) (Publisher[V], error) {
 	publisherOptions := ensurePublisherOptions(options...)
 
-	if session.v1StreamManagerTopics == nil {
-		if err := ensureV1StreamManagerTopics(session); err != nil {
-			return nil, err
-		}
+	ctx, cancel := session.messagingContext(ctx)
+	defer cancel()
+	m, err := session.topicService(ctx)
+	if err != nil {
+		return nil, err
 	}
-
-	result, err := session.v1StreamManagerTopics.ensurePublisher(ctx, topicName, publisherOptions.ChannelCount)
+	if parent != nil && (parent.manager != m || !parent.active()) {
+		return nil, ErrTopicDestroyedOrReleased
+	}
+	result, err := m.ensurePublisher(ctx, topicName, publisherOptions.ChannelCount)
 	if err != nil {
 		return nil, err
 	}
 
-	return newPublisher[V](session, nil, result, topicName, publisherOptions)
+	return newPublisher[V](session, m, result, topicName, publisherOptions)
 }
 
 // CreateSubscriberWithTransformer creates a subscriber which will transform the value from the topic using
@@ -611,6 +641,10 @@ func CreateSubscriberWithTransformer[E any](ctx context.Context, session *Sessio
 
 // CreateSubscriber creates a topic subscriber.
 func CreateSubscriber[V any](ctx context.Context, session *Session, topicName string, options ...func(cache *subscriber.Options)) (Subscriber[V], error) {
+	return createSubscriber[V](ctx, session, nil, topicName, options...)
+}
+
+func createSubscriber[V any](ctx context.Context, session *Session, parent *baseTopicsClient[V], topicName string, options ...func(cache *subscriber.Options)) (Subscriber[V], error) {
 	var (
 		subscriberOptions = &subscriber.Options{}
 		err               error
@@ -621,26 +655,29 @@ func CreateSubscriber[V any](ctx context.Context, session *Session, topicName st
 		f(subscriberOptions)
 	}
 
-	if session.v1StreamManagerTopics == nil {
-		if err = ensureV1StreamManagerTopics(session); err != nil {
-			return nil, err
-		}
+	ctx, cancel := session.messagingContext(ctx)
+	defer cancel()
+	m, err := session.topicService(ctx)
+	if err != nil {
+		return nil, err
 	}
-
-	result, err := session.v1StreamManagerTopics.ensureSubscriber(ctx, topicName, subscriberOptions)
+	if parent != nil && (parent.manager != m || !parent.active()) {
+		return nil, ErrTopicDestroyedOrReleased
+	}
+	result, err := m.ensureSubscriber(ctx, topicName, subscriberOptions)
 	if err != nil {
 		return nil, err
 	}
 
-	if result == nil {
-		return nil, fmt.Errorf("unable to create subscriber with options %v, check server logs: %v", subscriberOptions, err)
-	}
-
-	return newSubscriber[V](session, nil, result, topicName, subscriberOptions)
+	return newSubscriber[V](session, m, result, topicName, subscriberOptions)
 }
 
 // CreateSubscriberGroup creates a topic subscriber group.
 func CreateSubscriberGroup(ctx context.Context, session *Session, topicName string, subscriberGroup string, options ...func(cache *subscribergroup.Options)) error {
+	return createSubscriberGroup(ctx, session, nil, topicName, subscriberGroup, options...)
+}
+
+func createSubscriberGroup(ctx context.Context, session *Session, expected *streamManagerV1, topicName string, subscriberGroup string, options ...func(cache *subscribergroup.Options)) error {
 	var (
 		subscriberGroupOptions = &subscribergroup.Options{}
 		binFilter              []byte
@@ -652,12 +689,15 @@ func CreateSubscriberGroup(ctx context.Context, session *Session, topicName stri
 		f(subscriberGroupOptions)
 	}
 
-	if session.v1StreamManagerTopics == nil {
-		if err = ensureV1StreamManagerTopics(session); err != nil {
-			return err
-		}
+	ctx, cancel := session.messagingContext(ctx)
+	defer cancel()
+	m, err := session.topicService(ctx)
+	if err != nil {
+		return err
 	}
-
+	if expected != nil && expected != m {
+		return ErrTopicDestroyedOrReleased
+	}
 	if subscriberGroupOptions.Filter != nil {
 		binFilter, err = session.genericSerializer.Serialize(subscriberGroupOptions.Filter)
 		if err != nil {
@@ -665,18 +705,18 @@ func CreateSubscriberGroup(ctx context.Context, session *Session, topicName stri
 		}
 	}
 
-	return session.v1StreamManagerTopics.ensureSubscriberGroup(ctx, topicName, subscriberGroup, binFilter)
+	return m.ensureSubscriberGroup(ctx, topicName, subscriberGroup, binFilter)
 }
 
 // DestroySubscriberGroup destroys a subscriber group.
 func DestroySubscriberGroup(ctx context.Context, session *Session, proxyID int32, subscriberGroup string) error {
-	if session.v1StreamManagerTopics == nil {
-		if err := ensureV1StreamManagerTopics(session); err != nil {
-			return err
-		}
+	ctx, cancel := session.messagingContext(ctx)
+	defer cancel()
+	m, err := session.topicService(ctx)
+	if err != nil {
+		return err
 	}
-
-	return session.v1StreamManagerTopics.destroySubscriberGroup(ctx, proxyID, subscriberGroup)
+	return m.destroySubscriberGroup(ctx, proxyID, subscriberGroup)
 }
 
 // ensurePublisher ensures a publisher.
@@ -686,17 +726,8 @@ func (m *streamManagerV1) ensurePublisher(ctx context.Context, topicName string,
 		return nil, err
 	}
 
-	requestType, err := m.submitTopicRequest(req, pb1topics.TopicServiceRequestType_EnsurePublisher)
-
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	defer m.cleanupRequest(req.Id)
-
-	result, err1 := waitForResponse(newCtx, requestType.ch, false)
-	if err1 != nil {
+	result, err := m.messagingValue(ctx, req)
+	if err != nil {
 		return nil, err
 	}
 
@@ -720,17 +751,8 @@ func (m *streamManagerV1) ensureSubscriber(ctx context.Context, topicName string
 		return nil, err
 	}
 
-	requestType, err := m.submitTopicRequest(req, pb1topics.TopicServiceRequestType_EnsureSimpleSubscriber)
-
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	defer m.cleanupRequest(req.Id)
-
-	result, err1 := waitForResponse(newCtx, requestType.ch, false)
-	if err1 != nil {
+	result, err := m.messagingValue(ctx, req)
+	if err != nil {
 		return nil, err
 	}
 
@@ -753,15 +775,14 @@ func (m *streamManagerV1) ensureSubscriber(ctx context.Context, topicName string
 // peekOrReceive calls peek or receive for a subscriber.
 func (m *streamManagerV1) peekOrReceive(ctx context.Context, proxyID int32, maxMessages *int32, isReceive bool) ([]*pb1topics.TopicElement, error) {
 	var (
-		messageType pb1topics.TopicServiceRequestType
-		err         error
-		req         *pb1.ProxyRequest
+		err error
+		req *pb1.ProxyRequest
 	)
 	if isReceive {
-		messageType = pb1topics.TopicServiceRequestType_Receive
+
 		req, err = m.newSubscriberReceiveRequest(proxyID, maxMessages)
 	} else {
-		messageType = pb1topics.TopicServiceRequestType_PeekAtPosition
+
 		req, err = m.newSubscriberPeekRequest(proxyID, maxMessages)
 	}
 
@@ -769,17 +790,8 @@ func (m *streamManagerV1) peekOrReceive(ctx context.Context, proxyID int32, maxM
 		return nil, err
 	}
 
-	requestType, err := m.submitTopicRequest(req, messageType)
-
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	defer m.cleanupRequest(req.Id)
-
-	result, err1 := waitForResponse(newCtx, requestType.ch, false)
-	if err1 != nil {
+	result, err := m.messagingValue(ctx, req)
+	if err != nil {
 		return nil, err
 	}
 
@@ -811,17 +823,8 @@ func (m *streamManagerV1) commit(ctx context.Context, proxyID int32, channel int
 		return nil, err
 	}
 
-	requestType, err := m.submitTopicRequest(req, pb1topics.TopicServiceRequestType_CommitPosition)
-
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	defer m.cleanupRequest(req.Id)
-
-	result, err1 := waitForResponse(newCtx, requestType.ch, false)
-	if err1 != nil {
+	result, err := m.messagingValue(ctx, req)
+	if err != nil {
 		return nil, err
 	}
 
@@ -861,21 +864,7 @@ func (m *streamManagerV1) ensureSubscriberGroup(ctx context.Context, topicName s
 		return err
 	}
 
-	requestType, err := m.submitTopicRequest(req, pb1topics.TopicServiceRequestType_EnsureSubscriberGroup)
-	if err != nil {
-		return err
-	}
-
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	defer m.cleanupRequest(req.Id)
-
-	// only a complete for create subscriber group
-	_, err = waitForResponse(newCtx, requestType.ch, false)
-
+	_, err = m.messagingCall(ctx, req, replyAck)
 	return err
 }
 
@@ -886,21 +875,7 @@ func (m *streamManagerV1) destroySubscriberGroup(ctx context.Context, proxyID in
 		return err
 	}
 
-	requestType, err := m.submitTopicRequest(req, pb1topics.TopicServiceRequestType_DestroySubscriberGroup)
-	if err != nil {
-		return err
-	}
-
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	defer m.cleanupRequest(req.Id)
-
-	// only a complete for destroy subscriber group
-	_, err = waitForResponse(newCtx, requestType.ch, false)
-
+	_, err = m.messagingCall(ctx, req, replyAck)
 	return err
 }
 
@@ -911,82 +886,17 @@ func (m *streamManagerV1) destroyPublisherOrSubscriber(ctx context.Context, prox
 		return err
 	}
 
-	requestType, err := m.submitTopicRequest(req, reqType)
+	_, err = m.messagingCall(ctx, req, replyAck)
+	return err
+}
 
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	defer m.cleanupRequest(req.Id)
-
-	_, err1 := waitForResponse(newCtx, requestType.ch)
-	if err1 != nil {
+func (m *streamManagerV1) ensureTopicChannels(ctx context.Context, topicName string, channelCount int32) error {
+	req, err := m.newEnsureTopicChannelRequest(topicName, channelCount)
+	if err != nil {
 		return err
 	}
-
-	return nil
-}
-
-// ensureTopic issues the ensure queue request. This must be done before any requests to access queues can be issued.
-func (m *streamManagerV1) ensureTopic(ctx context.Context, topicName string) (*int32, error) {
-	return m.ensure(ctx, topicName, m.session.topicIDMap, -1, true)
-}
-
-func ensureTopicInternal[V any](ctx context.Context, session *Session, topicName string, topicsOpts *topic.Options) (*baseTopicsClient[V], error) {
-	if err := ensureV1StreamManagerTopics(session); err != nil {
-		return nil, err
-	}
-
-	topicID, err := session.v1StreamManagerTopics.ensureTopic(ctx, topicName)
-	if err != nil {
-		return nil, err
-	}
-
-	// ensure channels
-	_, err = session.v1StreamManagerTopics.ensureTopicChannels(ctx, topicName, topicsOpts.ChannelCount)
-	if err != nil {
-		return nil, err
-	}
-
-	return newBaseTopicsClient[V](ctx, session, topicName, *topicID, topicsOpts)
-}
-
-// ensure ensures a queue or cache.
-func (m *streamManagerV1) ensureTopicChannels(ctx context.Context, topicName string, channelCount int32) (*int32, error) {
-	var ID *int32
-
-	req, err := m.newEnsureTopicChannelRequest(topicName, channelCount)
-
-	if err != nil {
-		return nil, err
-	}
-
-	requestType, err := m.submitTopicRequest(req, pb1topics.TopicServiceRequestType_EnsureChannelCount)
-
-	if err != nil {
-		return nil, err
-	}
-
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	defer m.cleanupRequest(req.Id)
-
-	result, err1 := waitForResponse(newCtx, requestType.ch, true)
-	if err1 != nil {
-		return nil, err1
-	}
-
-	var message = &wrapperspb.Int32Value{}
-	if err = result.UnmarshalTo(message); err != nil {
-		err = getUnmarshallError("ensure topics channels response", err)
-		return nil, err
-	}
-
-	return ID, nil
+	_, err = m.messagingCall(ctx, req, replyEnvelope)
+	return err
 }
 
 // newPublishRequest publishes a message to a topic.
@@ -997,24 +907,10 @@ func (m *streamManagerV1) publishToTopic(ctx context.Context, proxyID int32, pub
 		return nil, err
 	}
 
-	requestType, err := m.submitTopicRequest(req, pb1topics.TopicServiceRequestType_Publish)
-
+	result, err := m.messagingValue(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	defer m.cleanupRequest(req.Id)
-
-	result, err1 := waitForResponse(newCtx, requestType.ch)
-	if err1 != nil {
-		return nil, err1
-	}
-
 	var message = &pb1topics.PublishResult{}
 	if err = result.UnmarshalTo(message); err != nil {
 		err = getUnmarshallError("ensure response", err)
@@ -1022,27 +918,6 @@ func (m *streamManagerV1) publishToTopic(ctx context.Context, proxyID int32, pub
 	}
 
 	return &publisher.PublishStatus{PublishedChannel: publishChannel, RemainingCapacity: message.RemainingCapacity}, nil
-}
-
-func ensureV1StreamManagerTopics(session *Session) error {
-	// The package-level publisher and subscriber functions also open streams.
-	if session.sessOpts.Format == "pof" {
-		return errPOFMessaging
-	}
-	session.connectMutex.Lock()
-	defer session.connectMutex.Unlock()
-	if session.v1StreamManagerTopics == nil {
-		topicsManger, err := newStreamManagerV1(session, topicServiceProtocol)
-		if err != nil {
-			if strings.Contains(err.Error(), "Method not found") {
-				return ErrTopicsNoSupported
-			}
-			return err
-		}
-		session.v1StreamManagerTopics = topicsManger
-	}
-
-	return nil
 }
 
 func (m *streamManagerV1) newEnsurePublisherRequest(topicName string, channelCount int32) (*pb1.ProxyRequest, error) {
@@ -1177,11 +1052,8 @@ func (m *streamManagerV1) destroyTopic(ctx context.Context, name string) error {
 		return err
 	}
 	m.session.debugConnection("id: %v submit topic request: DestroyTopic %v", req.Id, req)
-	op, err := m.sendForAck(req)
-	if err != nil {
-		return err
-	}
-	return op.wait(ctx)
+	_, err = m.messagingCall(ctx, req, replyAck)
+	return err
 }
 
 func (m *streamManagerV1) newWrapperProxyTopicsRequest(topicName string, requestType pb1topics.TopicServiceRequestType, message *anypb.Any) (*pb1.ProxyRequest, error) {
@@ -1245,21 +1117,4 @@ func newNamedTopicRequest(topicID *int32, reqType pb1topics.TopicServiceRequestT
 		return nil, err
 	}
 	return anyReq, nil
-}
-
-// submitTopicRequest submits a request to the stream manager and returns named topic request.
-func (m *streamManagerV1) submitTopicRequest(req *pb1.ProxyRequest, requestType pb1topics.TopicServiceRequestType) (proxyRequestChannel, error) {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-
-	// create a channel for the response
-	ch := make(chan responseMessage)
-
-	r := proxyRequestChannel{ch: ch}
-
-	// save the request in the map keyed by request id
-	m.requests[req.Id] = r
-	m.session.debugConnection("id: %v submit topic request: %v %v", req.Id, requestType, req)
-
-	return r, m.eventStream.grpcStream.Send(req)
 }

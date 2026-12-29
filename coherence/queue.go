@@ -10,9 +10,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	pb1 "github.com/oracle/coherence-go-client/v2/proto/v1"
-	"strings"
+	"slices"
 	"sync"
+
+	pb1 "github.com/oracle/coherence-go-client/v2/proto/v1"
+	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 const (
@@ -86,28 +89,60 @@ type baseQueueClient[V any] struct {
 	session              *Session
 	valueSerializer      Serializer[V]
 	name                 string
-	ctx                  context.Context
+	manager              *streamManagerV1
 	queueID              int32
-	isDestroyed          bool
-	isReleased           bool
+	destroying           bool // guarded by session.clientMutex
 	mutex                *sync.RWMutex
 	lifecycleListenersV1 []*QueueLifecycleListener[V]
 }
 
 // generateQueueLifecycleEvent emits the queue lifecycle events.
 func (bq *baseQueueClient[V]) generateQueueLifecycleEvent(client interface{}, eventType QueueLifecycleEventType) {
-	listeners := bq.lifecycleListenersV1
-
-	if namedQ, ok := client.(NamedQueue[V]); ok || client == nil {
-		event := newQueueLifecycleEvent(namedQ, eventType)
+	bq.mutex.RLock()
+	listeners := slices.Clone(bq.lifecycleListenersV1)
+	bq.mutex.RUnlock()
+	namedQ, ok := client.(NamedQueue[V])
+	if !ok || len(listeners) == 0 {
+		return
+	}
+	event := newQueueLifecycleEvent(namedQ, eventType)
+	// User callbacks may re-enter this service, including before Complete.
+	notify := func() {
 		for _, l := range listeners {
-			e := *l
-			e.getEmitter().emit(eventType, event)
+			(*l).getEmitter().emit(eventType, event)
 		}
+	}
+	if eventType == QueueReleased {
+		notify()
+	} else {
+		go notify()
+	}
+}
 
-		if eventType == QueueDestroyed {
-			bq.session.debugConnection("received destroy for queue: %s", bq.name)
-			_ = releaseInternal[V](context.Background(), bq, true)
+func (m *streamManagerV1) queueEvent(resp *pb1.NamedQueueResponse) {
+	s := m.session
+	s.clientMutex.Lock()
+	if m != s.v1StreamManagerQueue {
+		s.clientMutex.Unlock()
+		return
+	}
+	name := s.queueIDMap.KeyFromValue(resp.QueueId)
+	if name == nil {
+		s.clientMutex.Unlock()
+		return
+	}
+	client := s.queues[*name]
+	if resp.Type == pb1.NamedQueueResponseType_Destroyed {
+		delete(s.queues, *name)
+		s.queueIDMap.Remove(*name)
+	}
+	s.clientMutex.Unlock()
+	if listener, ok := client.(QueueEventSubmitter); ok {
+		switch resp.Type {
+		case pb1.NamedQueueResponseType_Destroyed:
+			listener.generateQueueLifecycleEvent(client, QueueDestroyed)
+		case pb1.NamedQueueResponseType_Truncated:
+			listener.generateQueueLifecycleEvent(client, QueueTruncated)
 		}
 	}
 }
@@ -118,106 +153,96 @@ type namedQueue[V any] struct {
 
 // GetNamedQueue returns a new [NamedQueue].
 func GetNamedQueue[V any](ctx context.Context, session *Session, queueName string, queueType NamedQueueType) (NamedQueue[V], error) {
-	if session.sessOpts.Format == "pof" {
-		return nil, errPOFMessaging
+	if queueType != Queue && queueType != PagedQueue {
+		return nil, errors.New("use GetNamedDeQueue for a deque")
 	}
-	var (
-		existingQueue interface{}
-		ok            bool
-		err           error
-	)
+	return getQueue[V](ctx, session, queueName, queueType)
+}
 
-	if queueType == Dequeue {
-		return nil, errors.New("to create a Dequeue, please use GetNamedDequeue")
-	}
-
-	// protect updates to maps
-	session.mapMutex.Lock()
-
-	// check to see if we already have an entry for the queue
-	if existingQueue, ok = session.queues[queueName]; ok {
-		defer session.mapMutex.Unlock()
-
-		existing, ok2 := existingQueue.(NamedQueue[V])
-		if !ok2 {
-			// the casting failed so return an error indicating the queue exists with different type mappings
-			return nil, getExistingError("NamedQueue", queueName)
-		}
-
-		if existing.GetType() != queueType {
-			return nil, getDifferentQueueTypeError(queueName, queueType)
-		}
-
-		session.debug("using existing NamedQueue: %v", existing)
-		return existing, nil
-	}
-
-	// put a place-holder incase second go routine gets here
-	session.queues[queueName] = nil
-	session.mapMutex.Unlock()
-
-	bq, err := ensureQueueInternal[V](ctx, session, queueName, queueType)
+// Serialize acquisitions without holding the handle registry across an RPC.
+func getQueue[V any](ctx context.Context, s *Session, name string, kind NamedQueueType) (NamedQueue[V], error) {
+	ctx, cancel := s.messagingContext(ctx)
+	defer cancel()
+	leave, err := s.queueGate.enter(ctx)
 	if err != nil {
 		return nil, err
 	}
-
-	queue := &namedQueue[V]{
-		baseQueueClient: bq,
+	defer leave()
+	m, err := s.openMessaging(ctx, queueServiceProtocol)
+	if err != nil {
+		return nil, err
 	}
-
-	session.queues[queueName] = queue
-
-	return queue, nil
-}
-
-func ensureV1StreamManagerQueue(session *Session) error {
-	session.connectMutex.Lock()
-	defer session.connectMutex.Unlock()
-	// ensure the queue if not already done
-	if session.v1StreamManagerQueue == nil {
-		queueManger, err2 := newStreamManagerV1(session, queueServiceProtocol)
-		if err2 != nil {
-			if strings.Contains(err2.Error(), "Method not found") {
-				return ErrQueueNoSupported
-			}
-			return err2
+	s.clientMutex.RLock()
+	existing := s.queues[name]
+	s.clientMutex.RUnlock()
+	if existing != nil {
+		q, ok := existing.(NamedQueue[V])
+		if !ok {
+			return nil, getExistingError("NamedQueue", name)
 		}
-		session.v1StreamManagerQueue = queueManger
+		if q.GetType() != kind {
+			return nil, getDifferentQueueTypeError(name, kind)
+		}
+		return q, nil
 	}
-
-	return nil
-}
-
-func newBaseQueueClient[V any](ctx context.Context, session *Session, queueName string, queueType NamedQueueType, queueID int32) (*baseQueueClient[V], error) {
-	if session.IsClosed() {
+	req, err := m.newEnsureQueueRequest(name, kind)
+	if err != nil {
+		return nil, err
+	}
+	r, err := m.messagingCall(ctx, req, replyID)
+	if err != nil {
+		return nil, err
+	}
+	bq := &baseQueueClient[V]{queueType: kind, name: name, queueID: r.id, session: s, manager: m, valueSerializer: sessionSerializer[V](s), mutex: &sync.RWMutex{}}
+	var q NamedQueue[V] = &namedQueue[V]{bq}
+	if kind == Dequeue {
+		q = &namedDequeue[V]{bq}
+	}
+	s.clientMutex.Lock()
+	defer s.clientMutex.Unlock()
+	if s.IsClosed() {
 		return nil, ErrClosed
 	}
-
-	bq := baseQueueClient[V]{
-		queueType:       queueType,
-		ctx:             ctx,
-		name:            queueName,
-		queueID:         queueID,
-		session:         session,
-		valueSerializer: sessionSerializer[V](session),
-		mutex:           &sync.RWMutex{},
+	if s.v1StreamManagerQueue != m {
+		return nil, ErrMessagingDisconnected
 	}
+	s.queueIDMap.Add(name, r.id)
+	s.queues[name] = q
+	return q, nil
+}
 
-	return &bq, nil
+// current requires session.clientMutex. Names and IDs can both be reused.
+func (bq *baseQueueClient[V]) current() NamedQueue[V] {
+	switch q := bq.session.queues[bq.name].(type) {
+	case *namedQueue[V]:
+		if q.baseQueueClient == bq {
+			return q
+		}
+	case *namedDequeue[V]:
+		if q.baseQueueClient == bq {
+			return q
+		}
+	}
+	return nil
+}
+func (bq *baseQueueClient[V]) active() bool {
+	bq.session.clientMutex.RLock()
+	defer bq.session.clientMutex.RUnlock()
+	return bq.current() != nil && !bq.destroying
 }
 
 // NamedQueue
 
 func (nq *namedQueue[V]) Clear(ctx context.Context) error {
-	if nq.isDestroyed || nq.isReleased {
+	if !nq.active() {
 		return ErrQueueDestroyedOrReleased
 	}
 
-	return nq.baseQueueClient.session.v1StreamManagerQueue.genericQueueRequest(ctx, pb1.NamedQueueRequestType_Clear, nq.name)
+	return nq.manager.genericQueueRequest(ctx, pb1.NamedQueueRequestType_Clear, nq.queueID)
 }
 
 func (nq *namedQueue[V]) Destroy(ctx context.Context) error {
-	if nq.isDestroyed || nq.isReleased {
+	if !nq.active() {
 		return ErrQueueDestroyedOrReleased
 	}
 
@@ -225,52 +250,47 @@ func (nq *namedQueue[V]) Destroy(ctx context.Context) error {
 }
 
 func releaseInternal[V any](ctx context.Context, bc *baseQueueClient[V], destroy bool) error {
-	if bc.isDestroyed || bc.isReleased {
+	s := bc.session
+	s.clientMutex.Lock()
+	q := bc.current()
+	if q == nil || bc.destroying {
+		s.clientMutex.Unlock()
 		return ErrQueueDestroyedOrReleased
 	}
-
-	// protect updates to maps
-	bc.session.mapMutex.Lock()
-	defer bc.session.mapMutex.Unlock()
-
+	event := QueueReleased
 	if destroy {
-		newCtx, cancel := bc.session.ensureContext(ctx)
-		if cancel != nil {
-			defer cancel()
-		}
-
-		err := bc.session.v1StreamManagerQueue.genericQueueRequest(newCtx, pb1.NamedQueueRequestType_Destroy, bc.name)
-		if err != nil {
+		bc.destroying = true
+		s.clientMutex.Unlock()
+		err := bc.manager.genericQueueRequest(ctx, pb1.NamedQueueRequestType_Destroy, bc.queueID)
+		s.clientMutex.Lock()
+		bc.destroying = false
+		if err != nil || bc.current() == nil {
+			s.clientMutex.Unlock()
 			return err
 		}
-		bc.isDestroyed = true
-	} else {
-		if existingQueue, ok := bc.session.queues[bc.name]; ok {
-			bc.generateQueueLifecycleEvent(existingQueue, QueueReleased)
-			bc.isReleased = true
-		}
+		event = QueueDestroyed
 	}
-
-	delete(bc.session.queues, bc.name)
-	bc.session.queueIDMap.Remove(bc.name)
-
+	delete(s.queues, bc.name)
+	s.queueIDMap.Remove(bc.name)
+	s.clientMutex.Unlock()
+	bc.generateQueueLifecycleEvent(q, event)
 	return nil
 }
 
 func (nq *namedQueue[V]) IsEmpty(ctx context.Context) (bool, error) {
-	if nq.isDestroyed || nq.isReleased {
+	if !nq.active() {
 		return false, ErrQueueDestroyedOrReleased
 	}
 
-	return nq.baseQueueClient.session.v1StreamManagerQueue.genericBoolValueQueue(ctx, pb1.NamedQueueRequestType_IsEmpty, nq.name)
+	return nq.manager.genericBoolValueQueue(ctx, pb1.NamedQueueRequestType_IsEmpty, nq.queueID)
 }
 
 func (nq *namedQueue[V]) IsReady(ctx context.Context) (bool, error) {
-	if nq.isDestroyed || nq.isReleased {
+	if !nq.active() {
 		return false, ErrQueueDestroyedOrReleased
 	}
 
-	return nq.baseQueueClient.session.v1StreamManagerQueue.genericBoolValueQueue(ctx, pb1.NamedQueueRequestType_IsReady, nq.name)
+	return nq.manager.genericBoolValueQueue(ctx, pb1.NamedQueueRequestType_IsReady, nq.queueID)
 }
 
 func (nq *namedQueue[V]) GetName() string {
@@ -286,11 +306,11 @@ func (nq *namedQueue[V]) Release() {
 }
 
 func (nq *namedQueue[V]) Size(ctx context.Context) (int32, error) {
-	if nq.isDestroyed {
+	if !nq.active() {
 		return 0, ErrQueueDestroyedOrReleased
 	}
 
-	return nq.baseQueueClient.session.v1StreamManagerQueue.sizeQueue(ctx, nq.name)
+	return nq.manager.sizeQueue(ctx, nq.queueID)
 }
 
 func (nq *namedQueue[V]) OfferTail(ctx context.Context, value V) error {
@@ -298,7 +318,7 @@ func (nq *namedQueue[V]) OfferTail(ctx context.Context, value V) error {
 }
 
 func offerInternal[V any](ctx context.Context, bq *baseQueueClient[V], value V, offerType pb1.NamedQueueRequestType) error {
-	if bq.isDestroyed || bq.isReleased {
+	if !bq.active() {
 		return ErrQueueDestroyedOrReleased
 	}
 
@@ -307,28 +327,13 @@ func offerInternal[V any](ctx context.Context, bq *baseQueueClient[V], value V, 
 		return err
 	}
 
-	streamManager := bq.session.v1StreamManagerQueue
-
-	req, err := streamManager.newOfferTail(offerType, bq.name, binValue)
+	valueMessage, err := anypb.New(wrapperspb.Bytes(binValue))
 	if err != nil {
 		return err
 	}
-
-	requestType, err := streamManager.submitQueueRequest(req, offerType)
+	result, err := bq.manager.queueValue(ctx, offerType, bq.queueID, valueMessage)
 	if err != nil {
 		return err
-	}
-
-	newCtx, cancel := bq.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	defer streamManager.cleanupRequest(req.Id)
-
-	result, err1 := waitForResponse(newCtx, requestType.ch)
-	if err1 != nil {
-		return err1
 	}
 
 	var message = &pb1.QueueOfferResult{}
@@ -353,7 +358,7 @@ func (nq *namedQueue[V]) PollHead(ctx context.Context) (*V, error) {
 }
 
 func (nq *namedQueue[V]) AddLifecycleListener(listener QueueLifecycleListener[V]) error {
-	if nq.isDestroyed || nq.isReleased {
+	if !nq.active() {
 		return ErrQueueDestroyedOrReleased
 	}
 
@@ -362,7 +367,7 @@ func (nq *namedQueue[V]) AddLifecycleListener(listener QueueLifecycleListener[V]
 }
 
 func (nq *namedQueue[V]) RemoveLifecycleListener(listener QueueLifecycleListener[V]) error {
-	if nq.isDestroyed || nq.isReleased {
+	if !nq.active() {
 		return ErrQueueDestroyedOrReleased
 	}
 
@@ -371,30 +376,11 @@ func (nq *namedQueue[V]) RemoveLifecycleListener(listener QueueLifecycleListener
 }
 
 func peekOrPollHead[V any](ctx context.Context, bq *baseQueueClient[V], reqType pb1.NamedQueueRequestType) (*V, error) {
-	if bq.isDestroyed || bq.isReleased {
+	if !bq.active() {
 		return nil, ErrQueueDestroyedOrReleased
 	}
 
-	streamManager := bq.session.v1StreamManagerQueue
-
-	req, err := streamManager.newWrapperProxyQueueRequest(bq.name, reqType, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	requestType, err := streamManager.submitQueueRequest(req, reqType)
-	if err != nil {
-		return nil, err
-	}
-
-	newCtx, cancel := bq.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	defer streamManager.cleanupRequest(req.Id)
-
-	result, err := waitForResponse(newCtx, requestType.ch)
+	result, err := bq.manager.queueValue(ctx, reqType, bq.queueID, nil)
 	if err != nil {
 		return nil, err
 	}

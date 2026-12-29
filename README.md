@@ -44,6 +44,20 @@ Building the Java test fixtures for the default Coherence CE `27.01-SNAPSHOT` re
 
 > Note: If you wish to use Go versions < 1.23 you can use v2.0.0 of the client.
 
+#### Messaging transport
+
+Queues and topics use separate v1 service streams on the session connection. Use a JSON session.
+Each operation shares one context deadline across service initialization, sending and the terminal reply.
+An already cancelled call is never dispatched. After dispatch, a cancellation, timeout or connection loss can leave
+the outcome unknown. The client does not replay the operation. Check application state before retrying an
+offer, poll, publish, receive, commit or destroy.
+
+Each stream admits up to 256 pending requests with a combined 16 MiB budget for queued or sending requests
+and retained response payloads. A limit violation returns `ErrMessagingBusy`. If it occurs while processing a
+reply the operation may already have taken effect. After service loss, acquire new handles explicitly.
+A queue failure leaves topics and caches usable when their streams remain healthy. Closing the session retires
+all handles. A lifecycle notification never acknowledges a request.
+
 #### <a name="start"></a> Starting a gRPC enabled Coherence cluster
 
 Before testing the Go client, you must ensure a Coherence cluster is available. 
