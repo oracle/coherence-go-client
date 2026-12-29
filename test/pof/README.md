@@ -980,6 +980,31 @@ if err != nil {
 record, err := pof.Decode(frame)
 ```
 
+Use `Property` and `WithProperty` for a local edit without a schema. For
+example, to change the balance in the Account above while preserving the
+owner, version and any unknown fields:
+
+```go
+balance, err := pof.Encode(int64(43))
+if err != nil {
+    return err
+}
+edited, err := frame.WithProperty(&balance, 1)
+if err != nil {
+    return err
+}
+owner, present, err := edited.Property(0)
+```
+
+A path can cross nested indexed application records, including explicitly
+indexed hierarchy levels. Pass a nil pointer to delete a property or a
+framed POF null to store an explicit null. An absent leaf returns
+`present == false`. Missing parents, non-record traversal and invalid indexes
+are errors. The caller chooses the schema and binary width. A compact
+integer has no implicit Long type. The edited frame must still meet all
+codec limits. These methods never contact the server or mutate the original
+frame. A later unconditional Put can overwrite a concurrent update.
+
 Indexes must increase strictly from 0 through 2147483646. Gaps are allowed.
 Java reserves 2147483647. The explicit fields retain zero, false and nil.
 `pof.Compact` preserves tiny integers (`int32` −1 through 22), booleans,

@@ -122,6 +122,27 @@ func accountEditor(t *testing.T) func(string, string, []byte, any) {
 		if err != nil || !bytes.Equal(got, want) {
 			t.Fatalf("%s: edit %x, want %x, %v", name, got, want, err)
 		}
+		// The same edit without either schema must preserve the exact tail.
+		raw, err := pof.NewRawValue(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		balance, err := pof.Encode(int64(43))
+		if err != nil {
+			t.Fatal(err)
+		}
+		edited, err := raw.WithProperty(&balance, 1)
+		if err != nil || !bytes.Equal(edited.Bytes(), got) {
+			t.Fatalf("%s: raw edit %x, %v", name, edited.Bytes(), err)
+		}
+		later, found, err := edited.Property(3)
+		if err != nil || !found {
+			t.Fatalf("%s: missing future property: %v", name, err)
+		}
+		original, found, err := raw.Property(3)
+		if err != nil || !found || !bytes.Equal(original.Bytes(), later.Bytes()) {
+			t.Fatalf("%s: changed future property: %v", name, err)
+		}
 		rebuilt, err := typed.Serialize(accountV3{"Ada", 43, "EUR", extra})
 		if err != nil || !bytes.Equal(got, rebuilt) {
 			t.Fatalf("%s: typed edit %x, want %x, %v", name, rebuilt, got, err)
