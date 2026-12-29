@@ -908,3 +908,30 @@ func (af *arrayOfFilters) predicates() []Filter { return af.Filters }
 func (ef *extractorFilter[T, E]) viewExtractorOK() bool {
 	return extractors.IsViewExtractor(ef.Extractor)
 }
+
+// IsKeyPredicate reports whether a view predicate depends only on the key.
+// Its result cannot change when a value is inserted or replaced.
+func IsKeyPredicate(f Filter) bool {
+	return IsViewPredicate(f) && keyPredicate(f)
+}
+
+func keyPredicate(f Filter) bool {
+	switch p := f.(type) {
+	case *notFilter:
+		return keyPredicate(p.Filter)
+	case interface{ keyOnly() bool }:
+		return p.keyOnly()
+	case interface{ predicates() []Filter }:
+		for _, child := range p.predicates() {
+			if !keyPredicate(child) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func (ef *extractorFilter[T, E]) keyOnly() bool {
+	return extractors.IsViewKeyExtractor(ef.Extractor)
+}

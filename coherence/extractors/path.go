@@ -159,3 +159,15 @@ func (e invalidExtractor[E]) Extract(any) (E, error) {
 func (e invalidExtractor[E]) MarshalJSON() ([]byte, error) {
 	return nil, fmt.Errorf("%w: %s", pof.ErrUnsupported, e.reason)
 }
+
+// IsViewKeyExtractor reports whether the extractor reads only the key and
+// is valid for continuous queries, even when the entry has no value yet.
+func IsViewKeyExtractor[T, E any](e ValueExtractor[T, E]) bool {
+	switch v := any(e).(type) {
+	case *keyExtractor[E]:
+		return IsViewExtractor(e)
+	case *PofExtractor[E]:
+		return IsViewExtractor(e) && v.target == 1
+	}
+	return false
+}

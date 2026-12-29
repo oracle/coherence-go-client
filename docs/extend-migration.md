@@ -58,10 +58,15 @@ fence late fills and old generations. Use invalidation for POF today.
 ## Writing safely
 
 The [Extend continuous query cache](https://github.com/oracle/coherence-cpp-extend-client/blob/7e496a1f9b077fd79966e16470776262f3fd12f8/include/public/coherence/net/cache/ContinuousQueryCache.hpp)
-has a wider contract. Go views are read-only. Write through the source
-map when the application authorizes that change independently of the
-view. A membership check on the local image followed by a write races
-with other clients.
+has a wider contract. For predicates depending only on the key, open a
+[WritableQueryCache](../coherence/writable_view.go). Each Put or Remove
+checks the original frozen predicate on the server inside one single-entry
+operation. Put can insert an absent key. Remove requires a present entry.
+A false result with no error means the write did not apply. The read-only
+image returned by View() follows server events, so reads can lag the reply.
+An invocation error withdraws that generation for a fresh scan without
+resending the write. Closing prevents new operations and leaves the source
+and admitted operations under their existing lifetimes.
 
 For a single existing counter, use one entry processor to increment
 the value on the server. In this example the key is a string and the
@@ -81,7 +86,7 @@ or an application operation ID before considering another attempt.
 Replaying an increment can apply it twice. A bulk error can follow
 partial mutation.
 
-Before a writable view can enforce a predicate, a server operation must
+For a predicate that depends on values, a server operation would need to
 evaluate current membership and the proposed entry atomically with the
 change. Inserts must satisfy the predicate. Replacements require a
 matching existing row and a matching proposed row. Removals require
