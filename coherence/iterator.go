@@ -7,326 +7,249 @@
 package coherence
 
 import (
-	"container/list"
 	"context"
 	"errors"
-	pb "github.com/oracle/coherence-go-client/v2/proto"
-	"google.golang.org/protobuf/types/known/wrapperspb"
 	"io"
+	"iter"
 	"sync"
+
+	pb "github.com/oracle/coherence-go-client/v2/proto"
 )
 
-var (
-	_ keyPageIterator[int, string]   = &streamedKeyIterator[int, string]{}
-	_ entryPageIterator[int, string] = &streamedEntryIterator[int, string]{}
-	_ valuePageIterator[int, string] = &streamedValueIterator[int, string]{}
+// ErrDone is retained for compatibility. Paged iterators end by exhaustion.
+var ErrDone = errors.New("iterator done")
 
-	// ErrDone indicates that there are no more entries to return.
-	ErrDone = errors.New("iterator done")
-)
-
-// keyPageIterator defines an iterator of type K which is used to return
-// values from KeySet() function. This iterator pages data internally so that
-// if this iterator is called on a large cache it does not end up returning
-// every key at once and potentially causing memory pressure.
-//
-// You can keep calling .Next() until err returns coherence.ErrDone, which indicates no more keys to iterate.
-// This is an internal type only.
-type keyPageIterator[K comparable, V any] interface {
-	// Next returns the next key and error, if error is ErrDone then this means
-	// there are no more keys, otherwise it means an actual error.
-	Next() (*K, error)
+// PagedKeys iterates over the keys of a map or cache, requesting pages on
+// demand. Break the range to stop. One deadline covers the whole iteration.
+// An error follows any successfully received rows and ends the iteration.
+func PagedKeys[K comparable, V any](ctx context.Context, source NamedMap[K, V]) iter.Seq2[K, error] {
+	return pagedQuery(ctx, source, true, func(k *K, _ *V) K { return *k })
 }
 
-type streamedKeyIterator[K comparable, V any] struct {
-	exhausted bool
-	dataList  *list.List
-	ctx       context.Context
-	bc        *baseClient[K, V]
-	cookie    []byte
-	sync.RWMutex
+// PagedEntries iterates over entries using the same paging and cancellation
+// rules as [PagedKeys]. A nil value pointer represents a stored null.
+func PagedEntries[K comparable, V any](ctx context.Context, source NamedMap[K, V]) iter.Seq2[Entry[K, *V], error] {
+	return pagedQuery(ctx, source, false, func(k *K, v *V) Entry[K, *V] { return Entry[K, *V]{Key: *k, Value: v} })
 }
 
-func newKeyPageIterator[K comparable, V any](ctx context.Context, bc *baseClient[K, V]) keyPageIterator[K, V] {
-	iter := &streamedKeyIterator[K, V]{
-		exhausted: false,
-		dataList:  list.New(),
-		ctx:       ctx,
-		bc:        bc,
-		cookie:    make([]byte, 0),
-	}
-
-	return iter
+// PagedValues iterates over values using the same paging and cancellation
+// rules as [PagedKeys]. Equal values are repeated and a stored null yields nil.
+func PagedValues[K comparable, V any](ctx context.Context, source NamedMap[K, V]) iter.Seq2[*V, error] {
+	return pagedQuery(ctx, source, false, func(_ *K, v *V) *V { return v })
 }
 
-func (it *streamedKeyIterator[K, V]) Next() (*K, error) {
-	it.Lock()
-	defer it.Unlock()
-
-	// attempt to get next page of data if we have none
-	for it.dataList.Len() == 0 && !it.exhausted {
-		if err := it.getNextPage(); err != nil {
-			// could not get next page of data
-			return nil, err
+func pagedQuery[K comparable, V, R any](parent context.Context, source NamedMap[K, V], keysOnly bool, project func(*K, *V) R) iter.Seq2[R, error] {
+	return func(yield func(R, error) bool) {
+		bc := source.getBaseClient()
+		ctx, cancel := queryContext(parent, bc.session)
+		defer cancel()
+		err := bc.walkPages(ctx, keysOnly, func(k *K, v *V) bool { return yield(project(k, v), nil) })
+		if err != nil {
+			var zero R
+			yield(zero, err)
 		}
 	}
-
-	// if we are exhausted and no data, indicate this in error
-	if it.exhausted && it.dataList.Len() == 0 {
-		return nil, ErrDone
-	}
-
-	// we have at least 1 entry in dataList
-	first := it.dataList.Front()
-	key := first.Value.(K)
-
-	// remove the first entry
-	it.dataList.Remove(first)
-
-	return &key, nil
 }
 
-// getNextPage retrieves the next page of data from the gRPC connection and sets the
-// current state to reflect the result of the operation.
-func (it *streamedKeyIterator[K, V]) getNextPage() error {
-	var (
-		err      = it.bc.ensureClientConnection()
-		client   pb.NamedCacheService_NextKeySetPageClient
-		m        = new(wrapperspb.BytesValue)
-		response *K
-		first    = true
-	)
+// Legacy channel consumers signal early exit by canceling their context.
+// Reserve a slot so cancellation can replace a pending row with the error
+// and terminate the producer even when the consumer never reads again.
+func pageChannel[K comparable, V, R any](parent context.Context, bc *baseClient[K, V], keysOnly bool, project func(*K, *V, error) R) <-chan R {
+	ctx, cancel := queryContext(parent, bc.session)
+	out := make(chan R, 1)
+	go func() {
+		defer close(out)
+		defer cancel()
+		err := bc.walkPages(ctx, keysOnly, func(k *K, v *V) bool {
+			select {
+			case out <- project(k, v, nil):
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		})
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			sendQueryError(ctx, out, err, func(e error) R { return project(nil, nil, e) })
+		}
+	}()
+	return out
+}
 
-	if err != nil {
-		return err
+func executeKeySet[K comparable, V any](ctx context.Context, bc *baseClient[K, V]) <-chan *StreamedKey[K] {
+	return pageChannel(ctx, bc, true, func(k *K, _ *V, err error) *StreamedKey[K] {
+		if err != nil {
+			return &StreamedKey[K]{Err: err}
+		}
+		return &StreamedKey[K]{Key: *k}
+	})
+}
+
+func executeEntrySet[K comparable, V any](ctx context.Context, bc *baseClient[K, V]) <-chan *StreamedEntry[K, V] {
+	return pageChannel(ctx, bc, false, makeStreamedEntry[K, V])
+}
+
+func executeValuesNoFilter[K comparable, V any](ctx context.Context, bc *baseClient[K, V]) <-chan *StreamedValue[V] {
+	return pageChannel(ctx, bc, false, func(_ *K, v *V, err error) *StreamedValue[V] {
+		if v == nil {
+			return &StreamedValue[V]{Err: err, IsValueEmpty: err == nil}
+		}
+		return &StreamedValue[V]{Value: *v}
+	})
+}
+
+// The transport can finish the current page while the caller processes a
+// row (including making a reentrant call on the same v1 stream). Only the
+// consumer starts a continuation. Never read ahead into another page.
+type pageBuffer struct {
+	mu    sync.Mutex
+	rows  []BinaryKeyAndValue
+	ready chan struct{}
+	// Written by the producer and read after it closes ready.
+	cookie []byte
+	header bool
+	err    error
+}
+
+func (p *pageBuffer) add(row BinaryKeyAndValue) {
+	if !p.header {
+		p.cookie, p.header = row.Cookie, true
+		return
 	}
-
-	newCtx, cancel := it.bc.session.ensureContext(it.ctx)
-	if cancel == nil {
-		// Decode failures can leave unread messages even with a caller deadline.
-		newCtx, cancel = context.WithCancel(newCtx)
+	p.mu.Lock()
+	p.rows = append(p.rows, row)
+	p.mu.Unlock()
+	select {
+	case p.ready <- struct{}{}:
+	default:
 	}
-	defer cancel()
+}
 
-	request := &pb.PageRequest{Scope: it.bc.sessionOpts.Scope, Cache: it.bc.name, Format: it.bc.format, Cookie: it.cookie}
+func (p *pageBuffer) take() []BinaryKeyAndValue {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	rows := p.rows
+	p.rows = nil
+	return rows
+}
 
-	if client, err = it.bc.client.NextKeySetPage(newCtx, request); err != nil {
-		return err
-	}
-
-	// reset the data
-	it.dataList = list.New()
-
+func (bc *baseClient[K, V]) walkPages(ctx context.Context, keysOnly bool, yield func(*K, *V) bool) error {
+	var cookie []byte
 	for {
-		m, err = client.Recv()
-		if err == io.EOF {
-			// end of stream
-			break
-		} else if err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-
-		if first {
-			// first entry will always be the cookie so store back in 'it.cookie' to be sent with next request
-			it.cookie = m.Value
-			if len(it.cookie) == 0 {
-				it.exhausted = true
-			}
-			first = false
-		} else {
-			// no error so deserialize the key
-			if response, err = decodePageKey(it.bc.keySerializer, m.Value); err != nil {
-				return err
-			}
-
-			it.dataList.PushBack(*response)
-		}
-	}
-
-	if first {
-		it.exhausted = true
-	}
-
-	return nil
-}
-
-func decodePageKey[K comparable](serializer Serializer[K], data []byte) (*K, error) {
-	key, err := serializer.Deserialize(data)
-	if err == nil && key == nil {
-		return nil, errors.New("missing key in page response")
-	}
-	return key, err
-}
-
-// entryPageIterator defines an iterator of type Entry which is used to return
-// entries from EntrySet() function. This iterator pages data internally so that
-// if this iterator is called on a large cache it does not end up returning
-// every entry at once and potentially causing memory pressure.
-//
-// You can keep calling .Next() until err returns coherence.ErrDone, which indicates no more entries to iterate.
-// This is an internal type only.
-type entryPageIterator[K comparable, V any] interface {
-	// Next returns the next entry and error, if error is ErrDone then this means
-	// there are no more entries, otherwise it means an actual error.
-	Next() (*Entry[K, *V], error)
-}
-
-func newEntryPageIterator[K comparable, V any](ctx context.Context, bc *baseClient[K, V]) entryPageIterator[K, V] {
-	iter := &streamedEntryIterator[K, V]{
-		exhausted: false,
-		dataList:  list.New(),
-		ctx:       ctx,
-		bc:        bc,
-		cookie:    make([]byte, 0),
-	}
-
-	return iter
-}
-
-type streamedEntryIterator[K comparable, V any] struct {
-	exhausted bool
-	dataList  *list.List
-	ctx       context.Context
-	bc        *baseClient[K, V]
-	cookie    []byte
-	sync.RWMutex
-}
-
-func (it *streamedEntryIterator[K, V]) Next() (*Entry[K, *V], error) {
-	it.Lock()
-	defer it.Unlock()
-
-	// attempt to get next page of data if we have none
-	for it.dataList.Len() == 0 && !it.exhausted {
-		if err := it.getNextPage(); err != nil {
-			// could not get next page of data
-			return nil, err
-		}
-	}
-
-	// if we are exhausted and no data, indicate this in error
-	if it.exhausted && it.dataList.Len() == 0 {
-		return nil, ErrDone
-	}
-
-	// we have at least 1 entry in dataList
-	first := it.dataList.Front()
-	entry := first.Value
-	entryValue := entry.(Entry[K, *V])
-
-	// remove the first entry
-	it.dataList.Remove(first)
-
-	return &entryValue, nil
-}
-
-// getNextPage retrieves the next page of data from the gRPC connection and sets the
-// current state to reflect the result of the operation.
-func (it *streamedEntryIterator[K, V]) getNextPage() error {
-	var (
-		err    = it.bc.ensureClientConnection()
-		client pb.NamedCacheService_NextEntrySetPageClient
-		m      = new(pb.EntryResult)
-		key    *K
-		value  *V
-		first  = true
-	)
-
-	if err != nil {
-		return err
-	}
-
-	newCtx, cancel := it.bc.session.ensureContext(it.ctx)
-	if cancel == nil {
-		// Decode failures can leave unread messages even with a caller deadline.
-		newCtx, cancel = context.WithCancel(newCtx)
-	}
-	defer cancel()
-
-	request := &pb.PageRequest{Scope: it.bc.sessionOpts.Scope, Cache: it.bc.name, Format: it.bc.format, Cookie: it.cookie}
-
-	if client, err = it.bc.client.NextEntrySetPage(newCtx, request); err != nil {
-		return err
-	}
-
-	// reset the data
-	it.dataList = list.New()
-
-	for {
-		m, err = client.Recv()
-		if err == io.EOF {
-			// end of stream
-			break
-		} else if err != nil {
+		next, err := bc.walkPage(ctx, keysOnly, cookie, yield)
+		if err != nil || len(next) == 0 {
 			return err
 		}
+		cookie = next
+	}
+}
 
-		if first {
-			// first entry will always be the cookie so store back in 'it.cookie' to be sent with next request
-			it.cookie = m.Cookie
-			if len(it.cookie) == 0 {
-				it.exhausted = true
+func (bc *baseClient[K, V]) walkPage(parent context.Context, keysOnly bool, cookie []byte, yield func(*K, *V) bool) ([]byte, error) {
+	// Stop the transport even if the consumer pauses on a decode error.
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	p := &pageBuffer{ready: make(chan struct{}, 1)}
+	go func() {
+		defer close(p.ready)
+		p.err = bc.readPage(ctx, keysOnly, cookie, p.add)
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case _, open := <-p.ready:
+			if !open {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				if p.err != nil {
+					return nil, p.err
+				}
+				if !p.header {
+					return nil, errors.New("missing page cookie")
+				}
+				return p.cookie, nil
 			}
-			first = false
-		} else {
-			// no error so deserialize the key
-			if key, err = decodePageKey(it.bc.keySerializer, m.Key); err != nil {
-				return err
+		}
+		for _, r := range p.take() {
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
-
-			if value, err = it.bc.valueSerializer.Deserialize(m.Value); err != nil {
-				return err
+			key, err := bc.keySerializer.Deserialize(r.Key)
+			if err != nil {
+				return nil, err
 			}
-
-			it.dataList.PushBack(Entry[K, *V]{Key: *key, Value: value})
+			if key == nil {
+				return nil, errors.New("missing key in page response")
+			}
+			var value *V
+			if !keysOnly {
+				value, err = bc.valueSerializer.Deserialize(r.Value)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if !yield(key, value) {
+				return nil, nil
+			}
 		}
 	}
+}
 
-	if first {
-		it.exhausted = true
+func (bc *baseClient[K, V]) readPage(ctx context.Context, keysOnly bool, cookie []byte, emit func(BinaryKeyAndValue)) error {
+	if err := bc.ensureClientConnectionContext(ctx); err != nil {
+		return err
 	}
-
-	return nil
-}
-
-// valuePageIterator defines an iterator of type V which is used to return
-// values from Values() function. This iterator pages data internally so that
-// if this iterator is called on a large cache it does not end up returning
-// every value at once and potentially causing memory pressure.
-//
-// You can keep calling .Next() until err returns coherence.ErrDone, which indicates no more entries to iterate.
-// This is an internal type only.
-type valuePageIterator[K comparable, V any] interface {
-	// Next returns the next value and error, if error is ErrDone then this means
-	// there are no more keys, otherwise it means an actual error.
-	Next() (*V, error)
-}
-
-type streamedValueIterator[K comparable, V any] struct {
-	entryIterator *streamedEntryIterator[K, V]
-}
-
-func newValuePageIterator[K comparable, V any](ctx context.Context, bc *baseClient[K, V]) valuePageIterator[K, V] {
-	internalIter := &streamedEntryIterator[K, V]{
-		exhausted: false,
-		dataList:  list.New(),
-		ctx:       ctx,
-		bc:        bc,
-		cookie:    make([]byte, 0),
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-
-	// use an streamedEntryIterator but only return the value
-	iter := &streamedValueIterator[K, V]{entryIterator: internalIter}
-
-	return iter
-}
-
-func (it *streamedValueIterator[K, V]) Next() (*V, error) {
-	// call the entry iterator but only return the value
-	entry, err := it.entryIterator.Next()
-
+	if bc.getProtocolVersion() > 0 {
+		return bc.session.v1StreamManagerCache.readPage(ctx, bc.name, keysOnly, cookie, emit)
+	}
+	req := &pb.PageRequest{Cache: bc.name, Scope: bc.sessionOpts.Scope, Format: bc.format, Cookie: cookie}
+	if keysOnly {
+		stream, err := bc.client.NextKeySetPage(ctx, req)
+		if err != nil {
+			return err
+		}
+		for first := true; ; first = false {
+			row, err := stream.Recv()
+			if err == io.EOF {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if first {
+				emit(BinaryKeyAndValue{Cookie: row.Value})
+			} else {
+				emit(BinaryKeyAndValue{Key: row.Value})
+			}
+		}
+	}
+	stream, err := bc.client.NextEntrySetPage(ctx, req)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return entry.Value, nil
+	for first := true; ; first = false {
+		row, err := stream.Recv()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if first && (len(row.Key) != 0 || len(row.Value) != 0) {
+			return errors.New("expected page cookie before entries")
+		}
+		emit(BinaryKeyAndValue{Cookie: row.Cookie, Key: row.Key, Value: row.Value})
+	}
 }

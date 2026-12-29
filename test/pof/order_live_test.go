@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"os"
 	"slices"
 	"strconv"
@@ -51,6 +52,7 @@ func TestLiveQueryParity(t *testing.T) {
 				defer m.Release()
 				t.Run("bounds", func(t *testing.T) { liveBounds(t, ctx, m) })
 				t.Run("stream", func(t *testing.T) { liveStreams(t, ctx, m, format) })
+				t.Run("pages", func(t *testing.T) { livePages(t, ctx, m) })
 				t.Run("sort", func(t *testing.T) {
 					fixed := os.Getenv("GO_POF_TEST_SORTED") == "1"
 					ordered := fixed || store != "pof" || session.GetProtocolVersion() == 0
@@ -158,6 +160,77 @@ func liveStreams(t *testing.T, ctx context.Context, m parityMap, format string) 
 		delete(data, row.Key)
 	}
 	g.Expect(data).To(gomega.BeEmpty())
+}
+
+// Stop before dispatch and after one row, then check an unrelated request
+// and exhaust a fresh iterator on the same session.
+func checkClose[T any](t *testing.T, ctx context.Context, m parityMap, seq iter.Seq2[T, error]) []T {
+	t.Helper()
+	for count := range 2 {
+		next, stop := iter.Pull2(seq)
+		if count == 1 {
+			if _, err, ok := next(); err != nil || !ok {
+				stop()
+				t.Fatalf("expected first row: ok=%t, err=%v", ok, err)
+			}
+		}
+		stop()
+		stop()
+		if _, _, ok := next(); ok {
+			t.Fatal("row after stop")
+		}
+		if value, err := m.Get(ctx, "b"); err != nil || deref(value) != "same" {
+			t.Fatalf("get after stop: %v, %v", value, err)
+		}
+	}
+	var rows []T
+	for row, err := range seq {
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func requireEmptyPage[T any](t *testing.T, seq iter.Seq2[T, error]) {
+	t.Helper()
+	for row, err := range seq {
+		t.Fatalf("empty cache yielded %v, %v", row, err)
+	}
+}
+
+func livePages(t *testing.T, ctx context.Context, m parityMap) {
+	g := gomega.NewWithT(t)
+	g.Expect(m.Clear(ctx)).To(gomega.Succeed())
+	requireEmptyPage(t, coherence.PagedEntries(ctx, m))
+	requireEmptyPage(t, coherence.PagedKeys(ctx, m))
+	requireEmptyPage(t, coherence.PagedValues(ctx, m))
+	data := map[string]any{"a": "same", "b": "same", "c": nil}
+	g.Expect(m.PutAll(ctx, data)).To(gomega.Succeed())
+	for _, paged := range []bool{false, true} {
+		keys := coherence.StreamKeys(ctx, m, nil)
+		entries := coherence.StreamEntries(ctx, m, nil)
+		values := coherence.StreamValues(ctx, m, nil)
+		if paged {
+			keys = coherence.PagedKeys(ctx, m)
+			entries = coherence.PagedEntries(ctx, m)
+			values = coherence.PagedValues(ctx, m)
+		}
+		g.Expect(checkClose(t, ctx, m, keys)).To(gomega.ConsistOf("a", "b", "c"))
+		rows := checkClose(t, ctx, m, entries)
+		g.Expect(rows).To(gomega.HaveLen(len(data)))
+		got := map[string]any{}
+		for _, r := range rows {
+			got[r.Key] = deref(r.Value)
+		}
+		g.Expect(got).To(gomega.Equal(data))
+		var all []any
+		for _, v := range checkClose(t, ctx, m, values) {
+			all = append(all, deref(v))
+		}
+		g.Expect(all).To(gomega.ConsistOf("same", "same", nil))
+	}
 }
 
 func deref(v *any) any {

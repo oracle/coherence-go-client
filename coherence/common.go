@@ -65,8 +65,6 @@ const (
 	// ListenAllInvalidate evicts entries on any observed change in JSON
 	// or POF sessions. Set a positive HighUnits or HighUnitsMemory budget.
 	ListenAllInvalidate InvalidationStrategyType = 1
-
-	panicWarning = "recovered from panic, possible connection closed while received channel data: %v"
 )
 
 var (
@@ -739,13 +737,6 @@ func receiveEntries(ctx context.Context, recv func() (*pb.Entry, error), emit fu
 	}
 }
 
-// A schema error can stop decoding midway through a page or bulk response.
-// Consume the remainder so the shared v1 receiver can serve the next request.
-func drainResponses[T any](responses <-chan T) {
-	for range responses {
-	}
-}
-
 func makeStreamedEntry[K comparable, V any](key *K, value *V, err error) *StreamedEntry[K, V] {
 	streamedEntry := StreamedEntry[K, V]{Err: err}
 	if key != nil {
@@ -986,51 +977,6 @@ func (bc *baseClient[K, V]) streamInvokeAll(ctx context.Context, agent []byte, k
 		return err
 	}
 	return receiveEntries(ctx, stream.Recv, emit)
-}
-
-// executeKeySet executes the KeySet operation against a baseClient.
-func executeKeySet[K comparable, V any](ctx context.Context, bc *baseClient[K, V]) <-chan *StreamedKey[K] {
-	var (
-		err  = bc.ensureClientConnection()
-		ch   = make(chan *StreamedKey[K])
-		iter keyPageIterator[K, V]
-	)
-
-	if bc.getProtocolVersion() > 0 {
-		iter = newKeyPageIteratorV1[K, V](ctx, bc)
-	} else {
-		iter = newKeyPageIterator[K, V](ctx, bc)
-	}
-
-	if err != nil {
-		return failedStream(&StreamedKey[K]{Err: err})
-	}
-
-	go func() {
-		defer func() {
-			// catch panic of closed channel read in rare circumstances
-			if r := recover(); r != nil {
-				logMessage(WARNING, panicWarning, r)
-				return
-			}
-		}()
-
-		for {
-			result, err1 := iter.Next()
-
-			if errors.Is(err1, ErrDone) {
-				close(ch)
-				return
-			} else if err1 != nil {
-				ch <- &StreamedKey[K]{Err: err1}
-				close(ch)
-				return
-			}
-			ch <- &StreamedKey[K]{Key: *result}
-		}
-	}()
-
-	return ch
 }
 
 // executePutAll executes the PutAll operation against a baseClient.
@@ -1520,100 +1466,6 @@ func executeIsReady[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 		return false, ensureError(err)
 	}
 	return isReady.Value, nil
-}
-
-// executeEntrySet executes the KeySet operation against a baseClient.
-func executeEntrySet[K comparable, V any](ctx context.Context, bc *baseClient[K, V]) <-chan *StreamedEntry[K, V] {
-	var (
-		err  = bc.ensureClientConnection()
-		ch   = make(chan *StreamedEntry[K, V])
-		iter entryPageIterator[K, V]
-	)
-
-	if err != nil {
-		return failedStream(&StreamedEntry[K, V]{Err: err})
-	}
-
-	if bc.getProtocolVersion() > 0 {
-		iter = newEntryPageIteratorV1[K, V](ctx, bc)
-	} else {
-		iter = newEntryPageIterator[K, V](ctx, bc)
-	}
-
-	go func() {
-		defer func() {
-			// catch panic of closed channel read in rare circumstances
-			if r := recover(); r != nil {
-				logMessage(WARNING, panicWarning, r)
-				return
-			}
-		}()
-
-		for {
-			result, err1 := iter.Next()
-
-			if errors.Is(err1, ErrDone) {
-				close(ch)
-				return
-			} else if err1 != nil {
-				ch <- &StreamedEntry[K, V]{Err: err1}
-				close(ch)
-				return
-			}
-			ch <- makeStreamedEntry(&result.Key, result.Value, nil)
-		}
-	}()
-
-	return ch
-}
-
-// executeValuesNoFilter executes the Values operation against a baseClient when no filter is required.
-func executeValuesNoFilter[K comparable, V any](ctx context.Context, bc *baseClient[K, V]) <-chan *StreamedValue[V] {
-	var (
-		err  = bc.ensureClientConnection()
-		ch   = make(chan *StreamedValue[V])
-		iter valuePageIterator[K, V]
-	)
-
-	if err != nil {
-		return failedStream(&StreamedValue[V]{Err: err})
-	}
-
-	if bc.getProtocolVersion() > 0 {
-		iter = newValuePageIteratorV1[K, V](ctx, bc)
-	} else {
-		iter = newValuePageIterator[K, V](ctx, bc)
-	}
-
-	go func() {
-		defer func() {
-			// catch panic of closed channel read in rare circumstances
-			if r := recover(); r != nil {
-				logMessage(WARNING, panicWarning, r)
-				return
-			}
-		}()
-
-		for {
-			result, err1 := iter.Next()
-
-			if errors.Is(err1, ErrDone) {
-				close(ch)
-				return
-			} else if err1 != nil {
-				ch <- &StreamedValue[V]{Err: err1}
-				close(ch)
-				return
-			}
-			if result == nil {
-				ch <- &StreamedValue[V]{IsValueEmpty: true}
-			} else {
-				ch <- &StreamedValue[V]{Value: *result}
-			}
-		}
-	}()
-
-	return ch
 }
 
 func (bc *baseClient[K, V]) getProtocolVersion() int32 {

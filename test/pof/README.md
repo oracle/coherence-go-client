@@ -203,6 +203,40 @@ compare v0 and v1 query, index and processor fields, and decode a Java projectio
 [Live checks](query_controls_live_test.go) use Go collections and arrays
 inserted by the Java storage member on both storage formats.
 
+### Paged iteration
+
+Use `coherence.PagedKeys`, `coherence.PagedEntries` or `coherence.PagedValues`
+for an unfiltered scan of a map or cache. Iteration starts on the first
+read. The client can buffer the current server page while processing a row.
+It requests the next page only after the current page finishes successfully
+and the loop advances. A stored null yields a nil value pointer. Equal
+values from different keys appear separately.
+
+```go
+for entry, err := range coherence.PagedEntries(ctx, accounts) {
+    if err != nil {
+        return err
+    }
+    if entry.Value == nil {
+        fmt.Println("First null at key", entry.Key)
+        break
+    }
+}
+```
+
+Break the loop to stop early. With `next, stop := iter.Pull2(seq)`, defer
+`stop()` and call both functions from one goroutine. Cancel the context
+to interrupt a pending read from another goroutine. Cancellation discards
+unread rows and reports the context error. A server or decode error follows
+earlier valid rows once and ends the scan. Stage results until exhaustion
+if the application requires a complete scan.
+
+One deadline covers readiness and all pages, including time spent processing
+rows. Without an explicit deadline the session request timeout applies.
+For the channel methods `KeySet`, `EntrySet` and `Values`, drain the channel
+or cancel its context when leaving early. Use the streaming queries below
+for filtering and ordering.
+
 ### Streaming queries and server-side ordering
 
 With either JSON or POF, range over `coherence.StreamKeys`,

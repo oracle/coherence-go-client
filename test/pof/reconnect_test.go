@@ -29,7 +29,7 @@ type restartProxy struct {
 	v1.UnimplementedProxyServiceServer
 	baseID     int32
 	streams    atomic.Int32
-	pages      atomic.Int32
+	pages      chan scriptedPage
 	queries    chan scriptedQuery
 	invokes    chan scriptedInvoke
 	controls   chan []byte
@@ -127,23 +127,20 @@ func (p *restartProxy) SubChannel(stream v1.ProxyService_SubChannelServer) error
 			}
 		case v1.NamedCacheRequestType_QueryEntries, v1.NamedCacheRequestType_QueryKeys, v1.NamedCacheRequestType_QueryValues:
 			err = p.queryV1(stream, req.Id, op)
-			if err == errRejectedQuery {
-				failure := &v1.ErrorMessage{Message: err.Error()}
-				if err = stream.Send(&v1.ProxyResponse{Id: req.Id, Response: &v1.ProxyResponse_Error{Error: failure}}); err != nil {
-					return err
-				}
-				continue
-			}
-		case v1.NamedCacheRequestType_PageOfEntries:
+		case v1.NamedCacheRequestType_PageOfEntries, v1.NamedCacheRequestType_PageOfKeys:
 			err = p.sendPage(stream, req.Id, op)
-		case v1.NamedCacheRequestType_PageOfKeys:
-			failure := &v1.ErrorMessage{Message: "page rejected"}
+		default:
+			return fmt.Errorf("unexpected operation %v", op.Type)
+		}
+		if err == errRejectedQuery || err == errPageRejected {
+			failure := &v1.ErrorMessage{Message: err.Error()}
 			if err = stream.Send(&v1.ProxyResponse{Id: req.Id, Response: &v1.ProxyResponse_Error{Error: failure}}); err != nil {
 				return err
 			}
 			continue
-		default:
-			return fmt.Errorf("unexpected operation %v", op.Type)
+		}
+		if err == errPagePending {
+			continue
 		}
 		if err != nil {
 			return err
@@ -177,7 +174,7 @@ func startProxy(t *testing.T, address string, protocol int32, baseID int32) (str
 		t.Fatal(err)
 	}
 	server := grpc.NewServer()
-	proxy := &restartProxy{baseID: baseID, queries: make(chan scriptedQuery, 8), invokes: make(chan scriptedInvoke, 1), controls: make(chan []byte, 1), aggregates: make(chan []byte, 1)}
+	proxy := &restartProxy{baseID: baseID, pages: make(chan scriptedPage, 8), queries: make(chan scriptedQuery, 8), invokes: make(chan scriptedInvoke, 1), controls: make(chan []byte, 1), aggregates: make(chan []byte, 1)}
 	v0.RegisterNamedCacheServiceServer(server, proxy)
 	if protocol == 1 {
 		v1.RegisterProxyServiceServer(server, proxy)
