@@ -181,6 +181,7 @@ func TestMessagingCancelBlockedWriter(t *testing.T) {
 // Use real gRPC stream contexts to exercise cancellation during Init,
 // concurrent acquisition, independent service loss and explicit re-open.
 type messagingServer struct {
+	format string
 	pb.UnimplementedProxyServiceServer
 	opens    atomic.Int32
 	requests atomic.Int32
@@ -194,7 +195,7 @@ func (s *messagingServer) SubChannel(stream pb.ProxyService_SubChannelServer) er
 		return err
 	}
 	init := req.GetInit()
-	if init.GetScope() != "tenant" || init.GetFormat() != "json" || init.GetProtocolVersion() != 1 || init.GetSupportedProtocolVersion() != 1 {
+	if init.GetScope() != "tenant" || init.GetFormat() != s.format || init.GetProtocolVersion() != 1 || init.GetSupportedProtocolVersion() != 1 {
 		return errors.New("wrong Init parameters")
 	}
 	if init.Protocol == string(topicServiceProtocol) {
@@ -244,15 +245,25 @@ func (s *messagingServer) SubChannel(stream pb.ProxyService_SubChannelServer) er
 }
 
 func TestMessagingServiceLifetime(t *testing.T) {
+	for _, format := range []string{"json", "pof"} {
+		t.Run(format, func(t *testing.T) { testMessagingServiceLifetime(t, format) })
+	}
+}
+
+func testMessagingServiceLifetime(t *testing.T, format string) {
 	listener := bufconn.Listen(1 << 20)
 	server := grpc.NewServer()
-	proxy := &messagingServer{ready: make(chan struct{}), pending: make(chan struct{})}
+	proxy := &messagingServer{format: format, ready: make(chan struct{}), pending: make(chan struct{})}
 	pb.RegisterProxyServiceServer(server, proxy)
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	s, err := configuredSession(ctx, WithScope("tenant"))
+	options := []func(*SessionOptions){WithScope("tenant"), WithFormat(format)}
+	if format == "pof" {
+		options = append(options, WithPOFMessaging())
+	}
+	s, err := configuredSession(ctx, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +273,7 @@ func TestMessagingServiceLifetime(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	open := func(ctx context.Context) (NamedQueue[int], error) { return GetNamedQueue[int](ctx, s, "q", Queue) }
+	open := func(ctx context.Context) (NamedQueue[int32], error) { return GetNamedQueue[int32](ctx, s, "q", Queue) }
 	first, cancelInit := context.WithCancel(ctx)
 	result := runListenerOp(func() error { _, err := open(first); return err })
 	select {
@@ -275,7 +286,7 @@ func TestMessagingServiceLifetime(t *testing.T) {
 		t.Fatal(err)
 	}
 	const callers = 12
-	handles := make(chan NamedQueue[int], callers)
+	handles := make(chan NamedQueue[int32], callers)
 	for range callers {
 		go func() {
 			q, e := open(ctx)

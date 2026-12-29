@@ -66,7 +66,7 @@ func (s *Session) messagingContext(ctx context.Context) (context.Context, contex
 // The caller holds the corresponding service gate. Each new subchannel gets
 // its own manager. A request built with an old proxy ID stays on that manager.
 func (s *Session) openMessaging(ctx context.Context, protocol V1ProxyProtocol) (*streamManagerV1, error) {
-	if s.sessOpts.Format == "pof" {
+	if s.sessOpts.Format == "pof" && !s.sessOpts.POFMessaging {
 		return nil, errPOFMessaging
 	}
 	if s.IsClosed() {

@@ -33,7 +33,9 @@ stock image and receives startup coverage only.
 | [Key and filter events](account_example_test.go) | Yes | Yes | Await registration and the actual event. The server may convert full values. |
 | [Bounded near-cache invalidation](near_pof_live_test.go) | Yes | Yes | Select `ListenAllInvalidate` and a positive entry or byte budget. |
 | [Independent near-cache readers](near_readers_live_test.go) | Yes | Yes | Open typed and encoded readers on the same source. Each owns its entries and statistics. |
-| Near-cache refresh, queues, deques, topics, publishers and subscribers | No | No | [Handle creation](negotiation_test.go) returns an error matching `pof.ErrUnsupported`. Use a separate JSON session for these operations. |
+| Near-cache refresh | No | No | Use a JSON session for refresh. |
+| [Portable queues, paged queues and deques](#portable-messaging) | No | Opt-in | Add `WithPOFMessaging()`. Cache-only POF sessions retain the [unsupported error](negotiation_test.go). |
+| [Portable publishers and simple subscribers](#portable-messaging) | No | Opt-in | Requires TopicService. CE 14.1.2-0-10 has no such service. |
 
 The format is session-wide. The client never retries an operation with JSON
 after a POF error. Use `errors.Is` to check unsupported operations. A proxy
@@ -133,7 +135,7 @@ queued events. No server event replay is assumed.
   and POF null. Use `pof.RawValue` to preserve a present null frame.
 * Registered values can nest in lists, maps and other portable records.
   Reference graphs and general Go map encodings are outside this subset.
-  Use a JSON session for near-cache refresh, queues, deques and topics.
+  Use a JSON session for near-cache refresh. See [portable messaging](#portable-messaging) for v1 queues and topics.
 
 ## POF controls
 
@@ -1512,3 +1514,45 @@ approved Coherence CE revision unchanged into
 Update the Git commit, revision and SHA-256 in [the loader](../../internal/pofvectors/manifest.go)
 together and review the example counts, type IDs, versions and property layouts.
 Keep the generator in the shared Java project.
+
+### Portable messaging
+
+Use a v1 session with explicit format and messaging options. Register both application types and their
+server-side POF IDs before opening the session. Each service uses that session's serializer, registry
+snapshot and scope.
+
+```go
+session, err := coherence.NewSession(ctx, coherence.WithAddress(address),
+    coherence.WithFormat("pof"), coherence.WithPOFMessaging(),
+    coherence.WithPOFRegistry(registry))
+if err != nil {
+    return err
+}
+defer session.Close()
+orders, err := coherence.GetNamedQueue[Order](ctx, session, "orders", coherence.Queue)
+if err != nil {
+    return err
+}
+return orders.OfferTail(ctx, order)
+```
+
+A cache-only POF session still declines messaging. The default session remains JSON. The additional
+option requires POF and never negotiates a different format on rejection. Plain queues, paged queues,
+deques, topic publishers, simple subscribers and unfiltered durable groups use typed values. Use
+`int32` for Java Integer and `int64` for Java Long. `any` preserves those distinct types on reads.
+A service can deserialize the value, so the server must also recognize any registered type. This is
+not a binary pass-through guarantee.
+
+A present message needs a decodable non-null value. Top-level nulls, opaque `pof.RawValue` messages,
+POF subscriber filters and transformations are unsupported. A failed poll may already have removed an
+element. A receive that fails decoding does not start automatic commits. Resolve a delivery from its
+durable group and committed positions. The client does not replay the request.
+
+The v1 [interop harness](interop.py) starts separate storage and proxy members with the standard
+messaging configuration and the S2 Account registration. [PortableMessagingPeer.java](PortableMessagingPeer.java)
+is shared with the Python messaging tests. [Go's test](messaging_test.go) exchanges Integer 1, Long 1,
+false, an empty string and a Java v2 Account with a Go v1 reader. Java checks the changed balance
+above 2^53 and retained currency. Separate topics in each direction use durable groups registered
+before publication and verify every channel and position. The tests expect no TopicService on
+14.1.2-0-10. They exercise queues on all five lines. Scoped integration tests exchange values with
+a JSON session and verify that the POF session remains usable when the JSON session closes.

@@ -140,8 +140,8 @@ type Subscriber[V any] interface {
 // GetNamedTopic gets a [NamedTopic] of the generic type specified or if a topic already exists with the
 // same type parameters, it will return it otherwise it will create a new one.
 func GetNamedTopic[V any](ctx context.Context, session *Session, topicName string, options ...func(cache *topic.Options)) (NamedTopic[V], error) {
-	if session.sessOpts.Format == "pof" {
-		return nil, errPOFMessaging
+	if err := checkMessageType[V](session); err != nil {
+		return nil, err
 	}
 	topicOptions := &topic.Options{
 		ChannelCount: defaultChannelCount,
@@ -189,7 +189,7 @@ func GetNamedTopic[V any](ctx context.Context, session *Session, topicName strin
 		return nil, err
 	}
 	bt := &baseTopicsClient[V]{manager: m, session: session, name: topicName, topicID: r.id,
-		valueSerializer: sessionSerializer[V](session), topicOpts: topicOptions}
+		valueSerializer: messageSerializer[V](session), topicOpts: topicOptions}
 	session.clientMutex.Lock()
 	defer session.clientMutex.Unlock()
 	if session.IsClosed() {
@@ -386,7 +386,7 @@ func newPublisher[V any](session *Session, m *streamManagerV1, result *publisher
 		publisherID:         result.PublisherID,
 		session:             session,
 		options:             options,
-		valueSerializer:     sessionSerializer[V](session),
+		valueSerializer:     messageSerializer[V](session),
 		topicName:           topicName,
 		proxyID:             result.ProxyID,
 		defaultOrderingSeed: -1,
@@ -425,7 +425,7 @@ func newSubscriber[V any](session *Session, m *streamManagerV1, result *subscrib
 		UUID:            result.UUID,
 		session:         session,
 		options:         options,
-		valueSerializer: sessionSerializer[V](session),
+		valueSerializer: messageSerializer[V](session),
 		topicName:       topicName,
 		proxyID:         result.ProxyID,
 		disconnected:    true,
@@ -623,6 +623,9 @@ func CreatePublisher[V any](ctx context.Context, session *Session, topicName str
 }
 
 func createPublisher[V any](ctx context.Context, session *Session, parent *baseTopicsClient[V], topicName string, options ...func(cache *publisher.Options)) (Publisher[V], error) {
+	if err := checkMessageType[V](session); err != nil {
+		return nil, err
+	}
 	publisherOptions := ensurePublisherOptions(options...)
 	if publisherOptions.Ordering == nil {
 		return nil, errors.New("publisher ordering must not be nil")
@@ -650,6 +653,9 @@ func createPublisher[V any](ctx context.Context, session *Session, parent *baseT
 func CreateSubscriberWithTransformer[E any](ctx context.Context, session *Session, topicName string,
 	extractor extractors.ValueExtractor[any, E], options ...func(cache *subscriber.Options)) (Subscriber[E], error) {
 
+	if session.sessOpts.Format == "pof" {
+		return nil, errPOFSubscription
+	}
 	binExtractor, err := session.genericSerializer.Serialize(extractor)
 	if err != nil {
 		return nil, err
@@ -666,6 +672,9 @@ func CreateSubscriber[V any](ctx context.Context, session *Session, topicName st
 }
 
 func createSubscriber[V any](ctx context.Context, session *Session, parent *baseTopicsClient[V], topicName string, options ...func(cache *subscriber.Options)) (Subscriber[V], error) {
+	if err := checkMessageType[V](session); err != nil {
+		return nil, err
+	}
 	var (
 		subscriberOptions = &subscriber.Options{}
 		err               error
@@ -674,6 +683,9 @@ func createSubscriber[V any](ctx context.Context, session *Session, parent *base
 	// apply any subscriber options
 	for _, f := range options {
 		f(subscriberOptions)
+	}
+	if session.sessOpts.Format == "pof" && (subscriberOptions.Filter != nil || subscriberOptions.Extractor != nil) {
+		return nil, errPOFSubscription
 	}
 
 	ctx, cancel := session.messagingContext(ctx)
@@ -708,6 +720,9 @@ func createSubscriberGroup(ctx context.Context, session *Session, expected *stre
 	// apply any subscriber options
 	for _, f := range options {
 		f(subscriberGroupOptions)
+	}
+	if session.sessOpts.Format == "pof" && subscriberGroupOptions.Filter != nil {
+		return errPOFSubscription
 	}
 
 	ctx, cancel := session.messagingContext(ctx)
