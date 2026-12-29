@@ -114,6 +114,22 @@ func (bc *baseClient[K, V]) changeListener(ctx context.Context, listener MapList
 	if cancel != nil {
 		defer cancel()
 	}
+	// Index dynamic JSON listeners by the same Go key an incoming event
+	// will carry. For example, int64(1) and float64(1) share a wire key.
+	// Normalize removal too, including rollback after a failed subscribe.
+	if key != nil && bc.format == "json" && reflect.TypeFor[K]().Kind() == reflect.Interface {
+		frame, err := bc.keySerializer.Serialize(*key)
+		if err != nil {
+			return err
+		}
+		key, err = bc.keySerializer.Deserialize(frame)
+		if err != nil {
+			return err
+		}
+		if key == nil || !reflect.ValueOf(*key).Comparable() {
+			return errJSONKey
+		}
+	}
 	// Serialize changes for this wire subscription set, independently of dispatch.
 	var compensating bool
 	select {
