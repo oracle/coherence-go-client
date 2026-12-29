@@ -108,11 +108,12 @@ type ContinuousQueryCache[K comparable, V any] struct {
 	stop      context.CancelCauseFunc
 	done      chan struct{}
 
-	mu      sync.Mutex
-	changed chan struct{}
-	status  ViewStatus
-	image   viewImage
-	active  *viewGeneration[K, V]
+	mu       sync.Mutex
+	changed  chan struct{}
+	status   ViewStatus
+	image    viewImage
+	active   *viewGeneration[K, V]
+	watchers map[*viewWatch]struct{}
 }
 
 // Keep one frozen frame for the scan and use its root in every nested
@@ -207,6 +208,10 @@ func (c *ContinuousQueryCache[K, V]) terminateLocked(state ViewState, cause erro
 	c.status.State, c.status.LastError = state, cause
 	c.active = nil
 	c.image = viewImage{}
+	for w := range c.watchers {
+		w.queue = nil
+		w.signal()
+	}
 	c.stop(cause)
 	c.signalLocked()
 }

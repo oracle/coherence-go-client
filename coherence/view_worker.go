@@ -254,6 +254,13 @@ func (g *viewGeneration[K, V]) retireLocked(err error) {
 	}
 	c.active = nil
 	c.image = viewImage{}
+	if c.status.State == ViewReady {
+		for w := range c.watchers {
+			w.queue = nil
+			w.bytes = 0
+			w.push(viewNotice{kind: ViewReset, generation: c.status.Generation})
+		}
+	}
 	c.status.State, c.status.LastError = ViewRecovering, err
 	g.cancel(err)
 	c.signalLocked()
@@ -272,6 +279,9 @@ func (g *viewGeneration[K, V]) reconcile(ctx context.Context, stage viewImage, r
 			g.published = true
 			c.image = stage
 			c.status.State = ViewReady
+			for w := range c.watchers {
+				w.image(stage.rows, c.status.Generation)
+			}
 			if recovery {
 				c.status.ResyncCount++
 			}

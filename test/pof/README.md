@@ -1297,6 +1297,11 @@ update. [Scripted tests](projected_view_test.go) cover changes that leave
 the projection equal, a real mismatch, 257-key repair, failed mappings
 and the combined event and staging limit.
 
+Local change streams on both views check the initial image, transitions,
+a reset followed by synchronized replacement and early close. The keys-only
+stream also checks deletion on expiry. The projected stream verifies both
+old and new results and distinguishes a null member from a delete.
+
 The [CQC live tests](view_live_test.go) use separate reader and writer sessions
 for each protocol, client format and storage service. The [v1 timing test](view_barrier_test.go)
 holds the actual terminal responses for both listener registrations, the full

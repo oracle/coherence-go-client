@@ -9,6 +9,7 @@ package pof_test
 import (
 	"context"
 	"errors"
+	"iter"
 	"maps"
 	"os"
 	"testing"
@@ -173,22 +174,45 @@ func liveKeyView(t *testing.T, address, format, storage string) {
 		g.Expect(set.Status().Bytes).To(gomega.Equal(4 * n))
 	}
 	expect(1)
+	changes, stop := iter.Pull2(set.Changes(ctx, 12, 1024))
+	defer stop()
+	keyEvent := func(kind coherence.ViewChangeKind) {
+		t.Helper()
+		e, err, ok := changes()
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(ok).To(gomega.BeTrue())
+		g.Expect(e.Kind).To(gomega.Equal(kind))
+		if kind == coherence.ViewDelete || kind == coherence.ViewInsert {
+			g.Expect(e.Key).To(gomega.Equal("a"))
+			g.Expect(e.OldValue).To(gomega.BeNil())
+			g.Expect(e.NewValue).To(gomega.BeNil())
+		}
+	}
+	keyEvent(coherence.ViewInsert)
+	keyEvent(coherence.ViewSynchronized)
 	keys, err := set.Snapshot()
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	g.Expect(keys).To(gomega.Equal([]string{"a"}))
 	keys[0] = "changed"
 	put(0)
 	expect(0)
+	keyEvent(coherence.ViewDelete)
 	put(23)
 	expect(1)
+	keyEvent(coherence.ViewInsert)
 	relay.interrupt.Store(true)
 	put(0)
 	expect(0)
+	keyEvent(coherence.ViewReset)
+	keyEvent(coherence.ViewSynchronized)
 	g.Expect(set.Status().ResyncCount).To(gomega.Equal(uint64(1)))
 	_, err = w.PutWithExpiry(ctx, "a", int32(30), time.Second)
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	expect(1)
+	keyEvent(coherence.ViewInsert)
 	expect(0)
+	keyEvent(coherence.ViewDelete)
+	stop()
 	set.Close()
 	g.Expect(set.WaitReady(ctx)).To(gomega.MatchError(coherence.ErrViewClosed))
 	_, err = w.Put(ctx, "null", nil)
@@ -249,21 +273,45 @@ func liveProjectedView(t *testing.T, address, format, storage string) {
 		}, 6*time.Second).Should(gomega.BeTrue())
 	}
 	expect(11)
+	changes, stop := iter.Pull2(view.Changes(ctx, 16, 2048))
+	defer stop()
+	read := func(kind coherence.ViewChangeKind) coherence.ViewChange[string, int64] {
+		t.Helper()
+		e, err, ok := changes()
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(ok).To(gomega.BeTrue())
+		g.Expect(e.Kind).To(gomega.Equal(kind))
+		return e
+	}
+	g.Expect(read(coherence.ViewInsert).NewValue).To(gomega.HaveValue(gomega.Equal(base + 11)))
+	read(coherence.ViewSynchronized)
 	put(13)
 	expect(13)
+	update := read(coherence.ViewUpdate)
+	g.Expect(update.OldValue).To(gomega.HaveValue(gomega.Equal(base + 11)))
+	g.Expect(update.NewValue).To(gomega.HaveValue(gomega.Equal(base + 13)))
 	put(30)
 	g.Eventually(func() bool {
 		x, ok, err := view.Get("a")
 		return err == nil && ok && x == nil
 	}, 6*time.Second).Should(gomega.BeTrue())
 	g.Expect(view.ContainsKey("a")).To(gomega.BeTrue())
+	g.Expect(read(coherence.ViewUpdate).NewValue).To(gomega.BeNil())
 	put(0)
 	g.Eventually(view.Size, 6*time.Second).Should(gomega.Equal(0))
+	g.Expect(read(coherence.ViewDelete).OldValue).To(gomega.BeNil())
 	put(17)
 	expect(17)
+	read(coherence.ViewInsert)
 	relay.interrupt.Store(true)
 	put(19)
 	expect(19)
+	reset := read(coherence.ViewReset)
+	insert := read(coherence.ViewInsert)
+	g.Expect(insert.Generation).To(gomega.BeNumerically(">", reset.Generation))
+	g.Expect(insert.NewValue).To(gomega.HaveValue(gomega.Equal(base + 19)))
+	read(coherence.ViewSynchronized)
+	stop()
 	g.Expect(view.Status().ResyncCount).To(gomega.Equal(uint64(1)))
 	view.Close()
 	g.Expect(view.WaitReady(ctx)).To(gomega.MatchError(coherence.ErrViewClosed))
