@@ -7,6 +7,8 @@
 package processors
 
 import (
+	"encoding/json"
+	"fmt"
 	"math/big"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
@@ -197,10 +199,24 @@ func (ap *compositeProcessor) AndThen(next Processor) Processor {
 	return ap
 }
 
+// A conditional processor runs against one entry at a time. Even when
+// nested in a composite it cannot apply a partition or key-set restriction.
+func marshalConditional(f filters.Filter, wire any) ([]byte, error) {
+	if filters.IsQueryOnly(f) {
+		return nil, fmt.Errorf("key restrictions cannot be used as processor conditions")
+	}
+	return json.Marshal(wire)
+}
+
 type conditionalProcessor struct {
 	*abstractProcessor
 	Filter    filters.Filter `json:"filter,omitempty"`
 	Processor Processor      `json:"processor,omitempty"`
+}
+
+func (p *conditionalProcessor) MarshalJSON() ([]byte, error) {
+	type wire conditionalProcessor
+	return marshalConditional(p.Filter, (*wire)(p))
 }
 
 func newConditionalProcessor(filter filters.Filter, proc Processor) *conditionalProcessor {
@@ -215,6 +231,11 @@ type conditionalPutAllProcessor[K comparable, V any] struct {
 	Filter     filters.Filter      `json:"filter,omitempty"`
 	Entries    putAllEntries[K, V] `json:"entries,omitempty"`
 	RetCurrent bool                `json:"return"`
+}
+
+func (p *conditionalPutAllProcessor[K, V]) MarshalJSON() ([]byte, error) {
+	type wire conditionalPutAllProcessor[K, V]
+	return marshalConditional(p.Filter, (*wire)(p))
 }
 
 type putAllEntry[K comparable, V any] struct {
@@ -251,6 +272,11 @@ type conditionalPutProcessor[V any] struct {
 	RetCurrent bool           `json:"return"`
 }
 
+func (p *conditionalPutProcessor[V]) MarshalJSON() ([]byte, error) {
+	type wire conditionalPutProcessor[V]
+	return marshalConditional(p.Filter, (*wire)(p))
+}
+
 func newConditionalPutProcessor[V any](filter filters.Filter, value V, returnCurrent ...bool) *conditionalPutProcessor[V] {
 	retCurrent := false
 	if len(returnCurrent) > 0 {
@@ -272,6 +298,11 @@ type conditionalRemoveProcessor struct {
 	*abstractProcessor
 	Filter     filters.Filter `json:"filter,omitempty"`
 	RetCurrent bool           `json:"return"`
+}
+
+func (p *conditionalRemoveProcessor) MarshalJSON() ([]byte, error) {
+	type wire conditionalRemoveProcessor
+	return marshalConditional(p.Filter, (*wire)(p))
 }
 
 func newConditionalRemoveProcessor(filter filters.Filter, returnCurrent ...bool) *conditionalRemoveProcessor {

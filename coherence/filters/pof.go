@@ -61,6 +61,14 @@ func (f *comparisonFilterValues[V]) collectionControl(id int32) ctl.Object {
 	}
 	return ctl.New(id, ctl.Nested(f.Extractor), values)
 }
+
+func (f *keyAssociatedFilter) POFControl() ctl.Object {
+	if !f.valid() {
+		return ctl.Object{}
+	}
+	return ctl.New(200, ctl.Nested(f.Filter), ctl.Anchor{Key: f.HostKey})
+}
+
 func (f *inKeySetFilter) POFControl() ctl.Object {
 	return ctl.New(72, ctl.Nested(f.Filter), ctl.Keys(f.Keys))
 }

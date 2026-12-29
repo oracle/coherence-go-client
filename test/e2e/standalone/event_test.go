@@ -972,10 +972,9 @@ func runTestExpiringEvents(g *gomega.WithT, cache coherence.NamedCache[string, s
 		return listener1.getExpireCount()
 	}).Should(gomega.Equal(int32(expectedEvents)))
 
-	//nolint:gosec
 	g.Eventually(func() int32 {
 		return listener1.getSyntheticCount()
-	}).Should(gomega.Equal(int32(expectedEvents)))
+	}).Should(gomega.Equal(int32(2)))
 }
 
 func runReleasedLifecycleTests(g *gomega.WithT, cache coherence.NamedMap[string, string]) {
@@ -1253,11 +1252,11 @@ type ExpiringMapListener[K comparable, V any] struct {
 }
 
 func (el *ExpiringMapListener[K, V]) getExpireCount() int32 {
-	return el.expireCount
+	return atomic.LoadInt32(&el.expireCount)
 }
 
 func (el *ExpiringMapListener[K, V]) getSyntheticCount() int32 {
-	return el.syntheticCount
+	return atomic.LoadInt32(&el.syntheticCount)
 }
 
 func NewExpiringMapListener[K comparable, V any](name string) *ExpiringMapListener[K, V] {
@@ -1275,7 +1274,6 @@ func NewExpiringMapListener[K comparable, V any](name string) *ExpiringMapListen
 		}
 		synthetic, err := e.IsSynthetic()
 		if err == nil && synthetic {
-			// only record if the error is nil, which means its gRPC v1 and its synthetic
 			atomic.AddInt32(&expiringListener.syntheticCount, 1)
 		}
 	})

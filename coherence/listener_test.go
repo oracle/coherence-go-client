@@ -66,7 +66,7 @@ func (s *listenerServer) Events(stream pb.NamedCacheService_EventsServer) error 
 		if s.eof {
 			return nil
 		}
-		call := listenerCall{subscribe: req.Subscribe, lite: req.Lite, filterID: req.FilterId}
+		call := listenerCall{subscribe: req.Subscribe, lite: req.Lite, priming: req.Priming, filterID: req.FilterId}
 		call.reply = func(reply string) error {
 			resp := &pb.MapListenerResponse{}
 			switch reply {

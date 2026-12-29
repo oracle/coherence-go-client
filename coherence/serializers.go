@@ -8,9 +8,11 @@ package coherence
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 )
 
@@ -64,7 +66,22 @@ func processorDecoder[R any](s *Session) func([]byte) (*R, error) {
 	return sessionSerializer[R](s).Deserialize
 }
 
+func (s *Session) queryOnlyError() error {
+	const message = "key restrictions require a top-level query"
+	if s.sessOpts.Format == "pof" {
+		return fmt.Errorf("%w: %s", pof.ErrUnsupported, message)
+	}
+	return errors.New(message)
+}
+
 func (s *Session) serializeControl(value any) ([]byte, error) {
+	if f, ok := value.(filters.Filter); ok && filters.IsQueryOnly(f) {
+		return nil, s.queryOnlyError()
+	}
+	return s.encodeControl(value)
+}
+
+func (s *Session) encodeControl(value any) ([]byte, error) {
 	if s.sessOpts.Format == "pof" {
 		return s.pofCodec.MarshalControl(value)
 	}

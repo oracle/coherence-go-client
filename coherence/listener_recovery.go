@@ -303,7 +303,7 @@ func (bc *baseClient[K, V]) restoreLegacy(ctx context.Context) (*listenerStream,
 	bc.mutex.Unlock()
 	for _, w := range bc.listeners.set.routes {
 		group := &listenerGroup[K, V]{key: w.key, filter: w.filter, filterID: w.filterID}
-		op, err := manager.sendListener(group, true, w.lite)
+		op, err := manager.sendListener(group, true, w.lite, w.priming)
 		if err == nil {
 			err = op.wait(ctx)
 		}

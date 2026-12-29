@@ -214,13 +214,13 @@ type MapEvent[K comparable, V any] interface {
 	// Type returns the MapEventType for this MapEvent.
 	Type() MapEventType
 
-	// IsExpired returns true if the event was generated from an expiry event. Only valid for gRPC v1 connections.
+	// IsExpired reports expiry on v1. The v0 protocol omits this flag and returns ErrNotSupported.
 	IsExpired() (bool, error)
 
-	// IsPriming returns true if the event is a priming event. Only valid for gRPC v1 connections.
+	// IsPriming reports the server priming flag on either protocol.
 	IsPriming() (bool, error)
 
-	// IsSynthetic returns true if the event is a synthetic event. Only valid for gRPC v1 connections.
+	// IsSynthetic reports the server synthetic flag, independent of expiry.
 	IsSynthetic() (bool, error)
 }
 
@@ -256,10 +256,7 @@ type mapEvent[K comparable, V any] struct {
 	// isExpired indicates if the event is an expiry event, only valid for gRPC v1
 	isExpired bool
 
-	// isPriming indicates if the event is a priming event, only valid for gRPC v1
-	isPriming bool
-
-	// isSynthetic indicates if the event is a priming event, only valid for gRPC v1
+	isPriming   bool
 	isSynthetic bool
 }
 
@@ -268,6 +265,8 @@ func newMapEvent[K comparable, V any](source NamedMap[K, V], response *proto.Map
 	return &mapEvent[K, V]{
 		source:        source,
 		eventType:     eventTypeFromID(response.Id),
+		isPriming:     response.Priming,
+		isSynthetic:   response.Synthetic,
 		keyBytes:      &response.Key,
 		oldValueBytes: &response.OldValue,
 		newValueBytes: &response.NewValue,
@@ -306,7 +305,7 @@ func (e *mapEvent[K, V]) OldValue() (*V, error) {
 	return e.oldValue, nil
 }
 
-// IsExpired returns true if the event was generated from an expiry event. Only valid for gRPC v1 connections.
+// IsExpired reports expiry on v1. The v0 protocol omits this flag and returns ErrNotSupported.
 func (e *mapEvent[K, V]) IsExpired() (bool, error) {
 	if e.isgRPCv1 {
 		return e.isExpired, nil
@@ -314,20 +313,14 @@ func (e *mapEvent[K, V]) IsExpired() (bool, error) {
 	return false, ErrNotSupported
 }
 
-// IsPriming returns true if the event is a priming event. Only valid for gRPC v1 connections.
+// IsPriming reports the server priming flag on either protocol.
 func (e *mapEvent[K, V]) IsPriming() (bool, error) {
-	if e.isgRPCv1 {
-		return e.isPriming, nil
-	}
-	return false, ErrNotSupported
+	return e.isPriming, nil
 }
 
-// IsSynthetic returns true if the event is a synthetic event. Only valid for gRPC v1 connections.
+// IsSynthetic reports the server synthetic flag, independent of expiry.
 func (e *mapEvent[K, V]) IsSynthetic() (bool, error) {
-	if e.isgRPCv1 {
-		return e.isSynthetic, nil
-	}
-	return false, ErrNotSupported
+	return e.isSynthetic, nil
 }
 
 // NewValue returns the new value, if any, of the entry for which this event
@@ -506,7 +499,9 @@ type MapListener[K comparable, V any] interface {
 	// SetSynchronous sets this [MapListener] as synchronous.
 	SetSynchronous()
 
-	// SetPriming sets this [MapListener] as priming.
+	// SetPriming requests the current mapping when a new key subscription
+	// is established. Set it before adding the listener. Listeners sharing
+	// an existing subscription do not each trigger a fresh request.
 	SetPriming()
 
 	// IsSynchronous indicates this [MapListener] is synchronous.
@@ -680,9 +675,9 @@ func (m *mapEventManager[K, V]) removeLifecycleListener(listener MapLifecycleLis
 	}
 }
 
-func (m *mapEventManager[K, V]) sendListener(group *listenerGroup[K, V], subscribe, lite bool) (*pendingAck, error) {
+func (m *mapEventManager[K, V]) sendListener(group *listenerGroup[K, V], subscribe, lite, priming bool) (*pendingAck, error) {
 	req := m.newSubscribeRequest("listener")
-	req.Subscribe, req.Lite = subscribe, lite
+	req.Subscribe, req.Lite, req.Priming = subscribe, lite, priming
 	if group.filterID != 0 {
 		req.Type, req.Filter, req.FilterId = proto.MapListenerRequest_FILTER, group.filter, group.filterID
 	} else {

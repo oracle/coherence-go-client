@@ -118,9 +118,18 @@ def main():
         cp = s2.compile_fixture(deps, temp, [
             src / "PortableFixtures.java", recovery / "InteropBarriers.java",
             recovery / "InteropReferenceCache.java", recovery / "RecoveryCommands.java",
-            JAVA / "SnapshotBarrier.java", HERE / "KeyPeer.java",
+            JAVA / "SnapshotBarrier.java", HERE / "KeyPeer.java", HERE / "AssociationFixtures.java",
         ])
-        # Keep the instrumented S2 Account and add S1's key and the test-only Versionable.
+        # Run the unmodified supplemental Java generator against this release.
+        routes = HERE / "testdata/association-pof-config.xml"
+        resource = root / "tests/fixtures/pof/association-pof-config.xml"
+        resource.parent.mkdir(parents=True, exist_ok=True)
+        resource.write_bytes(routes.read_bytes())
+        frames = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.AssociationFixtures"], cwd=root)
+        if frames != (HERE / "testdata/association.hex").read_bytes():
+            raise ValueError("Java association fixtures changed")
+        print("Verified Java association fixtures", file=sys.stderr)
+        # Extend only the temporary copy of the S2 registry.
         config = root / "grpc/client/interop/conversion/pof-config.xml"
         mapping = ET.parse(config)
         types = mapping.find("{*}user-type-list")
@@ -130,6 +139,7 @@ def main():
         if types is None or key is None:
             raise ValueError("Missing S1 composite key or S2 type registry")
         types.append(key)
+        types.extend(ET.parse(routes).findall(".//{*}user-type"))
         ns = "{http://xmlns.oracle.com/coherence/coherence-pof-config}"
         item = ET.SubElement(types, ns + "user-type")
         ET.SubElement(item, ns + "type-id").text = "10005"
@@ -150,7 +160,7 @@ def main():
                         "TestJavaAccountExample", "TestLivePOFEvolution", "TestLivePOFExpiry",
                         "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLivePathControls",
                         "TestLiveKeyIdentity", "TestLiveLike", "TestLivePrimitiveTypes", "TestLiveTaggedContainers",
-                        "TestLiveViewPredicates", "TestLiveRepairKeys",
+                        "TestLiveViewPredicates", "TestLiveRepairKeys", "TestLiveAssociatedQueries", "TestLiveEventMetadata",
                         "TestLiveQueryParity", "TestLiveOrderedIndexes", "TestLiveAggregators",
                         "TestLiveProcessors", "TestLiveNearPOF", "TestLiveValueTypes",
                         "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
@@ -169,7 +179,8 @@ def main():
                             passed.add(line.split()[2])
                         if line.startswith("PEER "):
                             command = line.split()[1]
-                            kind = {"exchange": "KEY", "snapshot": "SNAPSHOT", "recovery": "RECOVERY",
+                            kind = {"route": "PLAN" if line.rstrip().endswith(" plan") else "ROUTE",
+                                    "exchange": "KEY", "snapshot": "SNAPSHOT", "recovery": "RECOVERY",
                                     "account": "ACCOUNT", "arrays": "ARRAYS", "scores": "SCORES"}[command]
                             reply = storage.request(line[5:].strip(), kind)
                             print(reply, file=process.stdin, flush=True)

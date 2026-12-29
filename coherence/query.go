@@ -155,7 +155,7 @@ func ReconcileEntries[K comparable, V any](ctx context.Context, source NamedMap[
 		return nil, errors.New("expected a value predicate, got MapEventFilter")
 	}
 	if filters.IsQueryOnly(predicate) {
-		return nil, errors.New("expected a value predicate, got InKeySetFilter")
+		return nil, errors.New("expected a value predicate without key restrictions")
 	}
 	if predicate == nil {
 		predicate = filters.Always()
@@ -265,7 +265,7 @@ func (bc *baseClient[K, V]) readRepairs(ctx context.Context, predicate *viewPred
 				keys[i] = plan.want[raw]
 			}
 			var err error
-			frame, err = bc.session.serializeControl(filters.InKeySet(predicate, keys...))
+			frame, err = bc.session.encodeControl(filters.InKeySet(predicate, keys...))
 			if err != nil {
 				return err
 			}

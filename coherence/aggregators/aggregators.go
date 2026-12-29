@@ -7,10 +7,13 @@
 package aggregators
 
 import (
+	"encoding/json"
+	"fmt"
+	"math/big"
+
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/processors"
-	"math/big"
 )
 
 const (
@@ -168,6 +171,14 @@ type groupByAggregatorImpl[G comparable, T any] struct {
 	*abstractAggregatorWithExtractor[G, AggregationResult[G, T]]
 	Agg  Aggregator[T]  `json:"aggregator,omitempty"`
 	Fltr filters.Filter `json:"filter,omitempty"`
+}
+
+func (a *groupByAggregatorImpl[G, T]) MarshalJSON() ([]byte, error) {
+	if filters.IsQueryOnly(a.Fltr) {
+		return nil, fmt.Errorf("key restrictions cannot be used as group conditions")
+	}
+	type wire groupByAggregatorImpl[G, T]
+	return json.Marshal((*wire)(a))
 }
 
 type maxAggregator[E processors.Number, R processors.Number] struct {

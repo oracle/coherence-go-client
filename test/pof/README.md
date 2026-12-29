@@ -143,7 +143,7 @@ class alias cannot register a POF control. Use `errors.Is` to check the error.
 
 | Package | Supported constructors | Remaining constructors and compositions |
 | --- | --- | --- |
-| Filters | `Always`, `Never`, `Present`, `Equal`, `NotEqual`, `Greater`, `GreaterEqual`, `Less`, `LessEqual`, `Between` (inclusive), `BetweenExclusive`, `BetweenWithBounds`, `IsNil`, `IsNotNil`, `In`, `Contains`, `ContainsAll`, `ContainsAny`, `Like`, `LikeWithEscape`, `Regex`, `All`, `Any`, `And`, `Or`, `Xor`, `Not`, `InKeySet` (outermost query only), `NewEventFilter`, `NewEventFilterFromFilter`, `NewEventFilterFromMask` | `AssociatedWith` |
+| Filters | `Always`, `Never`, `Present`, `Equal`, `NotEqual`, `Greater`, `GreaterEqual`, `Less`, `LessEqual`, `Between` (inclusive), `BetweenExclusive`, `BetweenWithBounds`, `IsNil`, `IsNotNil`, `In`, `Contains`, `ContainsAll`, `ContainsAny`, `Like`, `LikeWithEscape`, `Regex`, `All`, `Any`, `And`, `Or`, `Xor`, `Not`, `InKeySet` and `AssociatedWith` (outermost query only), `NewEventFilter`, `NewEventFilterFromFilter`, `NewEventFilterFromMask` | — |
 | Extractors | `Identity`, `Universal`, `Chained`, `Extract`, `Multi`, [`Key`, `Pof`, `MultiOf`, `Chain`](#key-extraction-and-pof-paths), `BinaryQuantIndex` (indexes only) | Parameterized extractors, HNSW |
 | Comparators | `Safe` (natural order), `By`, `SafeWith`, `Inverse`, `ChainedComparator`, `ExtractorComparator`, `NewSafeComparator` | Custom comparators |
 | Processors | `Extractor`, `ExtractWith`, `ConditionalPut`, `ConditionalPutReturning`, `ConditionalPutAll`, `ConditionalRemove`, `Increment`, `IncrementWith`, `Multiply`, `MultiplyWith`, `Nop`, `Preload`, `Touch`, `Update`, [`NewPofUpdater`](#key-extraction-and-pof-paths), `VersionedPut`, `VersionedPutAll`, `When`, `AndThen` | `InvokeAccessor`, `InvokeMutator`, scripts |
@@ -209,7 +209,7 @@ With either JSON or POF, range over `coherence.StreamKeys`,
 `coherence.StreamValues` or `coherence.StreamEntries` on a named map or
 cache. A nil filter matches all entries. Each iteration starts one RPC,
 with a single deadline covering connection readiness and streaming.
-Values and entries preserve every returned row, including duplicates.
+Ordinary values and entries queries preserve every returned row, including duplicates.
 A nil value pointer means a stored null. Keys are unordered.
 
 ```go
@@ -269,6 +269,40 @@ javac -proc:none -cp "$cp" -d "$work" ComparatorFixtures.java BetweenFixtures.ja
 java -cp "$work:$cp" grpc.client.interop.ComparatorFixtures > comparator.hex
 java -cp "$work:$cp" grpc.client.interop.BetweenFixtures > between.hex
 ```
+
+### Queries scoped to a partition
+
+Call `AssociatedWith` last on the filter passed to a keys, entries or values
+query. The server selects the anchor's partition even when the anchor has no
+mapping. All entries in that partition are candidates for the predicate.
+
+```go
+aboveTen := filters.Greater(extractors.Identity[int32](), int32(10))
+for key, err := range coherence.StreamKeys(ctx, scores, aboveTen.AssociatedWith("anchor")) {
+    if err != nil {
+        return err
+    }
+    fmt.Println(key)
+}
+```
+
+Use a non-null key appropriate to the serializer. POF uses type 200 with the
+predicate at index 0 and the boxed anchor at 1. Integer and Long anchors can
+select different partitions. Keep this restriction outside other predicates
+and separate from `InKeySet`, event filters, views, processors and aggregations.
+
+Some v0 servers repeat matching keys during associated queries. Go streams the
+first row for each encoded key and retains one identity per distinct key until
+the query ends. Associated v0 values queries use the entry stream so equal
+values belonging to different keys survive. The v1 implementation uses each
+native query directly. Both paths propagate terminal errors after earlier rows.
+
+The [live tests](association_test.go) ask Java to select keys inside and
+outside the target partition. They check absent and present anchors and
+verify the actual primary partition of two custom portable keys. The
+[seven Java frames](testdata/association.hex) and [generator](AssociationFixtures.java)
+come from [Python #406](https://github.com/oracle/coherence-py-client/tree/804d12d7c35f865241c0ef72d15075650c1c7a7d/tests/fixtures/pof).
+Only the temporary test registry adds the two routing types.
 
 ### Verifying ordered indexes
 
@@ -851,9 +885,11 @@ or null keys and duplicate encoded bulk keys. A comparable Go type alone
 does not establish a stable wire identity.
 
 Both protocols send the complete external frame and defer partition resolution
-to the service. Register only ordinary portable keys. The client cannot infer
-a Java association from a Go struct. Client-side associated keys, explicit
-partition routing and predecorated keys are unsupported. The Java test peer
+to the service. For custom placement, register the ordinary Go portable
+schema and its matching Java class implementing `KeyAssociation` or
+`KeyPartitioningStrategy.PartitionAwareKey`. These cases are tested on POF
+storage. Go does not infer routing from fields or add partition decorations.
+`AssociatedWith` scopes a query without changing key placement. The Java test peer
 checks internal partition decoration separately and compares the logical key
 with the original external frame. For S1 CompositeKey ("west", 9007199254740993L)
 the frame is `15919c0100004e04776573740142818080808080802040` and the default
@@ -1136,6 +1172,18 @@ expiry, truncate and destroy. The [ownership test](near_ownership_live_test.go)
 mutates single and bulk results, event payloads and write inputs across
 both strategies. Use `-run '^TestLiveNear'` for the near-cache tests and
 `-run '^TestLiveListenerRecovery/.*-invalidate'` for the outage cases.
+
+### Map event metadata
+
+On both protocols, `MapEvent.IsSynthetic()` and `MapEvent.IsPriming()` report
+the server flags independently of key or value decoding. Call `SetPriming()`
+on a listener before adding a new key subscription to request the current
+mapping. A priming notification can be synthetic without indicating expiry.
+Only v1 supplies `IsExpired()`. On v0 it returns `false, coherence.ErrNotSupported`.
+
+[Live checks](event_metadata_test.go) distinguish priming from later updates
+and TTL expiry from explicit deletion. They repeat the checks across stream
+recovery, including lite subscriptions upgraded to shared full delivery.
 
 ### POF near-cache configuration
 

@@ -69,7 +69,11 @@ func TestListenerRecovery(t *testing.T) {
 			first.SetSynchronous()
 			first.SetPriming()
 			done := runListenerOp(func() error { return m.AddKeyListener(ctx, first, 0) })
-			receiveListener(t, calls).send(t, "ack")
+			initial := receiveListener(t, calls)
+			if !initial.priming {
+				t.Fatal("missing priming request")
+			}
+			initial.send(t, "ack")
 			requireListenerSuccess(t, done)
 			for _, l := range []MapListener[int, string]{second, third} {
 				if err = m.AddKeyListener(ctx, l, 0); err != nil {
@@ -114,7 +118,7 @@ func TestListenerRecovery(t *testing.T) {
 				if !a.subscribe || a.filterID != 0 || a.lite || !b.subscribe || !b.lite || b.filterID != sub.filterID {
 					t.Fatalf("unexpected groups: %+v %+v", a, b)
 				}
-				if protocol == "v1" && (!a.synchronous || !a.priming) {
+				if !a.priming || (protocol == "v1" && !a.synchronous) {
 					t.Fatal("lost listener flags")
 				}
 				// Only the final ACK may release provisional deliveries.

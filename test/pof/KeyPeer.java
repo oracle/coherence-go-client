@@ -13,10 +13,13 @@ import com.tangosol.net.NamedCache;
 import com.tangosol.net.PartitionedService;
 import com.tangosol.net.cache.KeyAssociation;
 import com.tangosol.net.partition.KeyPartitioningStrategy.PartitionAwareKey;
+import com.tangosol.net.partition.PartitionSet;
 import com.tangosol.util.Binary;
 import com.tangosol.util.ExternalizableHelper;
 import com.tangosol.util.extractor.UniversalExtractor;
+import com.tangosol.util.filter.AlwaysFilter;
 import com.tangosol.util.filter.GreaterFilter;
+import com.tangosol.util.filter.PartitionedFilter;
 import grpc.client.interop.conversion.Account;
 import grpc.client.interop.conversion.LiveMemberFixture;
 import grpc.client.interop.recovery.RecoveryCommands;
@@ -53,6 +56,10 @@ public final class KeyPeer {
         var barrier = new SnapshotBarrier();
         LiveMemberFixture.run((factory, line) -> {
             String[] fields = line.split(" ");
+            if ("route".equals(fields[0]) && fields.length == 4
+                    && fields[1].matches("(pof|java)-assoc-[a-f0-9-]+")) {
+                return route(factory.ensureCache(fields[1], KeyPeer.class.getClassLoader()), fields);
+            }
             if ("scores".equals(fields[0]) && fields.length == 2
                     && fields[1].matches("(pof|java)-processors-[a-f0-9-]+")) {
                 NamedCache<String, Object> cache = factory.ensureCache(fields[1], KeyPeer.class.getClassLoader());
@@ -125,6 +132,52 @@ public final class KeyPeer {
             }
             return result;
         });
+    }
+
+    private static String route(NamedCache<Object, Integer> cache, String[] args) {
+        var service = (PartitionedService) cache.getCacheService();
+        var strategy = service.getKeyPartitioningStrategy();
+        int count = service.getPartitionCount();
+        Object key = switch (args[2]) {
+            case "child" -> new AssociationFixtures.Child("anchor", 9007199254740993L);
+            case "routed" -> new AssociationFixtures.Routed(17, 9007199254740993L);
+            case "integer" -> Integer.valueOf(1);
+            case "long" -> Long.valueOf(1);
+            case "string" -> "anchor";
+            default -> throw new IllegalArgumentException(args[2]);
+        };
+        int part = strategy.getKeyPartition(key);
+        if (args[3].equals("plan")) {
+            StringBuilder result = new StringBuilder("INTEROP PLAN " + part);
+            for (int i = 0, n = 0; n < 3 && i < 100000; i++) {
+                String candidate = "k" + i;
+                if (strategy.getKeyPartition(candidate) == part) {
+                    result.append(" ").append(candidate);
+                    n++;
+                }
+            }
+            for (int i = 0; i < 100000; i++) {
+                String candidate = "other" + i;
+                if (strategy.getKeyPartition(candidate) != part) {
+                    return result + " " + candidate;
+                }
+            }
+            throw new IllegalStateException("No other partition");
+        }
+        var binary = ExternalizableHelper.toBinary(key, service.getSerializer());
+        int natural = binary.calculateNaturalPartition(count);
+        if (args[3].equals("put")) {
+            cache.put(key, 31);
+        }
+        if (args[3].equals("remove")) {
+            cache.remove(key);
+        }
+        // Query each partition independently. A successful get alone would miss
+        // incorrect placement if the same routing mistake were made on both sides.
+        var expected = new PartitionedFilter<>(AlwaysFilter.INSTANCE(), new PartitionSet(count, part));
+        var other = new PartitionedFilter<>(AlwaysFilter.INSTANCE(), new PartitionSet(count, natural));
+        return "INTEROP ROUTE " + HexFormat.of().formatHex(binary.toByteArray()) + " " + part + " " + natural
+                + " " + cache.get(key) + " " + cache.keySet(expected).contains(key) + " " + cache.keySet(other).contains(key);
     }
 
     private static String route(Binary frame, Object key, Serializer serializer, int expected) {

@@ -104,7 +104,7 @@ func newListenerRegistry[K comparable, V any](session *Session, name string) *li
 func (bc *baseClient[K, V]) changeListener(ctx context.Context, listener MapListener[K, V], key *K, filter filters.Filter, action listenerAction) error {
 	r := bc.listeners
 	if filters.IsQueryOnly(filter) {
-		return errors.New("InKeySetFilter cannot be used as a listener predicate")
+		return bc.session.queryOnlyError()
 	}
 	if filter == nil {
 		filter = defaultFilter
@@ -553,7 +553,7 @@ func (op *pendingAck) wait(ctx context.Context) error {
 
 func (bc *baseClient[K, V]) sendListener(group *listenerGroup[K, V], listener MapListener[K, V], subscribe, lite bool) (*pendingAck, error) {
 	if bc.getProtocolVersion() == 0 {
-		return bc.eventManager.sendListener(group, subscribe, lite)
+		return bc.eventManager.sendListener(group, subscribe, lite, listener.IsPriming())
 	}
 	return bc.session.v1StreamManagerCache.sendListener(bc.name, subscribe, ensureKeyOrFilterGrpcV1(group.key, group.filter), lite, listener.IsSynchronous(), listener.IsPriming(), group.filterID)
 }

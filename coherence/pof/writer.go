@@ -233,6 +233,15 @@ func (w *writer) element(v any, depth int, declared UniformType) error {
 		return w.processorEntries(x, depth)
 	case ctl.Child:
 		return w.control(x.Value, depth)
+	case ctl.Anchor:
+		if w.controls == nil || depth != 1 {
+			return fmt.Errorf("%w: KeyAssociatedFilter must be the outermost query filter", ErrUnsupported)
+		}
+		frame, err := w.controlKey(x.Key)
+		if err != nil {
+			return err
+		}
+		return w.appendRoot(frame[1:], depth)
 	case ctl.Keys:
 		return w.controlKeys(x, depth)
 	case ctl.Array:
