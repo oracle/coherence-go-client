@@ -58,6 +58,17 @@ func (w *writer) element(v any, depth int, declared UniformType) error {
 	if err := w.consume(1); err != nil {
 		return err
 	}
+	// Restrictions and key comparisons carry the same scalar as CRUD.
+	switch key := v.(type) {
+	case BinaryKey:
+		v = Binary(key)
+	case FloatKey:
+		var err error
+		v, err = key.scalar()
+		if err != nil {
+			return err
+		}
+	}
 	tag := scalarType(v)
 	if declared != 0 {
 		if tag != declared {

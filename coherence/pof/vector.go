@@ -281,6 +281,7 @@ func (r *reader) queryResultKey(depth int) (any, error) {
 		return nil, err
 	}
 	root := start[:len(start)-len(r.data)]
+	key = comparableKey(key)
 	if err = NewKeySerializer[any](r.codec).validateRoot(key, root); err != nil {
 		return nil, err
 	}

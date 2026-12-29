@@ -14,7 +14,6 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -204,7 +203,11 @@ func (g *viewGeneration[K, V]) bootstrap(parent context.Context, recovery bool) 
 	}
 	stage := viewImage{rows: make(map[string]string)}
 	err := g.stream.query(ctx, c.predicate.frame, func(k, v []byte) error {
-		return g.collect(&stage, nil, k, v)
+		_, raw, err := c.bc.viewKey(string(k))
+		if err != nil {
+			return err
+		}
+		return g.collect(&stage, raw, v)
 	})
 	if err != nil {
 		return err
@@ -320,17 +323,8 @@ func (bc *baseClient[K, V]) viewKey(raw string) (K, string, error) {
 	return k, string(frame), nil
 }
 
-func (g *viewGeneration[K, V]) collect(stage *viewImage, want map[string]K, rawKey, rawValue []byte) error {
+func (g *viewGeneration[K, V]) collect(stage *viewImage, k string, rawValue []byte) error {
 	c := g.view
-	_, k, err := c.bc.viewKey(string(rawKey))
-	if err != nil {
-		return err
-	}
-	if want != nil {
-		if _, ok := want[k]; !ok {
-			return nil
-		}
-	}
 	if len(rawValue) == 0 {
 		return errors.New("missing view entry value")
 	}
@@ -357,32 +351,18 @@ func (g *viewGeneration[K, V]) collect(stage *viewImage, want map[string]K, rawK
 
 func (g *viewGeneration[K, V]) repair(ctx context.Context, stage *viewImage, keys []K) error {
 	c := g.view
-	want, unique, restrict, err := c.bc.reconciliationKeys(ctx, keys)
+	plan, err := c.bc.reconciliationKeys(ctx, keys)
 	if err != nil {
 		return err
 	}
 	// Remove only from staging. A partial batch never changes membership
 	// in the published image. Re-dirtied keys must pass through again.
-	for k := range want {
+	for k := range plan.want {
 		if old, ok := stage.rows[k]; ok {
 			delete(stage.rows, k)
 			stage.bytes -= len(k) + len(old)
 		}
 	}
-	collect := func(k, v []byte) error { return g.collect(stage, want, k, v) }
-	if !restrict {
-		return g.stream.query(ctx, c.predicate.frame, collect)
-	}
-	for len(unique) > 0 {
-		n := min(len(unique), 256)
-		frame, err := c.bc.session.serializeControl(filters.InKeySet(c.predicate, unique[:n]...))
-		if err != nil {
-			return err
-		}
-		if err = g.stream.query(ctx, frame, collect); err != nil {
-			return err
-		}
-		unique = unique[n:]
-	}
-	return nil
+	return c.bc.readRepairs(ctx, c.predicate, plan, g.stream.query,
+		func(k string, v []byte) error { return g.collect(stage, k, v) })
 }

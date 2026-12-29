@@ -821,6 +821,12 @@ with string keys and int32 values:
 	    fmt.Println(value)
 	}
 
+Views support comparisons, ranges, set membership, Like, Regex, Present,
+Contains, ContainsAny, ContainsAll and logical combinations. Use identity,
+a property or a chain of properties on the value or key. Direct Pof extractors
+on either target require a POF session and POF storage. The constructor
+rejects methods, projections, event filters and query-only key restrictions.
+
 The constructor freezes the predicate, waits for both listener acknowledgements,
 scans the backing service and rechecks keys changed during the scan. The context
 limits construction. Canceling it after success does not close the view. Use a
@@ -836,7 +842,13 @@ with the same name requires a new view.
 
 After startup the worker applies full updates and removals locally. It
 rechecks ambiguous changes against the backing query. Readers keep the last
-committed row until a clean result is available. [WithViewCapacity] bounds
+committed row until a clean result is available. Repairs reuse the predicate
+in groups of up to 256 distinct keys under one deadline. Stable POF keys
+retain their exact boxed types. A batch containing a JSON key outside
+string, bool and int32 uses a single filtered scan. A failed query discards
+the entire repair.
+
+[WithViewCapacity] bounds
 the resident image or its replacement. [WithViewDirtyKeys] and
 [WithViewBufferBytes] bound queued changes, in-flight data and staged live
 repairs. The default limits are 10,000 rows, 64 MiB of encoded resident data,

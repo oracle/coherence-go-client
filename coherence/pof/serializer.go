@@ -42,6 +42,10 @@ func (s Serializer[T]) Serialize(value T) ([]byte, error) {
 // and newer versions of non-evolvable types fail for typed values. RawValue
 // preserves a present frame, including POF null, without a registry lookup.
 func (s Serializer[T]) Deserialize(data []byte) (*T, error) {
+	return s.deserialize(data, false)
+}
+
+func (s Serializer[T]) deserialize(data []byte, key bool) (*T, error) {
 	if len(data) == 0 {
 		return nil, nil
 	}
@@ -64,6 +68,9 @@ func (s Serializer[T]) Deserialize(data []byte) (*T, error) {
 		if err != nil {
 			return nil, err
 		}
+	}
+	if key {
+		v = comparableKey(v)
 	}
 	result, err := as[T](v)
 	if err != nil {

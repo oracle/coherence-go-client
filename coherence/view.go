@@ -119,6 +119,16 @@ type viewPredicate struct {
 
 func (p *viewPredicate) MarshalJSON() ([]byte, error) { return p.frame[1:], nil }
 
+// Freeze once so callbacks, later chunks and recovery cannot observe
+// mutations of the caller's filter operands or change collection order.
+func (s *Session) freezePredicate(predicate filters.Filter) (*viewPredicate, error) {
+	frame, err := s.serializeControl(predicate)
+	if err != nil {
+		return nil, err
+	}
+	return &viewPredicate{Frozen: ctl.Frozen(frame[1:]), frame: frame}, nil
+}
+
 // NewContinuousQueryCache subscribes before scanning the backing service,
 // then waits for a complete, reconciled image. The caller's context bounds
 // initialization only. The source and its session remain caller-owned.
@@ -146,14 +156,14 @@ func NewContinuousQueryCache[K comparable, V any](ctx context.Context, source Na
 		return nil, errors.New("view limits must be positive")
 	}
 	bc := source.getBaseClient()
-	frame, err := bc.session.serializeControl(predicate)
+	frozen, err := bc.session.freezePredicate(predicate)
 	if err != nil {
 		return nil, err
 	}
 	life, stop := context.WithCancelCause(context.Background())
 	c := &ContinuousQueryCache[K, V]{
 		source: source, bc: bc, options: opt,
-		predicate: &viewPredicate{Frozen: ctl.Frozen(frame[1:]), frame: frame},
+		predicate: frozen,
 		life:      life, stop: stop,
 		done: make(chan struct{}), changed: make(chan struct{}),
 		status: ViewStatus{State: ViewStarting},

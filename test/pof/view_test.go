@@ -289,7 +289,19 @@ func TestViewRollback(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 	defer cancel()
-	for _, invalid := range []filters.Filter{nil, filters.NewEventFilterFromMask(filters.MaskAll), filters.InKeySet(filters.Always(), "a"), filters.Not(filters.Always().AssociatedWith("a"))} {
+	children := []filters.Filter{nil}
+	cycle := filters.All(children...)
+	children[0] = cycle
+	for _, invalid := range []filters.Filter{
+		nil, cycle, filters.NewEventFilterFromMask(filters.MaskAll), filters.InKeySet(filters.Always(), "a"),
+		filters.Not(filters.Always().AssociatedWith("a")),
+		filters.IsNil(extractors.Multi("owner,balance")),
+		filters.Equal(extractors.Key(extractors.Extract[int32]("length()")), int32(1)),
+		filters.Like(extractors.Extract[string]("owner..name"), "%", false),
+		filters.Regex(extractors.Extract[string]("owner.name()"), "A.*"),
+		filters.IsNotNil(extractors.Chain[string](extractors.Key[string](), extractors.Extract[string]("name"))),
+		filters.IsNil(extractors.Pof[string](0)), // valid only on POF sessions
+	} {
 		if _, err := coherence.NewContinuousQueryCache(ctx, m, invalid); err == nil {
 			t.Fatalf("accepted %T", invalid)
 		}

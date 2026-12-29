@@ -150,6 +150,7 @@ def main():
                         "TestJavaAccountExample", "TestLivePOFEvolution", "TestLivePOFExpiry",
                         "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLivePathControls",
                         "TestLiveKeyIdentity", "TestLiveLike", "TestLivePrimitiveTypes", "TestLiveTaggedContainers",
+                        "TestLiveViewPredicates", "TestLiveRepairKeys",
                         "TestLiveQueryParity", "TestLiveOrderedIndexes", "TestLiveAggregators",
                         "TestLiveProcessors", "TestLiveNearPOF", "TestLiveValueTypes",
                         "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}

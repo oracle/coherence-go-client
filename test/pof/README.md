@@ -836,9 +836,19 @@ The [nine key frames](testdata/key-identity.hex) cover both writers for
 [KeyIdentityFixtures.java](https://github.com/oracle/coherence-py-client/blob/883be59855bd660fa1ddfd07e61530faf0c340df/tests/fixtures/pof/KeyIdentityFixtures.java)
 with the CE classpath below and compare its output with the checked-in file.
 
-POF rejects pointers, slices, evolving records, interface fields, NaN,
-negative zero, missing or null keys and duplicate encoded bulk keys. A
-comparable Go type alone does not establish a stable wire identity.
+Use `pof.BinaryKey([]byte{0, 255})` for an immutable Binary key. Its string
+representation holds arbitrary bytes. On mixed handles, use
+`pof.Float32NegativeZero`, `pof.Float64NegativeZero`, `pof.Float32NaN`
+and `pof.Float64NaN` for the four special Java Float and Double keys.
+These `pof.FloatKey` constants keep the two widths and both signs of zero
+distinct and allow a canonical NaN to be found again in a Go map.
+Use ordinary `float32` and `float64` for other floating-point keys.
+Values still decode to the ordinary POF value types.
+
+POF rejects pointers, slices, evolving records, interface fields, native
+floating-point NaN and negative zero, noncanonical NaN payloads, missing
+or null keys and duplicate encoded bulk keys. A comparable Go type alone
+does not establish a stable wire identity.
 
 Both protocols send the complete external frame and defer partition resolution
 to the service. Register only ordinary portable keys. The client cannot infer
@@ -1066,10 +1076,23 @@ The client groups stable POF keys and string, Boolean and int32 JSON keys
 into queries of up to 256 unique keys using `filters.InKeySet`. POF preserves
 each key's encoded root, including registered fixed-schema keys. For other
 stable JSON keys it scans the original predicate once and retains only the
-requested identities. A
-server or decoding error never triggers this fallback. When consuming
+requested identities. Duplicate matches, a key outside its restricted batch,
+or a terminal error discard the whole result. A server or decoding error
+never triggers this fallback. The [repair tests](repair_live_test.go) inspect
+each outgoing restriction and every returned key frame on both protocols,
+including equal-valued numeric keys, both signs of zero, canonical NaNs,
+Binary and registered keys.
+
+When consuming
 `EntrySetFilter` directly, drain the channel or cancel the context if stopping
 early. A terminal error invalidates any previously delivered rows.
+
+The [view predicate tests](view_predicates_live_test.go) compare local
+membership with an independent filtered query after every change. They
+exercise LIKE with and without an escape, Regex, Present with a stored null,
+collection predicates, key comparisons and direct POF paths. Each view
+observes expiry, recovers a deliberately missed insert and receives a
+subsequent delete. Binary paths require POF storage and a POF session.
 
 The [CQC live tests](view_live_test.go) use separate reader and writer sessions
 for each protocol, client format and storage service. The [v1 timing test](view_barrier_test.go)
@@ -1083,7 +1106,8 @@ exercises JSON with and without near caching and native POF, each against
 Java and POF storage. It checks convergence after sustained writes, clear,
 expiry, truncate with immediate insert, release, destroy and same-name reuse.
 Verification polling stays off so it cannot hide missed notifications.
-Run the same fixture command with `-run '^TestLiveCQC'` to select the CQC tests.
+Run the same fixture command with
+`-run '^TestLive(CQC|ViewPredicates|RepairKeys)'` to select the CQC tests.
 
 The [listener recovery test](listener_recovery_test.go) uses the same fixture
 with `-run '^TestLiveListenerRecovery'`. It interrupts all event streams three

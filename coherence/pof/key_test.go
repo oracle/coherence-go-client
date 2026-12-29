@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"errors"
 	"math"
+	"reflect"
 	"testing"
 
 	"github.com/oracle/coherence-go-client/v2/internal/pofvectors"
@@ -90,6 +91,43 @@ func TestUnsafeKeys(t *testing.T) {
 	} {
 		if _, err := keys.Deserialize(frame); err == nil {
 			t.Errorf("accepted key %x", frame)
+		}
+	}
+}
+
+func TestComparableKeyForms(t *testing.T) {
+	keys := NewKeySerializer[any](nil)
+	values := NewSerializer[any](nil)
+	seen := make(map[any]bool)
+	for _, tc := range []struct{ key, value any }{
+		{BinaryKey("\x00\xff"), Binary{0, 255}},
+		{BinaryKey(""), Binary{}}, {"", ""},
+		{float32(0), float32(0)}, {float64(0), float64(0)},
+		{Float32NegativeZero, math.Float32frombits(1 << 31)},
+		{Float64NegativeZero, math.Float64frombits(1 << 63)},
+		{Float32NaN, math.Float32frombits(0x7fc00000)},
+		{Float64NaN, math.Float64frombits(0x7ff8000000000000)},
+	} {
+		frame, err := values.Serialize(tc.value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := keys.Deserialize(frame)
+		if err != nil || key == nil || *key != tc.key || seen[*key] {
+			t.Fatalf("%x: expected distinct %T(%v), got %v, %v", frame, tc.key, tc.key, key, err)
+		}
+		seen[*key] = true
+		if got, err := keys.Serialize(*key); err != nil || !bytes.Equal(got, frame) {
+			t.Fatalf("%T: got %x, %v; want %x", tc.key, got, err, frame)
+		}
+		v, err := values.Deserialize(frame)
+		if err != nil || v == nil || reflect.TypeOf(*v) != reflect.TypeOf(tc.value) {
+			t.Fatalf("value %x lost ordinary type %T: %v", frame, tc.value, err)
+		}
+	}
+	for _, k := range []any{Binary{1}, FloatKey(0), FloatKey(99)} {
+		if _, err := keys.Serialize(k); !errors.Is(err, ErrUnsupported) {
+			t.Fatalf("accepted %v: %v", k, err)
 		}
 	}
 }
