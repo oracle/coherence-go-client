@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/onsi/gomega"
 	"github.com/oracle/coherence-go-client/v2/coherence"
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 )
@@ -34,6 +35,7 @@ func TestQueryIterators(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			t.Run("pages", func(t *testing.T) { exerciseFilteredPages(t, ctx, protocol, p, m) })
 			var nilOrder *extractors.SafeComparator[int32]
 			asc := coherence.OrderBy(extractors.Safe[int32](true))
 			for _, orders := range [][]coherence.QueryOrder{{{}}, {coherence.OrderBy[int32](nilOrder)}, {asc, asc}} {
@@ -164,4 +166,94 @@ func exerciseQuery[T any](t *testing.T, ctx context.Context, protocol int32, p *
 		t.Fatal("pre-canceled request was sent or cancellation was lost")
 	}
 	<-p.queries
+}
+
+func exerciseFilteredPages(t *testing.T, ctx context.Context, protocol int32, p *restartProxy, m coherence.NamedMap[string, int32]) {
+	t.Helper()
+	g := gomega.NewWithT(t)
+	keys := func(ctx context.Context, size int) iter.Seq2[[]string, error] {
+		return coherence.StreamKeyPages(ctx, m, aboveTen(), size)
+	}
+	// Retain all pages across yields, including a short final page before a
+	// server error. Reusing a backing array would overwrite the earlier keys.
+	p.queries <- scriptedQuery{rows: 5, reject: true}
+	for _, size := range []int{-1, 0} {
+		next, stop := iter.Pull2(keys(ctx, size))
+		page, err, ok := next()
+		stop()
+		if !ok || err == nil || page != nil || len(p.queries) != 1 {
+			t.Fatalf("invalid size %d: %v %v", size, page, err)
+		}
+	}
+	seq := keys(ctx, 2)
+	g.Expect(p.queries).To(gomega.HaveLen(1))
+	var pages [][]string
+	var terminal error
+	for page, err := range seq {
+		g.Expect(terminal).NotTo(gomega.HaveOccurred())
+		if err != nil {
+			g.Expect(page).To(gomega.BeNil())
+			terminal = err
+			continue
+		}
+		pages = append(pages, page)
+	}
+	g.Expect(pages).To(gomega.Equal([][]string{{"1", "2"}, {"3", "4"}, {"5"}}))
+	g.Expect(terminal).To(gomega.MatchError(gomega.ContainSubstring(errRejectedQuery.Error())))
+
+	p.queries <- scriptedQuery{rows: 3, badRow: 3}
+	next, stop := iter.Pull2(coherence.StreamValuePages(ctx, m, aboveTen(), 4))
+	defer stop()
+	values, err, ok := next()
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(ok).To(gomega.BeTrue())
+	g.Expect(values).To(gomega.HaveLen(2))
+	g.Expect(*values[0]).To(gomega.Equal(int32(12)))
+	g.Expect(*values[1]).To(gomega.Equal(int32(12)))
+	if _, err, ok = next(); !ok || err == nil {
+		t.Fatal("lost decode error")
+	}
+
+	for _, early := range []bool{true, false} {
+		child, cancel := context.WithCancelCause(ctx)
+		plan := scriptedQuery{rows: 64}
+		if protocol == 0 {
+			plan.waitForCancel = make(chan struct{})
+		}
+		p.queries <- plan
+		cause := errors.New("end page read")
+		seen := 0
+		for page, err := range coherence.StreamEntryPages(child, m, aboveTen(), 3) {
+			seen++
+			if seen == 1 {
+				g.Expect(err).NotTo(gomega.HaveOccurred())
+				g.Expect(page).To(gomega.HaveLen(3))
+				if early {
+					break
+				}
+				cancel(cause)
+			} else if seen > 2 || !errors.Is(err, cause) || page != nil {
+				t.Fatalf("after cancellation: %v %v", page, err)
+			}
+		}
+		cancel(nil)
+		if early && seen != 1 || !early && seen != 2 {
+			t.Fatalf("early %t saw %d", early, seen)
+		}
+		if plan.waitForCancel != nil {
+			select {
+			case <-plan.waitForCancel:
+			case <-ctx.Done():
+				t.Fatal("v0 still running")
+			}
+		}
+		p.queries <- scriptedQuery{rows: 2}
+		count := 0
+		for page, err := range keys(ctx, 2) {
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			g.Expect(page).To(gomega.Equal([]string{"1", "2"}))
+			count++
+		}
+		g.Expect(count).To(gomega.Equal(1))
+	}
 }
