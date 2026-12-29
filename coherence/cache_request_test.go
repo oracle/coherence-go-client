@@ -20,6 +20,7 @@ import (
 	"github.com/oracle/coherence-go-client/v2/coherence/processors"
 	pb "github.com/oracle/coherence-go-client/v2/proto/v1"
 	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 func TestCacheCanceledBeforeDispatch(t *testing.T) {
@@ -287,4 +288,60 @@ func TestCacheSendFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkNoPendingRequests(t, source.session)
+}
+
+func TestV1CacheResponseIdentity(t *testing.T) {
+	ready, _ := newListenerSession(t, "v1", false)
+	source, w := pageTestMap(ready)
+	close(w.resume)
+	m := source.session.v1StreamManagerCache
+	number, err := anypb.New(wrapperspb.Int32(12))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name    string
+		op      pb.NamedCacheRequestType
+		id      int32
+		payload *anypb.Any
+	}{
+		{"negative ensure", pb.NamedCacheRequestType_EnsureCache, -1, nil},
+		{"ensure with data", pb.NamedCacheRequestType_EnsureCache, 42, number},
+		{"conflicting cache", pb.NamedCacheRequestType_Size, 2, number},
+		{"foreign clear", pb.NamedCacheRequestType_Clear, 2, nil},
+		{"clear with data", pb.NamedCacheRequestType_Clear, 1, number},
+		{"bulk with data", pb.NamedCacheRequestType_PutAll, 1, number},
+		{"index with data", pb.NamedCacheRequestType_Index, 1, number},
+		{"truncate with data", pb.NamedCacheRequestType_Truncate, 1, number},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := m.newGenericNamedCacheRequest(source.name, tc.op)
+			if tc.op == pb.NamedCacheRequestType_EnsureCache {
+				req, err = m.newEnsureCacheRequest("fresh")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			bad := runListenerOp(func() error { _, err := m.cacheResponse(t.Context(), req, tc.op); return err })
+			id := receiveListener(t, w.sent)
+			var n int
+			other := runListenerOp(func() error { var err error; n, err = source.Size(t.Context()); return err })
+			sibling := receiveListener(t, w.sent)
+			m.processResponse(id, &responseMessage{namedCacheResponse: &pb.NamedCacheResponse{CacheId: tc.id, Message: tc.payload}})
+			m.processResponse(id, &responseMessage{complete: true})
+			if err := receiveListener(t, bad); err == nil {
+				t.Error("accepted invalid response")
+			}
+			m.processResponse(id, &responseMessage{namedCacheResponse: &pb.NamedCacheResponse{CacheId: 1, Message: number}})
+			m.processResponse(id, &responseMessage{complete: true})
+			// Java can omit the cache ID on data responses.
+			m.processResponse(sibling, &responseMessage{namedCacheResponse: &pb.NamedCacheResponse{Message: number}})
+			m.processResponse(sibling, &responseMessage{complete: true})
+			if err := receiveListener(t, other); err != nil || n != 12 {
+				t.Fatalf("sibling size %d, %v", n, err)
+			}
+			checkNoPendingRequests(t, source.session)
+		})
+	}
 }

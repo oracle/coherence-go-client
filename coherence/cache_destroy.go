@@ -66,7 +66,7 @@ func (m *streamManagerV1) destroyCache(ctx context.Context, name string, owner l
 }
 
 // Capture the cache ID and allocate the request in the same generation.
-func (m *streamManagerV1) destroyRequest(name string, owner listenerHandle) (*pb.ProxyRequest, int32, error) {
+func (m *streamManagerV1) destroyRequest(name string, owner listenerHandle) (*cacheRequest, int32, error) {
 	m.mutex.RLock()
 	defer m.mutex.RUnlock()
 	if !m.session.cacheRecovery.available() {
@@ -79,11 +79,11 @@ func (m *streamManagerV1) destroyRequest(name string, owner listenerHandle) (*pb
 	if id == nil {
 		return nil, 0, getCacheIDMessage(name)
 	}
-	message, err := newNamedCacheRequest(id, pb.NamedCacheRequestType_Destroy, nil)
+	req, err := m.newCacheRequest(id, pb.NamedCacheRequestType_Destroy, nil)
 	if err != nil {
 		return nil, 0, err
 	}
-	return m.newProxyRequest(message), *id, nil
+	return req, *id, nil
 }
 
 // NamedMap and NamedCache share one v1 ID. Retire both exactly once before

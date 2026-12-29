@@ -79,14 +79,12 @@ func (s *viewStream[K, V]) open(ctx context.Context, source NamedMap[K, V], obse
 	if err != nil {
 		return err
 	}
-	err = m.streamResponses(ctx, req, pb.NamedCacheRequestType_EnsureCache, func(r *pb.NamedCacheResponse) error {
-		observer.cacheID = r.GetCacheId()
-		return nil
-	})
-	if err == nil && observer.cacheID == 0 {
-		return errors.New("missing view cache ID")
+	result, err := m.cacheResponse(ctx, req, pb.NamedCacheRequestType_EnsureCache)
+	if err != nil {
+		return err
 	}
-	return err
+	observer.cacheID = result.CacheId
+	return nil
 }
 
 func (s *viewStream[K, V]) subscribe(ctx context.Context, predicate filters.Filter) error {
