@@ -37,6 +37,9 @@ func (w *writer) control(value any, depth int) error {
 		return fmt.Errorf("%w: control %T", ErrUnsupported, value)
 	}
 	binding := e.POFControl()
+	if binding.ID == 251 && depth != 0 {
+		return fmt.Errorf("%w: QueryRecorder must be a standalone aggregation", ErrUnsupported)
+	}
 	if binding.ID == 937 && depth != 0 {
 		return fmt.Errorf("%w: BinaryQuantIndex must be an index request", ErrUnsupported)
 	}

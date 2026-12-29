@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/aggregators"
+	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 )
 
 // Model the top-level steps returned for a single filter. A residual entry
@@ -132,5 +133,57 @@ func TestTransferTrace(t *testing.T) {
 				t.Fatalf("accepted %s", data)
 			}
 		})
+	}
+}
+
+func TestComparePlans(t *testing.T) {
+	build := func() *pof.QueryRecord {
+		plan := &pof.QueryRecord{}
+		plan.Type.Enum = aggregators.Trace
+		index := "Simple: Footprint=1KB, Size=2"
+		for _, bits := range [][]int64{{-1, 0, 0, 0, 0}, {0, -1, -1, -1, 1}} {
+			plan.Results = append(plan.Results, pof.QueryPartial{
+				PartitionSet: pof.PartitionSet{PartitionCount: 257, Bits: bits},
+				Steps: []pof.QueryStep{{Filter: "AndFilter", IndexLookupRecords: []pof.IndexLookupRecord{
+					{Extractor: "balance", Index: &index, Ordered: true}, {Extractor: "owner"}},
+					SubSteps: []pof.QueryStep{{Filter: "GreaterFilter", KeySetSizePre: 5, KeySetSizePost: 3}},
+				}},
+			})
+		}
+		return plan
+	}
+	ref, native := build(), build()
+	native.Results[0], native.Results[1] = native.Results[1], native.Results[0]
+	step := &native.Results[1].Steps[0]
+	step.DurationMillis = 1 << 34
+	records := step.IndexLookupRecords
+	*records[0].Index = "Simple: Footprint=2KB, Size=2"
+	records[0], records[1] = records[1], records[0]
+	if err := comparePlans(aggregators.Trace, native, ref); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*pof.QueryRecord){
+		"ordered":   func(p *pof.QueryRecord) { p.Results[0].Steps[0].IndexLookupRecords[0].Ordered = false },
+		"lookup":    func(p *pof.QueryRecord) { p.Results[0].Steps[0].IndexLookupRecords[0].Index = nil },
+		"nested":    func(p *pof.QueryRecord) { p.Results[0].Steps[0].SubSteps[0].KeySetSizePost++ },
+		"partition": func(p *pof.QueryRecord) { p.Results[0].PartitionSet.Bits[0]-- },
+		"mode":      func(p *pof.QueryRecord) { p.Type.Enum = aggregators.Explain },
+	} {
+		bad := build()
+		change(bad)
+		if err := comparePlans(aggregators.Trace, bad, ref); err == nil {
+			t.Errorf("missed %s disagreement", name)
+		}
+	}
+	for name, word := range map[string]int64{"overlap": 1, "out of range": 2, "missing": 0} {
+		bad := build()
+		if name == "overlap" {
+			bad.Results[1].PartitionSet.Bits[0] = word
+		} else {
+			bad.Results[1].PartitionSet.Bits[4] = word
+		}
+		if err := comparePlans(aggregators.Trace, bad, bad); err == nil {
+			t.Errorf("accepted %s", name)
+		}
 	}
 }

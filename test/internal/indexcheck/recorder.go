@@ -18,6 +18,7 @@ import (
 	"github.com/oracle/coherence-go-client/v2/coherence"
 	"github.com/oracle/coherence-go-client/v2/coherence/aggregators"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
+	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 )
 
 // State distinguishes an unordered index from a lookup that found no index.
@@ -29,7 +30,7 @@ const (
 	Unordered State = "unordered"
 )
 
-// Check observes the plan using JSON, then checks the actual keys through the
+// Check observes the plan, then checks the actual keys through the
 // original handle. An empty property name selects the identity extractor.
 func Check[K cmp.Ordered, V any](ctx context.Context, source, observer coherence.NamedMap[K, V], predicate filters.Filter, property string, state State, total int, want ...K) error {
 	cost, err := Observe(ctx, source, observer, predicate, property, state, total, want...)
@@ -68,11 +69,7 @@ func Observe[K cmp.Ordered, V any](ctx context.Context, source, observer coheren
 		return Cost{}, fmt.Errorf("expected a JSON observer of the same cache and scope")
 	}
 	for _, kind := range []string{aggregators.Explain, aggregators.Trace} {
-		record, err := coherence.AggregateFilter(ctx, observer, predicate, aggregators.QueryRecorder(kind))
-		if err != nil {
-			return Cost{}, fmt.Errorf("%s: %w", kind, err)
-		}
-		data, err := json.Marshal(record)
+		data, err := readPlan(ctx, source, observer, predicate, kind)
 		if err != nil {
 			return Cost{}, err
 		}
@@ -81,6 +78,107 @@ func Observe[K cmp.Ordered, V any](ctx context.Context, source, observer coheren
 		}
 	}
 	return cost, CheckKeys(ctx, source, predicate, want...)
+}
+
+func readPlan[K cmp.Ordered, V any](ctx context.Context, source, observer coherence.NamedMap[K, V], predicate filters.Filter, kind string) ([]byte, error) {
+	if source.GetSession().GetOptions().Format != "pof" {
+		record, err := coherence.AggregateFilter(ctx, observer, predicate, aggregators.QueryRecorder(kind))
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(record)
+	}
+	// Decode the independent JSON observation with int64 fields so that
+	// partition words keep every bit, even when their magnitude exceeds 2^53.
+	reference, err := coherence.AggregateFilter(ctx, observer, predicate, aggregators.Record(kind))
+	if err != nil {
+		return nil, fmt.Errorf("%s JSON: %w", kind, err)
+	}
+	native, err := coherence.AggregateFilter(ctx, source, predicate, aggregators.Record(kind))
+	if err != nil {
+		return nil, fmt.Errorf("%s POF: %w", kind, err)
+	}
+	if err = comparePlans(kind, native, reference); err != nil {
+		return nil, err
+	}
+	return json.Marshal(native)
+}
+
+// Equivalent partials can arrive in any order. Compare by the entire mask,
+// while preserving the order of the lookup and any residual scan steps.
+func comparePlans(kind string, native, reference *pof.QueryRecord) error {
+	if native == nil || reference == nil || native.Type.Enum != kind || reference.Type.Enum != kind || len(native.Results) != len(reference.Results) {
+		return fmt.Errorf("inconsistent %s plans: POF %+v, JSON %+v", kind, native, reference)
+	}
+	const count = 257
+	byMask := make(map[[5]int64][]pof.QueryStep)
+	for _, part := range reference.Results {
+		if part.PartitionSet.PartitionCount != count || len(part.PartitionSet.Bits) != 5 {
+			return fmt.Errorf("unexpected JSON mask %+v", part.PartitionSet)
+		}
+		mask := [5]int64(part.PartitionSet.Bits)
+		if _, ok := byMask[mask]; ok {
+			return fmt.Errorf("duplicate JSON mask %v", mask)
+		}
+		byMask[mask] = part.Steps
+	}
+	var seen [count]bool
+	for _, part := range native.Results {
+		if part.PartitionSet.PartitionCount != count || len(part.PartitionSet.Bits) != 5 {
+			return fmt.Errorf("unexpected POF mask %+v", part.PartitionSet)
+		}
+		mask := [5]int64(part.PartitionSet.Bits)
+		ids := part.PartitionSet.Partitions()
+		steps, matched := byMask[mask]
+		if !matched || len(ids) == 0 || !sameSteps(steps, part.Steps) {
+			return fmt.Errorf("%s mask %v: POF %+v, JSON %+v", kind, mask, part.Steps, steps)
+		}
+		delete(byMask, mask)
+		for _, id := range ids {
+			if id >= count || seen[id] {
+				return fmt.Errorf("invalid or repeated partition %d", id)
+			}
+			seen[id] = true
+		}
+	}
+	if slices.Contains(seen[:], false) {
+		return fmt.Errorf("incomplete %s partition coverage", kind)
+	}
+	return nil
+}
+
+func sameSteps(a, b []pof.QueryStep) bool {
+	return slices.EqualFunc(a, b, func(x, y pof.QueryStep) bool {
+		return x.Filter == y.Filter && x.Efficiency == y.Efficiency && x.KeySetSizePre == y.KeySetSizePre &&
+			x.KeySetSizePost == y.KeySetSizePost && sameLookups(x.IndexLookupRecords, y.IndexLookupRecords) && sameSteps(x.SubSteps, y.SubSteps)
+	})
+}
+
+// A lookup set has no encounter order. Ignore the changing footprint
+// estimate after the index kind, as well as the step's elapsed time.
+func sameLookups(a, b []pof.IndexLookupRecord) bool {
+	type signature struct {
+		extractor, kind string
+		ordered         bool
+	}
+	counts := make(map[signature]int)
+	add := func(records []pof.IndexLookupRecord, delta int) {
+		for _, r := range records {
+			kind := ""
+			if r.Index != nil {
+				kind, _, _ = strings.Cut(*r.Index, ":")
+			}
+			counts[signature{r.Extractor, kind, r.Ordered}] += delta
+		}
+	}
+	add(a, 1)
+	add(b, -1)
+	for _, n := range counts {
+		if n != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // CheckKeys issues an ordinary query independently of QueryRecorder.

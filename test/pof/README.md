@@ -147,7 +147,7 @@ class alias cannot register a POF control. Use `errors.Is` to check the error.
 | Extractors | `Identity`, `Universal`, `Chained`, `Extract`, `Multi`, [`Key`, `Pof`, `MultiOf`, `Chain`](#key-extraction-and-pof-paths), `BinaryQuantIndex` (indexes only) | Parameterized extractors, HNSW |
 | Comparators | `Safe` (natural order), `By`, `SafeWith`, `Inverse`, `ChainedComparator`, `ExtractorComparator`, `NewSafeComparator` | Custom comparators |
 | Processors | `Extractor`, `ExtractWith`, `ConditionalPut`, `ConditionalPutReturning`, `ConditionalPutAll`, `ConditionalRemove`, `Increment`, `IncrementWith`, `Multiply`, `MultiplyWith`, `Nop`, `Preload`, `Touch`, `Update`, [`NewPofUpdater`](#key-extraction-and-pof-paths), `VersionedPut`, `VersionedPutAll`, `When`, `AndThen` | `InvokeAccessor`, `InvokeMutator`, scripts |
-| Aggregators | `Count`, `Average`, `Sum`, `Min`, `Max`, `Distinct`, `TopN`, `TopValues`, `GroupBy`, `GroupByWhen`, `Priority`, `Reduce`, `Reducer`, `Composite`, `SimilaritySearch` | `QueryRecorder`, `AndThen`, multi-property grouping keys, scripts |
+| Aggregators | `Count`, `Average`, `Sum`, `Min`, `Max`, `Distinct`, `TopN`, `TopValues`, `GroupBy`, `GroupByWhen`, `Priority`, `Reduce`, `Reducer`, `Composite`, `SimilaritySearch`, `QueryRecorder`, `Record` | `AndThen`, multi-property grouping keys, scripts |
 
 Use built-in values for comparison operands. Match the Java numeric width,
 including for zero. Only `Count` widens its Java Integer result to the Go
@@ -309,10 +309,13 @@ Only the temporary test registry adds the two routing types.
 [The live test](index_live_test.go) checks natural ordering and a scalar
 `Safe` comparator on maps and caches. It exercises Integer identity, Account
 balance equality using adjacent Longs above the Integer range, and an owner
-range with duplicate values. A separate JSON session runs QueryRecorder
-against the same cache and scope because the Go POF codec has no binding
-for the plan result. The original session manages the index, writes entries
-and verifies the exact keys returned by each predicate.
+range with duplicate values. For POF, a separate JSON session records the
+same query on the same cache and scope. The two plans must agree on every
+partition mask and cover all 257 partitions in the fixture exactly once.
+The comparison checks nested steps and lookup metadata, allowing for
+different partial arrival order, elapsed time and index footprint. The
+original session manages the index, writes entries and verifies the exact
+keys returned by each predicate.
 
 [The recorder checks](../internal/indexcheck/recorder.go) inspect every
 partial result before adding the index, after adding it, after updating
@@ -564,8 +567,24 @@ highest, err := coherence.Aggregate(ctx, cache, aggregators.TopValues(balance, 2
   represented by a concrete Go string or number.
 * `Priority` takes execution and request timeouts in milliseconds and
   scheduling priority 0, 1 or 2. Use 0 for default timeouts or -1 for none.
-  Unsupported children and `QueryRecorder` fail before dispatch. The Java
-  plan result (type 260) has no Go binding.
+  Unsupported children fail before dispatch.
+* `aggregators.Record()` returns an EXPLAIN plan. Use
+  `aggregators.Record(aggregators.Trace)` for actual execution counts.
+  Pass either to `coherence.Aggregate` or `coherence.AggregateFilter`.
+  The result is a `*pof.QueryRecord` on both JSON and POF. Each partial
+  exposes `PartitionSet.Partitions()` and ordered `Steps`, including
+  nested steps, lookup records and elapsed milliseconds. An empty cache
+  can yield zero partials. A nil lookup index means the index was absent.
+  The existing `aggregators.QueryRecorder(mode)` returns a map. For POF,
+  this map preserves integer counts and signed 64-bit partition words.
+  POF supports standalone recording only. Explicit key sets, nested
+  recorders and unknown modes are rejected before dispatch.
+
+[RecorderFixtures.java](RecorderFixtures.java) regenerates the two request
+frames and five example plans in [recorder.hex](testdata/recorder.hex).
+The [Python #395 fixtures](https://github.com/oracle/coherence-py-client/blob/852b602480acde9fd72faf28826727d51c5a0696/tests/fixtures/pof/RecorderFixtures.java)
+cover empty, delta, bitset and full partition sets, nested filters,
+residual scanning and a duration above the 32-bit range.
 
 The [22 frames](testdata/aggregation.hex) come from
 [AggregationFixtures.java](https://github.com/oracle/coherence-py-client/blob/22cb3099ddfb419274f14eaa0e8188048c7885dd/tests/fixtures/pof/AggregationFixtures.java).

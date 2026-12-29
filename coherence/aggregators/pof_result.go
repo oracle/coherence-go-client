@@ -17,6 +17,9 @@ import (
 // DecodePOFResult adapts an aggregation reply to the result type declared by
 // its Go builder. Group and priority delegate to the wrapped aggregator.
 func DecodePOFResult[R any](a Aggregator[R], codec *pof.Codec, data []byte) (*R, error) {
+	if recorder, ok := a.(*queryRecorderAggregator[R]); ok {
+		return recorder.decodeRecord(data)
+	}
 	v, err := codec.DecodeAggregation(data)
 	if err != nil || v == nil {
 		return nil, err

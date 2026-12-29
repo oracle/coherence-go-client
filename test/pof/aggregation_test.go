@@ -146,8 +146,8 @@ func TestJavaAggregators(t *testing.T) {
 				}
 			}
 			recorder := a.QueryRecorder(a.Explain)
-			if len(frames["record"]) == 0 {
-				t.Fatal("missing QueryRecorder boundary")
+			if !reflect.DeepEqual(frames["record"], recorderFrames(t)["explain"]) {
+				t.Fatal("inconsistent QueryRecorder fixtures")
 			}
 			for _, unsupported := range []any{
 				recorder, a.Composite(count, recorder), a.Priority(0, 0, 0, recorder),

@@ -251,13 +251,10 @@ func Reducer[K comparable](extractor extractors.ValueExtractor[any, any]) Aggreg
 	return aa
 }
 
-// QueryRecorder returns and aggregator to return an estimated or actual cost of the query execution for a given filter.
-// The result is a JSON struct map[string]interface{}.
+// QueryRecorder returns a query plan as a map. Use [Record] for typed
+// results with exact signed partition words on both JSON and POF.
 func QueryRecorder(explainType string) Aggregator[map[string]interface{}] {
-	aa := &abstractAggregator[map[string]interface{}]{Type: queryAggregatorType}
-	query := &queryRecorderAggregator[map[string]interface{}]{ExplainType: EnumType{explainType}, abstractAggregator: aa}
-	aa.delegate = query
-	return query
+	return recorder[map[string]any](explainType)
 }
 
 // Priority returns an aggregator to explicitly control the scheduling priority
