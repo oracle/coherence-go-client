@@ -73,6 +73,7 @@ type localCacheImpl[K comparable, V any] struct {
 	data                map[K]*localCacheEntry[K, V]
 	fills               map[K]*nearFill[V]
 	activeFills         int
+	reader              *readerMember[K]
 	disabled            bool
 	inline              bool
 	keySerializer       Serializer[K]
@@ -285,6 +286,9 @@ func (l *localCacheImpl[K, V]) evict(key K) *localCacheEntry[K, V] {
 	l.expireEntries()
 	e := l.data[key]
 	if e != nil {
+		if l.reader != nil {
+			l.reader.stats.invalidations.Add(1)
+		}
 		l.unlink(e)
 	}
 	return e
@@ -330,6 +334,10 @@ func (l *localCacheImpl[K, V]) Clear() {
 }
 
 func (l *localCacheImpl[K, V]) clearLocked() {
+	if l.reader != nil {
+		l.expireEntries()
+		l.reader.stats.invalidations.Add(int64(len(l.data)))
+	}
 	clear(l.fills)
 	l.data = make(map[K]*localCacheEntry[K, V], 0)
 	l.expiries = nil

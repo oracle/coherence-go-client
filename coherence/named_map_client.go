@@ -1031,16 +1031,18 @@ func newBaseClient[K comparable, V any](session *Session, name string, format st
 
 	// if near cache options specified then setup internal local cache
 	if bc.cacheOpts.NearCacheOptions != nil {
-		o := bc.cacheOpts.NearCacheOptions
-		bc.nearCache = newLocalCache[K, V](bc.name,
-			withLocalCacheExpiry(o.TTL), withLocalCacheHighUnits(o.HighUnits),
-			withLocalCacheHighUnitsMemory(o.HighUnitsMemory), withPruneFactor(o.PruneFactor),
-			withInvalidationStrategy(o.InvalidationStrategy))
-		bc.nearCache.keySerializer = bc.keySerializer
-		bc.nearCache.valueSerializer = bc.valueSerializer
+		bc.initNearCache(bc.cacheOpts.NearCacheOptions)
 	}
-
 	return &bc
+}
+
+func (bc *baseClient[K, V]) initNearCache(o *NearCacheOptions) {
+	bc.nearCache = newLocalCache[K, V](bc.name,
+		withLocalCacheExpiry(o.TTL), withLocalCacheHighUnits(o.HighUnits),
+		withLocalCacheHighUnitsMemory(o.HighUnitsMemory), withPruneFactor(o.PruneFactor),
+		withInvalidationStrategy(o.InvalidationStrategy))
+	bc.nearCache.keySerializer = bc.keySerializer
+	bc.nearCache.valueSerializer = bc.valueSerializer
 }
 
 // getExistingError reports conflicting type parameters for the same name.

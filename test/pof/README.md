@@ -32,6 +32,7 @@ stock image and receives startup coverage only.
 | [Ordered entry and value queries](#streaming-queries-and-server-side-ordering) | Yes | Yes | For both stores use a proxy with the [sorting fix](https://github.com/oracle/coherence/issues/228), verified on published build 69. |
 | [Key and filter events](account_example_test.go) | Yes | Yes | Await registration and the actual event. The server may convert full values. |
 | [Bounded near-cache invalidation](near_pof_live_test.go) | Yes | Yes | Select `ListenAllInvalidate` and a positive entry or byte budget. |
+| [Independent near-cache readers](near_readers_live_test.go) | Yes | Yes | Open typed and encoded readers on the same source. Each owns its entries and statistics. |
 | Near-cache refresh, queues, deques, topics, publishers and subscribers | No | No | [Handle creation](negotiation_test.go) returns an error matching `pof.ErrUnsupported`. Use a separate JSON session for these operations. |
 
 The format is session-wide. The client never retries an operation with JSON
@@ -1292,6 +1293,79 @@ Only v1 supplies `IsExpired()`. On v0 it returns `false, coherence.ErrNotSupport
 [Live checks](event_metadata_test.go) distinguish priming from later updates
 and TTL expiry from explicit deletion. They repeat the checks across stream
 recovery, including lite subscriptions upgraded to shared full delivery.
+
+### Independent near-cache readers
+
+Open one or more read-only readers on an existing `NamedMap` or
+`NamedCache`. The source can have a near cache of its own. Each reader
+goes directly to the service on a miss. Use `NewNearReader` for typed
+JSON or POF values and `NewEncodedNearReader` for POF frames with the
+source's typed keys. For example, given a POF cache named `accounts`
+with string keys, a function returning an error can use both readers.
+
+```go
+typed, err := coherence.NewNearReader(ctx, accounts)
+if err != nil {
+    return err
+}
+defer typed.Close()
+
+frames, err := coherence.NewEncodedNearReader(ctx, accounts, coherence.NearCacheOptions{
+    InvalidationStrategy: coherence.ListenAllInvalidate,
+    HighUnitsMemory:      4 * coherence.MB,
+})
+if err != nil {
+    return err
+}
+defer frames.Close()
+
+account, err := typed.Get(ctx, "a")
+if err != nil {
+    return err
+}
+rows, err := frames.GetAll(ctx, []string{"a", "b"})
+if err != nil {
+    return err
+}
+fmt.Println(account, len(rows), frames.Stats().SizeBytes())
+```
+
+The default is 1,000 entries with a one-minute local TTL. An explicit
+`NearCacheOptions` replaces those defaults. Use `ListenAllInvalidate`
+and one positive limit, either `HighUnits` or `HighUnitsMemory`. The
+byte limit counts serialized key and value bytes. A zero TTL disables
+local expiry. Hits update recency without extending the TTL.
+
+`GetOrDefault` uses the default only for an absent key. A typed null
+returns nil and stays uncached. An encoded reader can retain a stored
+null frame (`1564`) and unregistered portable values. `GetAll` returns
+an unordered slice of present entries after successful completion.
+It omits absent keys, retains null rows and admits no rows on failure.
+Returned values are independent of later eviction or reader closure.
+Concurrent single-key misses can share a load. Canceling one caller
+leaves other waiters active.
+
+Write through the backing handle. Mutations fence the affected keys
+through completion. A reader opened during a write bypasses its local
+cache until all writes already in progress on the source have settled.
+Each reader limits outstanding fills to 256. Unbounded writes or more
+than 256 pending key reservations fence the entire reader group.
+`Stats().GetCacheBypasses()` counts skips separately from hits and
+misses. `GetCacheInvalidations()` counts actual resident removals
+separately from capacity pruning and local expiry.
+
+Readers share the source's acknowledged listener. A public full listener
+can upgrade it. The group keeps full delivery until the last subscriber
+leaves. Invalidation uses only the key, before user callbacks. A detected
+gap clears all readers and prevents hits and fills until acknowledgement.
+Backing calls can still fail during an outage. Truncation clears the
+readers. Release, destruction and session shutdown close them.
+
+`Close()` is idempotent and cancels that reader's pending reads with
+`coherence.ErrNearReaderClosed`. Other readers, listeners and continuous
+query caches remain usable. For a complete local set of matching entries,
+use a read-only continuous query cache. Eviction means a near reader
+cannot represent a complete query result.
 
 ### POF near-cache configuration
 

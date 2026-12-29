@@ -46,6 +46,12 @@ func (l *localCacheImpl[K, V]) disable() {
 
 // Apply lifecycle changes before notifying application listeners.
 func (bc *baseClient[K, V]) nearLifecycle(event MapLifecycleEventType) {
+	switch event {
+	case Truncated:
+		bc.readers.reset(false)
+	case Destroyed, Released:
+		bc.readers.reset(true)
+	}
 	if bc.nearCache == nil {
 		return
 	}
@@ -92,16 +98,27 @@ func processNearCacheEvent[K comparable, V any](l *localCacheImpl[K, V], e MapEv
 // An empty selection (including filter processors) has unbounded scope.
 type nearInvalidator interface {
 	usesInvalidation() bool
+	beginNearWrite(keys [][]byte) func()
 	invalidateNear(keys [][]byte)
 }
 
 func (bc *baseClient[K, V]) usesInvalidation() bool {
-	return bc.nearCache.invalidates() && bc.listenerActive()
+	return bc.listenerActive() && (bc.nearCache.invalidates() || bc.readers.active())
 }
 
 func (bc *baseClient[K, V]) invalidateNear(keys [][]byte) {
+	bc.invalidateHandle(keys)
+	if bc.readers.active() {
+		decoded := bc.readerKeys(keys)
+		bc.readers.mu.Lock()
+		bc.readers.invalidateLocked(decoded)
+		bc.readers.mu.Unlock()
+	}
+}
+
+func (bc *baseClient[K, V]) invalidateHandle(keys [][]byte) {
 	l := bc.nearCache
-	if !bc.listenerActive() {
+	if !l.invalidates() || !bc.listenerActive() {
 		return
 	}
 	if len(keys) == 0 {
@@ -126,7 +143,7 @@ func (s *Session) nearTargets(name string) (targets nearTargets) {
 	s.clientMutex.RLock()
 	defer s.clientMutex.RUnlock()
 	for i, client := range [2]any{s.maps[name], s.caches[name]} {
-		if target, ok := client.(nearInvalidator); ok && target.usesInvalidation() {
+		if target, ok := client.(nearInvalidator); ok {
 			targets[i] = target
 		}
 	}
@@ -147,8 +164,19 @@ func (targets nearTargets) fence(keys ...[]byte) func() {
 	if targets == (nearTargets{}) {
 		return func() {}
 	}
-	targets.evict(keys...)
-	return func() { targets.evict(keys...) }
+	var ends [2]func()
+	for i, target := range targets {
+		if target != nil {
+			ends[i] = target.beginNearWrite(keys)
+		}
+	}
+	return func() {
+		for _, end := range ends {
+			if end != nil {
+				end()
+			}
+		}
+	}
 }
 
 func (s *Session) fenceNear(name string, keys ...[]byte) func() {

@@ -23,6 +23,7 @@ const maxNearFills = 256
 // overlapping misses revoke an older token by removing or replacing it.
 // Pointer identity avoids a permanent version table for nonresident keys.
 type nearFill[V any] struct {
+	load    *readerLoad
 	stream  *listenerStream
 	keySize int
 	frame   []byte
@@ -32,12 +33,26 @@ type nearFill[V any] struct {
 // Lookup and reservation form one critical section with change events.
 // No local lock is held during serialization, an RPC or a channel send.
 func (bc *baseClient[K, V]) lookupNear(stream *listenerStream, key K) (hit *V, fill *nearFill[V]) {
+	hit, fill, _ = bc.reserveNear(stream, key, nil)
+	return hit, fill
+}
+
+// Only individual reader gets share a load. Bulk reads keep independent
+// tokens so no provisional row becomes visible before the batch completes.
+func (bc *baseClient[K, V]) reserveNear(stream *listenerStream, key K, life context.Context) (hit *V, fill *nearFill[V], owner bool) {
 	if stream == nil {
-		return nil, nil
+		return nil, nil, false
 	}
+	cache := bc.nearCache
 	var entry *localCacheEntry[K, V]
 	bc.withNearCache(stream, func() {
-		cache := bc.nearCache
+		if m := cache.reader; m != nil {
+			m.group.mu.Lock()
+			defer m.group.mu.Unlock()
+			if m.blocked(key) {
+				return
+			}
+		}
 		cache.Lock()
 		defer cache.Unlock()
 		if cache.disabled {
@@ -47,15 +62,25 @@ func (bc *baseClient[K, V]) lookupNear(stream *listenerStream, key K) (hit *V, f
 		if entry != nil {
 			return
 		}
+		if active := cache.fills[key]; life != nil && active != nil && active.load != nil && active.stream == stream {
+			active.load.waiters++
+			fill = active
+			return
+		}
 		if cache.activeFills >= maxNearFills {
 			delete(cache.fills, key)
 			return
 		}
 		fill = &nearFill[V]{stream: stream}
+		if life != nil {
+			ctx, cancel := context.WithTimeout(life, bc.session.GetRequestTimeout())
+			fill.load = &readerLoad{ctx: ctx, cancel: cancel, done: make(chan struct{}), waiters: 1}
+		}
+		owner = true
 		cache.fills[key] = fill
 		cache.activeFills++
 	})
-	return bc.nearCache.read(entry), fill
+	return cache.read(entry), fill, owner
 }
 
 // Every reservation returns its slot, even after a cancellation, failed

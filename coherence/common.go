@@ -104,6 +104,7 @@ type baseClient[K comparable, V any] struct {
 	mutex             *sync.RWMutex
 	nearCache         *localCacheImpl[K, V]
 	nearCacheListener MapListener[K, V]
+	readers           readerGroup[K]
 
 	listeners            *listenerRegistry[K, V]
 	lifecycleListenersV1 []*MapLifecycleListener[K, V]
@@ -531,12 +532,10 @@ func executeGetOrDefault[K comparable, V any](ctx context.Context, bc *baseClien
 func getWithDefault[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K, fallback *V) (*V, error) {
 	generation := bc.nearGeneration()
 	var (
-		result      *pb.OptionalValue
-		resultBytes *[]byte
-		binKey      []byte
-		err         = bc.ensureClientConnectionContext(ctx)
-		zeroValue   *V
-		nearCache   = bc.nearCache
+		binKey    []byte
+		err       = bc.ensureClientConnectionContext(ctx)
+		zeroValue *V
+		nearCache = bc.nearCache
 	)
 
 	if err != nil {
@@ -576,23 +575,9 @@ func getWithDefault[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 		}(time.Now())
 	}
 
-	if bc.session.GetProtocolVersion() > 0 {
-		resultBytes, err = bc.session.v1StreamManagerCache.get(newCtx, bc.name, binKey)
-		if newCtx.Err() != nil {
-			return nil, newCtx.Err()
-		}
-		if err != nil {
-			return zeroValue, err
-		}
-		result = ensureOptionalValue(resultBytes)
-	} else {
-		getRequest := pb.GetRequest{Key: binKey, Cache: bc.name, Format: bc.format, Scope: bc.sessionOpts.Scope}
-
-		result, err = bc.client.Get(newCtx, &getRequest)
-
-		if err != nil {
-			return zeroValue, err
-		}
+	result, err := bc.getRemote(newCtx, binKey)
+	if err != nil {
+		return nil, err
 	}
 
 	if result.Present {
@@ -615,6 +600,20 @@ func getWithDefault[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 	}
 
 	return fallback, nil
+}
+
+func (bc *baseClient[K, V]) getRemote(ctx context.Context, key []byte) (*pb.OptionalValue, error) {
+	if bc.getProtocolVersion() > 0 {
+		value, err := bc.session.v1StreamManagerCache.get(ctx, bc.name, key)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil {
+			return nil, err
+		}
+		return ensureOptionalValue(value), nil
+	}
+	return bc.client.Get(ctx, &pb.GetRequest{Key: key, Cache: bc.name, Format: bc.format, Scope: bc.sessionOpts.Scope})
 }
 
 // A serializer can reject a key or control object before a streaming RPC
@@ -669,26 +668,7 @@ func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 		if len(binKeys) == 0 {
 			return
 		}
-		err := bc.streamGetAll(ctx, binKeys, func(k, v []byte) error {
-			key, err := bc.keySerializer.Deserialize(k)
-			if err != nil {
-				return err
-			}
-			if key == nil {
-				return errors.New("missing GetAll key")
-			}
-			if len(v) == 0 {
-				return errors.New("missing GetAll value")
-			}
-			value, err := bc.valueSerializer.Deserialize(v)
-			if err != nil {
-				return err
-			}
-			if batch.pending != nil {
-				if err = batch.stage(*key, value, v, len(k)); err != nil {
-					return err
-				}
-			}
+		err := bc.fetchNearBatch(ctx, binKeys, batch, func(key *K, value *V) error {
 			return send(makeStreamedEntry(key, value, nil))
 		})
 		batch.finish(ctx, bc, err == nil)
@@ -697,6 +677,31 @@ func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 		}
 	}()
 	return out
+}
+
+func (bc *baseClient[K, V]) fetchNearBatch(ctx context.Context, binKeys [][]byte, batch nearBatch[K, V], send func(*K, *V) error) error {
+	return bc.streamGetAll(ctx, binKeys, func(k, v []byte) error {
+		key, err := bc.keySerializer.Deserialize(k)
+		if err != nil {
+			return err
+		}
+		if key == nil {
+			return errors.New("missing GetAll key")
+		}
+		if len(v) == 0 {
+			return errors.New("missing GetAll value")
+		}
+		value, err := bc.valueSerializer.Deserialize(v)
+		if err != nil {
+			return err
+		}
+		if batch.pending != nil {
+			if err = batch.stage(*key, value, v, len(k)); err != nil {
+				return err
+			}
+		}
+		return send(key, value)
+	})
 }
 
 // Retire only this request on cancellation or decode failure. In particular,
