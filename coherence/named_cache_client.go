@@ -696,7 +696,7 @@ func ensureNearCacheOptions(options *NearCacheOptions) error {
 	// HighUnits
 	// HighUnitsMemory
 
-	if options.InvalidationStrategy != ListenAll && options.InvalidationStrategy != ListenAllInvalidate {
+	if options.InvalidationStrategy != ListenAll && options.InvalidationStrategy != ListenAllInvalidate && !options.InvalidationStrategy.present() {
 		return fmt.Errorf("unknown near cache invalidation strategy %d", options.InvalidationStrategy)
 	}
 
@@ -704,8 +704,8 @@ func ensureNearCacheOptions(options *NearCacheOptions) error {
 		return ErrNegativeNearCacheOptions
 	}
 
-	if options.InvalidationStrategy == ListenAllInvalidate && options.HighUnits == 0 && options.HighUnitsMemory == 0 {
-		return fmt.Errorf("ListenAllInvalidate requires a positive HighUnits or HighUnitsMemory budget")
+	if options.InvalidationStrategy != ListenAll && options.HighUnits == 0 && options.HighUnitsMemory == 0 {
+		return fmt.Errorf("%s requires a positive HighUnits or HighUnitsMemory budget", getInvalidationStrategyString(options.InvalidationStrategy))
 	}
 
 	if options.PruneFactor != 0 && !(options.PruneFactor >= 0.1 && options.PruneFactor <= 1) {

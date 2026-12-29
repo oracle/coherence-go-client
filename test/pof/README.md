@@ -31,7 +31,7 @@ stock image and receives startup coverage only.
 | [Vectors and similarity search](#pof-vector-search) | Subset | Subset | Requires CE AI classes. Use a single property path or identity extractor. |
 | [Ordered entry and value queries](#streaming-queries-and-server-side-ordering) | Yes | Yes | For both stores use a proxy with the [sorting fix](https://github.com/oracle/coherence/issues/228), verified on published build 69. |
 | [Key and filter events](account_example_test.go) | Yes | Yes | Await registration and the actual event. The server may convert full values. |
-| [Bounded near-cache invalidation](near_pof_live_test.go) | Yes | Yes | Select `ListenAllInvalidate` and a positive entry or byte budget. |
+| [Bounded near-cache invalidation](near_pof_live_test.go) | Yes | Yes | Select `ListenAllInvalidate`, [`ListenPresent` or `ListenAuto`](near_present_live_test.go) and a positive entry or byte budget. |
 | [Independent near-cache readers](near_readers_live_test.go) | Yes | Yes | Open typed and encoded readers on the same source. Each owns its entries and statistics. |
 | Near-cache refresh | No | No | Use a JSON session for refresh. |
 | [Portable queues, paged queues and deques](#portable-messaging) | No | Opt-in | Add `WithPOFMessaging()`. Cache-only POF sessions retain the [unsupported error](negotiation_test.go). |
@@ -1465,8 +1465,8 @@ fmt.Println(account, len(rows), frames.Stats().SizeBytes())
 ```
 
 The default is 1,000 entries with a one-minute local TTL. An explicit
-`NearCacheOptions` replaces those defaults. Use `ListenAllInvalidate`
-and one positive limit, either `HighUnits` or `HighUnitsMemory`. The
+`NearCacheOptions` replaces those defaults. Use `ListenAllInvalidate`,
+`ListenPresent` or `ListenAuto` and one positive limit, either `HighUnits` or `HighUnitsMemory`. The
 byte limit counts serialized key and value bytes. A zero TTL disables
 local expiry. Hits update recency without extending the TTL.
 
@@ -1488,8 +1488,18 @@ than 256 pending key reservations fence the entire reader group.
 misses. `GetCacheInvalidations()` counts actual resident removals
 separately from capacity pruning and local expiry.
 
-Readers share the source's acknowledged listener. A public full listener
-can upgrade it. The group keeps full delivery until the last subscriber
+With `ListenPresent`, the first cacheable miss waits for the proxy to
+acknowledge a lite key listener before requesting the value. There is no
+all-entry subscription for this reader. `ListenAuto` selects the same
+strategy. A cold bulk read can need a registration per key under a single
+deadline. Consider `ListenAllInvalidate` for large working sets.
+Missing entries, failed fills, local expiry, invalidation and capacity
+eviction release unused routes asynchronously. A rejected registration
+fails the read. Pending removals are bounded alongside active fills.
+Reads bypass admission if removals fall too far behind.
+
+Readers share the source's acknowledged subscriptions for the same selector. A public full listener
+can upgrade a shared route. The group keeps full delivery until the last subscriber
 leaves. Invalidation uses only the key, before user callbacks. A detected
 gap clears all readers and prevents hits and fills until acknowledgement.
 Backing calls can still fail during an outage. Truncation clears the

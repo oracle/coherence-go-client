@@ -20,6 +20,10 @@ func (bc *baseClient[K, V]) subscribeNearCache() error {
 		}
 	})
 	bc.nearCacheListener.SetSynchronous()
+	if cache.options.InvalidationStrategy.present() {
+		cache.present = bc.presentKeys(bc.nearCacheListener)
+		return nil
+	}
 	action := addFull
 	if cache.invalidates() {
 		action = addLite
@@ -32,7 +36,7 @@ func (bc *baseClient[K, V]) subscribeNearCache() error {
 }
 
 func (l *localCacheImpl[K, V]) invalidates() bool {
-	return l != nil && l.options.InvalidationStrategy == ListenAllInvalidate
+	return l != nil && l.options.InvalidationStrategy != ListenAll
 }
 
 // A key that cannot be identified makes subsequent invalidation unreliable.

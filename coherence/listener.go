@@ -517,8 +517,17 @@ func (bc *baseClient[K, V]) dispatchMapEvent(event *mapEvent[K, V], ids []int64)
 	// Still deliver filter events so the near cache can invalidate.
 	// A projected event belongs only to its transformer filter IDs. A key
 	// listener receives a separate event containing the original values.
-	if !event.transformed && key != nil && reflect.ValueOf(*key).Comparable() {
-		collect(r.keys[*key])
+	if !event.transformed {
+		if key != nil && reflect.ValueOf(*key).Comparable() {
+			collect(r.keys[*key])
+		} else if len(r.keys) > 0 {
+			// An unreadable key cannot identify its per-key maintenance
+			// listener. Withdraw possible hits and revoke all pending fills.
+			if cache := bc.nearCache; cache != nil && cache.present != nil {
+				cache.Clear()
+			}
+			bc.readers.reset(false)
+		}
 	}
 	for _, id := range ids {
 		for _, g := range r.byID[id] {
