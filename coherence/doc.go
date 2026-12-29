@@ -305,6 +305,25 @@ channel does not block waiting to write. A simplified drain function could be th
 	    }()
 	 }
 
+For one filtered query, [StreamEntryPages], [StreamKeyPages] and
+[StreamValuePages] group incoming rows into local batches. To navigate by
+page number on a server with the LimitFilter fixes, use [NewEntryPager],
+[NewKeyPager] or [NewValuePager]. For example:
+
+	pages, err := coherence.NewEntryPager(namedMap, predicate, 50)
+	if err != nil {
+	    return err
+	}
+	first, err := pages.Next(ctx)
+	if err != nil {
+	    return err
+	}
+	third, err := pages.Page(ctx, 2)
+
+Each request evaluates the frozen filter again. Rows can move between
+pages when membership or ordering changes. See [QueryPager] for proxy
+requirements and use a single stream when ties span batch boundaries.
+
 Use [OrderBy] with [StreamEntries] or [StreamValues] to request server-side
 ordering. Here the lower bound is inclusive and the upper bound is exclusive.
 For equal ages the server compares names in descending order.
