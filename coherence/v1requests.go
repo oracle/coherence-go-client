@@ -121,10 +121,10 @@ func (m *streamManagerV1) newEnsureTopicChannelRequest(topicName string, channel
 	return m.newWrapperProxyTopicsRequest("", pb1topics.TopicServiceRequestType_EnsureChannelCount, anyReq)
 }
 
-func (m *streamManagerV1) newPublishRequest(proxyID int32, publishChannel int32, value []byte) (*pb1.ProxyRequest, error) {
+func (m *streamManagerV1) newPublishRequest(proxyID int32, publishChannel int32, values [][]byte) (*pb1.ProxyRequest, error) {
 	req := &pb1topics.PublishRequest{
 		Channel: publishChannel,
-		Values:  [][]byte{value},
+		Values:  values,
 	}
 
 	anyReq, err := anypb.New(req)

@@ -50,7 +50,7 @@ func TestMessagingTopicErrors(t *testing.T) {
 	subscriber, e2 := CreateSubscriber[int](ctx, session, "orders")
 	rows, e3 := m.peekOrReceive(ctx, 10, nil, true)
 	commit, e4 := m.commit(ctx, 10, 0, &topics.TopicPosition{})
-	result, e5 := m.publishToTopic(ctx, 11, 0, []byte{1})
+	result, e5 := m.publishValues(ctx, 11, 0, [][]byte{{1}})
 	if publisher != nil || subscriber != nil || rows != nil || commit != nil || result != nil {
 		t.Fatal("server rejection returned data")
 	}
@@ -61,7 +61,7 @@ func TestMessagingTopicErrors(t *testing.T) {
 		}
 	}
 	wire.send = func(*pb.ProxyRequest) error { return io.ErrClosedPipe }
-	if _, err := m.publishToTopic(ctx, 11, 0, nil); !errors.Is(err, io.ErrClosedPipe) {
+	if _, err := m.publishValues(ctx, 11, 0, [][]byte{{1}}); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatal(err)
 	}
 	if len(m.requests) != 0 || m.messagingBytes != 0 {

@@ -92,7 +92,8 @@ type Publisher[V any] interface {
 	GetPublisherID() int64
 	GetChannelCount() int32
 
-	// Publish publishes a message and returns a status.
+	// Publish publishes one message. A non-nil status identifies a confirmed
+	// position, even if the proxy also reports that the topic is full.
 	Publish(ctx context.Context, value V) (*publisher.PublishStatus, error)
 
 	// Close closes a publisher and releases all resources associated with it in the client
@@ -227,23 +228,11 @@ func (tp *topicPublisher[V]) GetChannelCount() int32 {
 }
 
 func (tp *topicPublisher[V]) Publish(ctx context.Context, value V) (*publisher.PublishStatus, error) {
-	if tp.isClosed() {
-		return nil, ErrPublisherClosed
-	}
-
-	var publishChannel = tp.defaultOrderingSeed // use defaultOrderingSeed as default
-
-	if tp.defaultOrderingSeed == -1 {
-		// use the hash from ordering option
-		publishChannel = tp.ensureTopicChannel()
-	}
-
-	binValue, err := tp.valueSerializer.Serialize(value)
-	if err != nil {
+	statuses, err := tp.publish(ctx, []V{value})
+	if len(statuses) == 0 {
 		return nil, err
 	}
-
-	return tp.manager.publishToTopic(ctx, tp.proxyID, publishChannel, binValue)
+	return statuses[0], err
 }
 
 func (tp *topicPublisher[V]) isClosed() bool {
@@ -280,7 +269,11 @@ func (tp *topicPublisher[V]) String() string {
 
 // ensureTopicChannel returns the channel to publish to based upon the [publisher.Options].
 func (tp *topicPublisher[V]) ensureTopicChannel() int32 {
-	return tp.options.GetOrdering().GetPublishHash() % tp.channelCount
+	channel := tp.options.GetOrdering().GetPublishHash() % tp.channelCount
+	if channel < 0 {
+		channel += tp.channelCount
+	}
+	return channel
 }
 
 type baseTopicsClient[V any] struct {
@@ -606,6 +599,9 @@ func CreatePublisher[V any](ctx context.Context, session *Session, topicName str
 
 func createPublisher[V any](ctx context.Context, session *Session, parent *baseTopicsClient[V], topicName string, options ...func(cache *publisher.Options)) (Publisher[V], error) {
 	publisherOptions := ensurePublisherOptions(options...)
+	if publisherOptions.Ordering == nil {
+		return nil, errors.New("publisher ordering must not be nil")
+	}
 
 	ctx, cancel := session.messagingContext(ctx)
 	defer cancel()
@@ -897,27 +893,6 @@ func (m *streamManagerV1) ensureTopicChannels(ctx context.Context, topicName str
 	}
 	_, err = m.messagingCall(ctx, req, replyEnvelope)
 	return err
-}
-
-// newPublishRequest publishes a message to a topic.
-func (m *streamManagerV1) publishToTopic(ctx context.Context, proxyID int32, publishChannel int32, value []byte) (*publisher.PublishStatus, error) {
-	req, err := m.newPublishRequest(proxyID, publishChannel, value)
-
-	if err != nil {
-		return nil, err
-	}
-
-	result, err := m.messagingValue(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	var message = &pb1topics.PublishResult{}
-	if err = result.UnmarshalTo(message); err != nil {
-		err = getUnmarshallError("ensure response", err)
-		return nil, err
-	}
-
-	return &publisher.PublishStatus{PublishedChannel: publishChannel, RemainingCapacity: message.RemainingCapacity}, nil
 }
 
 func (m *streamManagerV1) newEnsurePublisherRequest(topicName string, channelCount int32) (*pb1.ProxyRequest, error) {
