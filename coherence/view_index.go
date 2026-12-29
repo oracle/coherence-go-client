@@ -16,9 +16,11 @@ type ViewIndex[K comparable, V, E any] struct {
 }
 
 type viewIndex struct {
-	rows  map[string]map[string]struct{}
-	limit int
-	err   error
+	rows     map[string]map[string]struct{}
+	limit    int
+	err      error
+	order    any // []viewRank[E] while the distinct buckets are unchanged
+	revision uint64
 }
 
 // Index attaches an equality index to the current committed image. maxBytes
@@ -71,6 +73,11 @@ func (i *ViewIndex[K, V, E]) Keys(value *E) ([]K, error) {
 		keys = append(keys, k)
 	}
 	c.mu.Unlock()
+	return i.decodeKeys(keys)
+}
+
+func (i *ViewIndex[K, V, E]) decodeKeys(keys []string) ([]K, error) {
+	c := i.source.view
 	result := make([]K, len(keys))
 	for pos, k := range keys {
 		key, err := c.bc.valueKey(k)
@@ -95,6 +102,7 @@ func (i *viewIndex) insert(key, value string) {
 	if bucket == nil {
 		bucket = make(map[string]struct{})
 		i.rows[value] = bucket
+		i.bucketsChanged()
 	}
 	bucket[key] = struct{}{}
 }
@@ -103,6 +111,7 @@ func (c *ContinuousQueryCache[K, V]) dropIndexLocked(i *viewIndex, err error) {
 	if i.err == nil {
 		i.err = err
 		i.rows = nil
+		i.bucketsChanged()
 		delete(c.indexes, i)
 	}
 }
@@ -132,6 +141,7 @@ func (c *ContinuousQueryCache[K, V]) updateIndexesLocked(size int, stage viewIma
 				delete(bucket, key)
 				if len(bucket) == 0 {
 					delete(i.rows, old)
+					i.bucketsChanged()
 				}
 			}
 			if has {
@@ -140,3 +150,5 @@ func (c *ContinuousQueryCache[K, V]) updateIndexesLocked(size int, stage viewIma
 		}
 	}
 }
+
+func (i *viewIndex) bucketsChanged() { i.revision++; i.order = nil }

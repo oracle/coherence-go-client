@@ -953,6 +953,28 @@ The separate byte limit counts serialized key and projected value bytes
 for every entry. Exceeding it retires only the affected index. No server
 index is created or removed.
 
+Use [ContinuousQueryCache.Select] or [ProjectedQueryCache.Select] to filter
+a detached snapshot locally. A nil value is a matching row with a null
+value. [ContinuousKeySet.Select] accepts only a key predicate. None of
+these methods fetches from the server. The predicate runs without the
+view lock, so a concurrent update can publish a newer image while the
+selection still sees the original one.
+
+For a projection to an ordered type, [RangeKeys] reads the same local
+index in ascending Go order. For example, with an int64 projection:
+
+	low, high := int64(70), int64(90)
+	keys, err := coherence.RangeKeys(index, &low, &high, true, false)
+
+This selects 70 through 89. A nil endpoint leaves that side unbounded.
+Nulls are excluded. Distinct keys at the same rank are retained with
+unspecified ordering within that rank. Equality lookups continue to use
+encoded bytes. For example, POF positive and negative floating-point zero
+share a rank but have distinct equality buckets. The first range after
+a bucket is added or removed builds an ordered list of distinct results.
+The byte limit covers resident frames. Sorting and selecting also use
+temporary memory proportional to the snapshot.
+
 Follow local changes on a values, keys-only or projected view using
 [ContinuousQueryCache.Changes]. For example, for a view of at most 100 keys:
 
