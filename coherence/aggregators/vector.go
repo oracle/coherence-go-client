@@ -15,7 +15,8 @@ import (
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
-	ctl "github.com/oracle/coherence-go-client/v2/internal/pofcontrol"
+	"github.com/oracle/coherence-go-client/v2/internal/pofcontrol"
+	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
 
 // DistanceAlgorithm selects the Java distance calculation for a similarity search.
@@ -71,7 +72,7 @@ func (d distance) POFControl() ctl.Object {
 
 func (a *similaritySearch) POFControl() ctl.Object {
 	opt := a.options
-	if _, ok := ctl.VectorExtractor(a.extractor); !ok || a.limit < 1 || a.limit > math.MaxInt32 {
+	if _, ok := pofcontrol.VectorExtractor(a.extractor); !ok || a.limit < 1 || a.limit > math.MaxInt32 {
 		return ctl.Object{}
 	}
 	if opt.Algorithm < CosineDistance || opt.Algorithm > L2SquaredDistance {

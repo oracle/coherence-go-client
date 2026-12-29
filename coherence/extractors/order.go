@@ -12,7 +12,7 @@ import (
 	"slices"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
-	ctl "github.com/oracle/coherence-go-client/v2/internal/pofcontrol"
+	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
 
 // By compares objects by a property of the materialized value. The result

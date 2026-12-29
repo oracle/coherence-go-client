@@ -10,17 +10,18 @@ import (
 	"fmt"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
-	ctl "github.com/oracle/coherence-go-client/v2/internal/pofcontrol"
+	"github.com/oracle/coherence-go-client/v2/internal/pofcontrol"
+	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
 
 // PofUpdater modifies a binary property in a POF-backed cache.
-type PofUpdater struct{ path ctl.Path }
+type PofUpdater struct{ path pofcontrol.Path }
 
 // NewPofUpdater builds a reusable updater for a POF session and POF storage.
 // Supply 1 to 64 non-negative indexes below math.MaxInt32, as for extractors.Pof.
 // Invalid paths fail during request serialization.
 func NewPofUpdater(indexes ...int32) PofUpdater {
-	return PofUpdater{ctl.NewPath(indexes)}
+	return PofUpdater{pofcontrol.NewPath(indexes)}
 }
 
 // Update returns a processor that writes the supplied value at this path.

@@ -10,7 +10,7 @@ import (
 	"math"
 	"reflect"
 
-	ctl "github.com/oracle/coherence-go-client/v2/internal/pofcontrol"
+	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
 
 func (*countAggregator) POFControl() ctl.Object { return ctl.New(28) }

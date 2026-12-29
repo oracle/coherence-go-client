@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
-	ctl "github.com/oracle/coherence-go-client/v2/internal/pofcontrol"
+	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
 
 var (

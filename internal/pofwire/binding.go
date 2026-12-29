@@ -4,10 +4,10 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-// Package pofcontrol describes the Java built-ins shared by the client
-// packages. Bindings supply one level at a time so the POF writer can apply
-// its usual depth, size and item limits across the entire control.
-package pofcontrol
+// Package pofwire defines the data shared by the POF writer and bindings.
+// Bindings describe one level at a time so the writer can apply a single
+// budget across nested values. Keep concrete controls outside this package.
+package pofwire
 
 // Encoder binds a concrete client control to a version-zero Java type.
 // Fields are indexed consecutively from zero. A zero Object is unsupported.

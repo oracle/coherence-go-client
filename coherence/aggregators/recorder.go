@@ -10,7 +10,7 @@ import (
 	"fmt"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
-	ctl "github.com/oracle/coherence-go-client/v2/internal/pofcontrol"
+	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
 
 // Record builds a typed query recorder for JSON and POF sessions. The
