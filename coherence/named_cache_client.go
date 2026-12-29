@@ -380,10 +380,10 @@ func (nc *NamedCacheClient[K, V]) PutAll(ctx context.Context, entries map[K]V) e
 	return executePutAll(ctx, nc.baseClient, entries, 0)
 }
 
-// PutAllWithExpiry writes entries like PutAll when ttl is zero.
-// A nonzero ttl returns [ErrBulkExpiryUnsupported] or an error wrapping it.
-// Some v1 proxies acknowledge bulk expiry writes but store null values.
-// Use [NamedCacheClient.PutWithExpiry] for individual expiring entries.
+// PutAllWithExpiry sends a single v0 batch with one expiry for every entry.
+// Use whole milliseconds up to 2147483647, [ExpiryNever] for no expiry,
+// or zero for ordinary PutAll. A nonzero ttl on v1 returns an error wrapping
+// [ErrBulkExpiryUnsupported] because affected proxies can store null values.
 func (nc *NamedCacheClient[K, V]) PutAllWithExpiry(ctx context.Context, entries map[K]V, ttl time.Duration) error {
 	return executePutAll(ctx, nc.baseClient, entries, ttl)
 }
@@ -391,7 +391,15 @@ func (nc *NamedCacheClient[K, V]) PutAllWithExpiry(ctx context.Context, entries 
 // PutIfAbsent adds the specified mapping if the key is not already associated with a value in the [NamedCache]
 // and returns nil, else returns the current value.
 func (nc *NamedCacheClient[K, V]) PutIfAbsent(ctx context.Context, key K, value V) (*V, error) {
-	return executePutIfAbsent(ctx, nc.baseClient, key, value)
+	return executePutIfAbsent(ctx, nc.baseClient, key, value, 0)
+}
+
+// PutIfAbsentWithExpiry returns the existing value or inserts value with the
+// supplied v0 expiry. Use whole milliseconds up to 2147483647, [ExpiryNever]
+// for no expiry, or zero for ordinary PutIfAbsent. A nonzero ttl on v1
+// returns [ErrConditionalExpiryUnsupported] because affected proxies ignore it.
+func (nc *NamedCacheClient[K, V]) PutIfAbsentWithExpiry(ctx context.Context, key K, value V, ttl time.Duration) (*V, error) {
+	return executePutIfAbsent(ctx, nc.baseClient, key, value, ttl)
 }
 
 // Put associates the specified value with the specified key returning the previously

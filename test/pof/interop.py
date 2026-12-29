@@ -169,7 +169,7 @@ def main():
             if sorted_results:
                 env["GO_POF_TEST_SORTED"] = "1"
             required = {"TestLivePOF", "TestLiveRawValues", "TestJavaSnapshotBarrier", "TestJavaKeyExchange",
-                        "TestJavaAccountExample", "TestLivePOFEvolution", "TestLivePortableHierarchy", "TestLivePOFExpiry",
+                        "TestJavaAccountExample", "TestLivePOFEvolution", "TestLivePortableHierarchy", "TestLivePOFExpiry", "TestLiveCacheExpiry",
                         "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLivePathControls",
                         "TestLiveKeyIdentity", "TestLiveLike", "TestLivePrimitiveTypes", "TestLiveTaggedContainers",
                         "TestLiveViewPredicates", "TestLiveRepairKeys", "TestLiveAssociatedQueries", "TestLiveEventMetadata",
@@ -198,6 +198,7 @@ def main():
                             command = line.split()[1]
                             kind = {"route": "PLAN" if line.rstrip().endswith(" plan") else "ROUTE",
                                     "exchange": "KEY", "snapshot": "SNAPSHOT", "recovery": "RECOVERY",
+                                    "expiry": "EXPIRY", "observe": "VALUE",
                                     "account": "ACCOUNT", "arrays": "ARRAYS", "scores": "SCORES"}[command]
                             reply = storage.request(line[5:].strip(), kind)
                             print(reply, file=process.stdin, flush=True)

@@ -63,17 +63,26 @@ func TestPutAllWithExpiry(t *testing.T) {
 		_, err = handle.Put(ctx, 1, seed)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		err = handle.PutAllWithExpiry(ctx, peopleData, 4*time.Second)
-		g.Expect(err).To(gomega.MatchError(coherence.ErrBulkExpiryUnsupported))
-		AssertSize[int, utils.Person](g, handle, 1)
-		value, err := handle.Get(ctx, 1)
-		g.Expect(err).NotTo(gomega.HaveOccurred())
-		g.Expect(value).To(gomega.Equal(&seed))
+		if session.GetProtocolVersion() > 0 {
+			g.Expect(err).To(gomega.MatchError(coherence.ErrBulkExpiryUnsupported))
+			AssertSize[int, utils.Person](g, handle, 1)
+			value, err := handle.Get(ctx, 1)
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			g.Expect(value).To(gomega.Equal(&seed))
+		} else {
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			for key, want := range peopleData {
+				value, err := handle.Get(ctx, key)
+				g.Expect(err).NotTo(gomega.HaveOccurred())
+				g.Expect(value).To(gomega.Equal(&want))
+			}
+		}
 
 		// A successful response and key presence alone cannot detect null writes.
 		g.Expect(handle.PutAllWithExpiry(ctx, peopleData, 0)).To(gomega.Succeed())
 		AssertSize[int, utils.Person](g, handle, len(peopleData))
 		for key, want := range peopleData {
-			value, err = handle.Get(ctx, key)
+			value, err := handle.Get(ctx, key)
 			g.Expect(err).NotTo(gomega.HaveOccurred())
 			g.Expect(value).To(gomega.Equal(&want))
 		}

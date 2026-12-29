@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,10 +44,19 @@ func TestBulkExpiryGuard(t *testing.T) {
 					t.Fatal(err)
 				}
 				for _, handle := range []coherence.NamedMap[string, int64]{cache, m} {
-					for _, ttl := range []time.Duration{time.Second, time.Nanosecond, -time.Millisecond} {
-						err = handle.PutAllWithExpiry(ctx, map[string]int64{"a": 42}, ttl)
-						if !errors.Is(err, coherence.ErrBulkExpiryUnsupported) {
-							t.Fatalf("%s ttl %s: expected local rejection, got %v", handle.Name(), ttl, err)
+					ttls := []time.Duration{time.Nanosecond, -2 * time.Millisecond, 2147483648 * time.Millisecond}
+					if protocol > 0 {
+						ttls = append(ttls, time.Second, coherence.ExpiryNever)
+					}
+					for _, ttl := range ttls {
+						bulkErr := handle.PutAllWithExpiry(ctx, map[string]int64{"a": 42}, ttl)
+						_, conditionalErr := handle.PutIfAbsentWithExpiry(ctx, "a", 42, ttl)
+						if protocol > 0 {
+							if !errors.Is(bulkErr, coherence.ErrBulkExpiryUnsupported) || !errors.Is(conditionalErr, coherence.ErrConditionalExpiryUnsupported) {
+								t.Fatalf("%s ttl %s: expected v1 rejection, got %v, %v", handle.Name(), ttl, bulkErr, conditionalErr)
+							}
+						} else if bulkErr == nil || conditionalErr == nil || !strings.Contains(bulkErr.Error(), "whole milliseconds") || !strings.Contains(conditionalErr.Error(), "whole milliseconds") {
+							t.Fatalf("%s ttl %s: expected invalid duration, got %v, %v", handle.Name(), ttl, bulkErr, conditionalErr)
 						}
 					}
 					watchKey(t, ctx, handle)

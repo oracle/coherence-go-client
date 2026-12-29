@@ -17,6 +17,7 @@ to a Coherence Cluster using gRPC for the network transport.
 
 * Familiar Map-like interface for manipulating cache entries including but not limited to:
   * `Put`, `PutWithExpiry`, `PutIfAbsent`, `PutAll`, `Get`, `GetAll`, `Remove`, `Clear`, `GetOrDefault`, `Replace`, `ReplaceMapping`, `Size`, `IsEmpty`, `ContainsKey`, `ContainsValue`, `ContainsEntry`
+  * [Explicit bulk and conditional expiry](test/pof/README.md#operation-matrix) on v0 via `PutAllWithExpiry` and `PutIfAbsentWithExpiry` for JSON and POF
 * Cluster-side querying, aggregation and filtering of map entries
 * [Streaming queries and server-side ordering](test/pof/README.md#streaming-queries-and-server-side-ordering) with JSON or POF, independent range bounds and [cancellable paged iterators](test/pof/README.md#paged-iteration)
 * Cluster-side manipulation of map entries using EntryProcessors
