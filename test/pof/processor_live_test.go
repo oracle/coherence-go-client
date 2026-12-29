@@ -50,6 +50,21 @@ func TestLiveProcessors(t *testing.T) {
 	}
 	defer s.Close()
 	checkNegotiated(t, s, "pof")
+	jsonSession, err := coherence.NewSession(ctx, coherence.WithAddress(address), coherence.WithPlainText())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer jsonSession.Close()
+	checkNegotiated(t, jsonSession, "json")
+	for _, format := range []string{"pof", "json"} {
+		session := s
+		if format == "json" {
+			session = jsonSession
+		}
+		for _, store := range []string{"pof", "java"} {
+			t.Run("arithmetic/"+format+"/"+store, func(t *testing.T) { liveArithmetic(t, ctx, session, store) })
+		}
+	}
 	for _, store := range []string{"pof", "java"} {
 		t.Run(store, func(t *testing.T) { liveProcessors(t, ctx, s, store) })
 	}
@@ -183,4 +198,42 @@ func checkProcessorRows(t *testing.T, ch <-chan *coherence.StreamedEntry[any, an
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %#v, want %#v", got, want)
 	}
+}
+
+func liveArithmetic(t *testing.T, ctx context.Context, session *coherence.Session, store string) {
+	t.Helper()
+	m, err := coherence.GetNamedMap[string, int32](session, store+"-counter-"+uuid.NewString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := m.Destroy(ctx); err != nil {
+			t.Error(err)
+		}
+	}()
+	if _, err = m.Put(ctx, "counter", 41); err != nil {
+		t.Fatal(err)
+	}
+	check := func(proc p.Processor, returning, stored int32) {
+		t.Helper()
+		result, err := coherence.Invoke[string, int32, int32](ctx, m, "counter", proc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result == nil || *result != returning {
+			t.Fatalf("%T expected return %d, got %v", proc, returning, result)
+		}
+		value, err := m.Get(ctx, "counter")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if value == nil || *value != stored {
+			t.Fatalf("%T expected stored %d, got %v", proc, stored, value)
+		}
+	}
+	check(p.Increment("", int32(1)), 42, 42)
+	check(p.Increment("", int32(0)), 42, 42)
+	check(p.Multiply("", int32(2), true), 42, 84)
+	check(p.Increment("", int32(-2), true), 84, 82)
+	check(p.Multiply("", int32(0)), 0, 0)
 }

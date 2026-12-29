@@ -128,9 +128,9 @@ func number[I Number](id int32, manipulator ctl.Encoder, n I, post bool) ctl.Obj
 	default:
 		return ctl.Object{}
 	}
-	var field any = ctl.Nested(manipulator)
-	if m, ok := manipulator.(*compositeIncrementor[I]); ok && m.Updater.Name == "" {
-		field = nil
+	var field any
+	if manipulator != nil {
+		field = ctl.Nested(manipulator)
 	}
 	return ctl.New(id, field, n, ctl.PrimitiveBool(post))
 }

@@ -255,3 +255,25 @@ func TestProcessorJSONManipulator(t *testing.T) {
 		}
 	}
 }
+
+func TestNumericJSONOperands(t *testing.T) {
+	for _, property := range []string{"", "score"} {
+		for field, processor := range map[string]p.Processor{
+			"increment":  p.Increment(property, int32(0)),
+			"multiplier": p.Multiply(property, int32(0)),
+		} {
+			frame, err := json.Marshal(processor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err = json.Unmarshal(frame, &fields); err != nil {
+				t.Fatal(err)
+			}
+			_, has := fields["manipulator"]
+			if has != (property != "") || string(fields[field]) != "0" {
+				t.Fatalf("unexpected %s for property %q in %s", field, property, frame)
+			}
+		}
+	}
+}
