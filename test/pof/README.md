@@ -1291,6 +1291,12 @@ and a present null. A four-byte budget fits the serialized key alone.
 Scripted tests require two lite subscriptions, key-only requests, a 257-key
 overlap and a second repair of a key changed while the last batch is in flight.
 
+Projected views map integers to Long values above 2^53 and to null. The
+live peer checks detached reads, membership transitions and a missed
+update. [Scripted tests](projected_view_test.go) cover changes that leave
+the projection equal, a real mismatch, 257-key repair, failed mappings
+and the combined event and staging limit.
+
 The [CQC live tests](view_live_test.go) use separate reader and writer sessions
 for each protocol, client format and storage service. The [v1 timing test](view_barrier_test.go)
 holds the actual terminal responses for both listener registrations, the full

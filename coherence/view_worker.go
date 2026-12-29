@@ -171,6 +171,12 @@ func (g *viewGeneration[K, V]) verify() error {
 		if err != nil {
 			return err
 		}
+		if project := c.options.project; project != nil {
+			v, err = project(ctx, v)
+			if err != nil {
+				return err
+			}
+		}
 		frame, ok := rows[key]
 		if !ok || frame != string(v) {
 			differs = true
@@ -208,7 +214,7 @@ func (g *viewGeneration[K, V]) bootstrap(parent context.Context, recovery bool) 
 		if err != nil {
 			return err
 		}
-		return g.collect(&stage, raw, v)
+		return g.collect(ctx, &stage, raw, v)
 	})
 	if err != nil {
 		return err
@@ -324,13 +330,20 @@ func (bc *baseClient[K, V]) viewKey(raw string) (K, string, error) {
 	return k, string(frame), nil
 }
 
-func (g *viewGeneration[K, V]) collect(stage *viewImage, k string, rawValue []byte) error {
+func (g *viewGeneration[K, V]) collect(ctx context.Context, stage *viewImage, k string, rawValue []byte) error {
 	c := g.view
 	if !c.options.keysOnly && len(rawValue) == 0 {
 		return errors.New("missing view entry value")
 	}
 	if _, exists := stage.rows[k]; exists {
 		return errors.New("duplicate view key")
+	}
+	if project := c.options.project; project != nil {
+		var err error
+		rawValue, err = project(ctx, rawValue)
+		if err != nil {
+			return err
+		}
 	}
 	if len(stage.rows) >= c.options.entries || len(k)+len(rawValue) > c.options.bytes-stage.bytes {
 		return errImageCapacity
@@ -342,7 +355,7 @@ func (g *viewGeneration[K, V]) collect(stage *viewImage, k string, rawValue []by
 			return err
 		}
 	}
-	if !c.options.keysOnly {
+	if !c.options.keysOnly && c.options.project == nil {
 		if _, err := c.bc.valueSerializer.Deserialize(rawValue); err != nil {
 			return err
 		}
@@ -368,5 +381,5 @@ func (g *viewGeneration[K, V]) repair(ctx context.Context, stage *viewImage, key
 	}
 	plan.keysOnly = c.options.keysOnly
 	return c.bc.readRepairs(ctx, c.predicate, plan, g.stream.query,
-		func(k string, v []byte) error { return g.collect(stage, k, v) })
+		func(k string, v []byte) error { return g.collect(ctx, stage, k, v) })
 }

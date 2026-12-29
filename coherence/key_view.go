@@ -23,7 +23,7 @@ type ContinuousKeySet[K comparable, V any] struct {
 // keys without fetching source values. It uses the same predicate and
 // options as [NewContinuousQueryCache]. The caller owns the source.
 func NewContinuousKeySet[K comparable, V any](ctx context.Context, source NamedMap[K, V], predicate filters.Filter, options ...ViewOption) (*ContinuousKeySet[K, V], error) {
-	view, err := newContinuousQueryCache(ctx, source, predicate, true, options...)
+	view, err := newContinuousQueryCache(ctx, source, predicate, viewMode{keysOnly: true}, options...)
 	if err != nil {
 		return nil, err
 	}
