@@ -313,6 +313,44 @@ java -cp "$work:$cp" grpc.client.interop.ComparatorFixtures > comparator.hex
 java -cp "$work:$cp" grpc.client.interop.BetweenFixtures > between.hex
 ```
 
+### Filtered query pages
+
+Use `StreamEntryPages`, `StreamKeyPages` or `StreamValuePages` for a
+filtered query when the consumer needs batches of a given size.
+
+```go
+f := filters.Greater(extractors.Identity[int32](), 10)
+order := coherence.OrderBy(extractors.Safe[int32](true))
+for page, err := range coherence.StreamEntryPages(ctx, scores, f, 128, order) {
+    if err != nil {
+        return err
+    }
+    for _, entry := range page {
+        fmt.Println(entry.Key, entry.Value)
+    }
+}
+```
+
+A positive size limits rows per slice. Each slice belongs to the caller.
+The final page may be short. An empty result yields no pages. Check for
+a terminal error even after a short page. An ordinary failure follows
+successful rows. Cancellation discards an unfinished page. Break or call
+the stop function returned by `iter.Pull2` to release the request.
+
+The client groups consecutive rows of one server query under one deadline.
+It preserves the received order, including equal values from distinct keys.
+The proxy's sorting behavior still applies. A page boundary cannot guarantee
+a tie order across separate queries or recover rows omitted by older proxies.
+
+This API provides no restart cookie or random access. The gRPC partition
+page operations used by `PagedEntries`, `PagedKeys` and `PagedValues` have
+no filter field. Reissuing a Java `LimitFilter` by page number is unreliable
+across deployments. For example, an ordered two-row EntrySet probe on
+CE 26.10 returned cumulative prefixes over v1 with POF client and storage.
+v0 rejected that request. The same ordered example passed on 27.01
+snapshot 78. No version check, client sorting or query replay is needed
+for a single stream.
+
 ### Queries scoped to a partition
 
 Call `AssociatedWith` last on the filter passed to a keys, entries or values

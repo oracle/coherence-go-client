@@ -53,6 +53,7 @@ func TestLiveQueryParity(t *testing.T) {
 				t.Run("bounds", func(t *testing.T) { liveBounds(t, ctx, m) })
 				t.Run("stream", func(t *testing.T) { liveStreams(t, ctx, m, format) })
 				t.Run("pages", func(t *testing.T) { livePages(t, ctx, m) })
+				t.Run("filteredPages", func(t *testing.T) { liveFilteredPages(t, ctx, m) })
 				t.Run("sort", func(t *testing.T) {
 					fixed := os.Getenv("GO_POF_TEST_SORTED") == "1"
 					ordered := fixed || store != "pof" || session.GetProtocolVersion() == 0
@@ -331,4 +332,48 @@ func liveSort(t *testing.T, ctx context.Context, m parityMap, format string, fix
 		return v.(map[string]any)["owner"]
 	}
 	ordered(f, extractors.ChainedComparator(balance, extractors.Inverse(owner)), "Cal", "Zoe", "Ada", "Ben")
+}
+
+func liveFilteredPages(t *testing.T, ctx context.Context, m parityMap) {
+	g := gomega.NewWithT(t)
+	replaceRows(t, ctx, m, map[string]any{"a": "same", "b": "same", "c": nil, "d": "other"})
+	f := filters.Equal(extractors.Identity[string](), "same")
+	pages := checkClose(t, ctx, m, coherence.StreamKeyPages(ctx, m, f, 1))
+	g.Expect(pages).To(gomega.ConsistOf([]string{"a"}, []string{"b"}))
+	values := checkClose(t, ctx, m, coherence.StreamValuePages(ctx, m, filters.Always(), 3))
+	g.Expect(values).To(gomega.HaveLen(2))
+	g.Expect(values[0]).To(gomega.HaveLen(3))
+	g.Expect(values[1]).To(gomega.HaveLen(1))
+	var flat []any
+	for _, page := range values {
+		for _, v := range page {
+			flat = append(flat, deref(v))
+		}
+	}
+	g.Expect(flat).To(gomega.ConsistOf("same", "same", nil, "other"))
+	requireEmptyPage(t, coherence.StreamEntryPages(ctx, m, filters.Never(), 2))
+	if os.Getenv("GO_POF_TEST_SORTED") != "1" {
+		return
+	}
+	data := map[string]any{"zero": int32(0), "a": int32(1), "b": int32(2), "c": int32(2), "d": int32(2), "e": int32(3)}
+	replaceRows(t, ctx, m, data)
+	filter := filters.Greater(extractors.Identity[int32](), 0)
+	order := coherence.OrderBy(extractors.Safe[int32](true))
+	var sizes []int
+	var ranks []string
+	for page, err := range coherence.StreamEntryPages(ctx, m, filter, 2, order) {
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		sizes = append(sizes, len(page))
+		for _, row := range page {
+			v, ok := data[row.Key]
+			if !ok || fmt.Sprint(v) != fmt.Sprint(deref(row.Value)) {
+				t.Fatalf("unexpected entry %v", row)
+			}
+			ranks = append(ranks, fmt.Sprint(v))
+			delete(data, row.Key)
+		}
+	}
+	g.Expect(sizes).To(gomega.Equal([]int{2, 2, 1}))
+	g.Expect(ranks).To(gomega.Equal([]string{"1", "2", "2", "2", "3"}))
+	g.Expect(data).To(gomega.Equal(map[string]any{"zero": int32(0)}))
 }
