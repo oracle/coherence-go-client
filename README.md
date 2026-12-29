@@ -18,7 +18,7 @@ to a Coherence Cluster using gRPC for the network transport.
 * Familiar Map-like interface for manipulating cache entries including but not limited to:
   * `Put`, `PutWithExpiry`, `PutIfAbsent`, `PutAll`, `Get`, `GetAll`, `Remove`, `Clear`, `GetOrDefault`, `Replace`, `ReplaceMapping`, `Size`, `IsEmpty`, `ContainsKey`, `ContainsValue`, `ContainsEntry`
 * Cluster-side querying, aggregation and filtering of map entries
-* [Streaming queries and server-side ordering](test/pof/README.md#streaming-queries-and-server-side-ordering) with JSON or POF, independent range bounds and cancellable Go iterators
+* [Streaming queries and server-side ordering](test/pof/README.md#streaming-queries-and-server-side-ordering) with JSON or POF, independent range bounds and [cancellable paged iterators](test/pof/README.md#paged-iteration)
 * Cluster-side manipulation of map entries using EntryProcessors
 * Registration of listeners to be notified of:
   * mutations such as insert, update and delete on Maps

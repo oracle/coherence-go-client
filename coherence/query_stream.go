@@ -55,6 +55,14 @@ func StreamValues[K comparable, V any](ctx context.Context, source NamedMap[K, V
 	return iterateQuery(ctx, source, pb1.NamedCacheRequestType_QueryValues, predicate, order, func(_ *K, v *V) *V { return v })
 }
 
+// Always own a cancel function, even when the caller supplied a deadline.
+func queryContext(ctx context.Context, s *Session) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return context.WithCancel(ctx)
+	}
+	return s.ensureContext(ctx)
+}
+
 func iterateQuery[K comparable, V, R any](parent context.Context, source NamedMap[K, V], kind pb1.NamedCacheRequestType, predicate filters.Filter, orders []QueryOrder, project func(*K, *V) R) iter.Seq2[R, error] {
 	type result struct {
 		value R
@@ -70,21 +78,33 @@ func iterateQuery[K comparable, V, R any](parent context.Context, source NamedMa
 			yield(zero, errors.New("expected one non-nil query comparator"))
 			return
 		}
-		ctx, cancel := context.WithCancel(parent)
+		bc := source.getBaseClient()
+		ctx, cancel := queryContext(parent, bc.session)
 		defer cancel()
-		rows := filteredQuery(ctx, source.getBaseClient(), kind, predicate, order, func(k *K, v *V, err error) result {
+		rows := filteredQuery(ctx, bc, kind, predicate, order, func(k *K, v *V, err error) result {
 			if err != nil {
 				return result{err: err}
 			}
 			return result{value: project(k, v)}
 		})
-		for r := range rows {
-			if ctx.Err() != nil {
+		// A shared v1 writer may still be completing a different send.
+		// Do not make a canceled caller wait for it to become available.
+		for {
+			select {
+			case <-ctx.Done():
 				yield(zero, ctx.Err())
 				return
-			}
-			if !yield(r.value, r.err) || r.err != nil {
-				return
+			case r, ok := <-rows:
+				if !ok {
+					return
+				}
+				if err := ctx.Err(); err != nil {
+					yield(zero, err)
+					return
+				}
+				if !yield(r.value, r.err) || r.err != nil {
+					return
+				}
 			}
 		}
 	}
@@ -145,17 +165,15 @@ func filteredQuery[K comparable, V, R any](ctx context.Context, bc *baseClient[K
 		}
 	}
 	ctx, cancel := bc.session.ensureContext(ctx)
-	if err = bc.ensureClientConnectionContext(ctx); err != nil {
-		if cancel != nil {
-			cancel()
-		}
-		return failedStream(row(nil, nil, err))
-	}
 	out := make(chan R, 1)
 	go func() {
 		defer close(out)
 		if cancel != nil {
 			defer cancel()
+		}
+		if err := bc.ensureClientConnectionContext(ctx); err != nil {
+			sendQueryError(ctx, out, err, func(e error) R { return row(nil, nil, e) })
+			return
 		}
 		// v0 may send the same entry repeatedly for an associated query.
 		// Keep the key until after de-duplication, including for values:

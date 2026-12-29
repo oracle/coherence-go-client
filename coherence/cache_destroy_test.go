@@ -29,7 +29,7 @@ func destroyPair(t *testing.T, s *Session) (NamedCache[int, string], NamedMap[in
 	return c, m
 }
 
-func checkDestroyRoutes(t *testing.T, s *Session) {
+func checkNoPendingRequests(t *testing.T, s *Session) {
 	t.Helper()
 	m := s.v1StreamManagerCache
 	m.mutex.RLock()
@@ -113,7 +113,7 @@ func TestCacheDestroyMatchingComplete(t *testing.T) {
 			if len(events) != 0 || len(callback) != 0 {
 				t.Fatal("duplicate lifecycle notification")
 			}
-			checkDestroyRoutes(t, s)
+			checkNoPendingRequests(t, s)
 		})
 	}
 }
@@ -161,7 +161,7 @@ func TestCacheDestroyFailure(t *testing.T) {
 			if err == nil || (want != nil && !errors.Is(err, want)) || (want == nil && err.Error() != "rejected") {
 				t.Fatalf("destroy returned %v", err)
 			}
-			checkDestroyRoutes(t, s)
+			checkNoPendingRequests(t, s)
 			if failure == "EOF" {
 				return
 			}
@@ -182,7 +182,7 @@ func TestCacheDestroyFailure(t *testing.T) {
 			if s.getCacheID("orders") != nil {
 				t.Fatal("surviving ID after completion")
 			}
-			checkDestroyRoutes(t, s)
+			checkNoPendingRequests(t, s)
 		})
 	}
 }
@@ -204,7 +204,7 @@ func TestCacheDestroyInFlight(t *testing.T) {
 				if err := receiveListener(t, done); err == nil {
 					t.Fatal("closed session reported success")
 				}
-				checkDestroyRoutes(t, s)
+				checkNoPendingRequests(t, s)
 				return
 			}
 
@@ -235,7 +235,7 @@ func TestCacheDestroyInFlight(t *testing.T) {
 			if id := s.getCacheID("orders"); id == nil || *id != replacement.cacheID {
 				t.Fatal("lost replacement ID")
 			}
-			checkDestroyRoutes(t, s)
+			checkNoPendingRequests(t, s)
 		})
 	}
 }

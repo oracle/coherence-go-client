@@ -1109,34 +1109,6 @@ func (m *streamManagerV1) getAll(ctx context.Context, cache string, keys [][]byt
 	return m.getStreamingResponseKeyAndValue(ctx, requestType, req.Id)
 }
 
-func (m *streamManagerV1) keyAndValuePage(ctx context.Context, cache string, cookie []byte) (<-chan BinaryKeyAndValue, error) {
-	req, err := m.newPageOfEntriesRequest(cache, cookie)
-	if err != nil {
-		return nil, err
-	}
-
-	requestType, err := m.submitRequest(req, pb1.NamedCacheRequestType_PageOfEntries)
-	if err != nil {
-		return nil, err
-	}
-
-	return m.getStreamingResponseKeyAndValue(ctx, requestType, req.Id, true)
-}
-
-func (m *streamManagerV1) keyPage(ctx context.Context, cache string, cookie []byte) (<-chan BinaryKey, error) {
-	req, err := m.newPageOfKeysRequest(cache, cookie)
-	if err != nil {
-		return nil, err
-	}
-
-	requestType, err := m.submitRequest(req, pb1.NamedCacheRequestType_PageOfKeys)
-	if err != nil {
-		return nil, err
-	}
-
-	return m.getStreamingResponseKey(ctx, requestType, req.Id, true)
-}
-
 func (m *streamManagerV1) invoke(ctx context.Context, cache string, agent []byte, keyOrFilter *pb1.KeysOrFilter) (<-chan BinaryKeyAndValue, error) {
 	req, err := m.newInvokeRequest(cache, agent, keyOrFilter)
 	if err != nil {
@@ -1151,13 +1123,7 @@ func (m *streamManagerV1) invoke(ctx context.Context, cache string, agent []byte
 	return m.getStreamingResponseKeyAndValue(ctx, requestType, req.Id)
 }
 
-func (m *streamManagerV1) getStreamingResponseKeyAndValue(ctx context.Context, requestType proxyRequestChannel, reqID int64, paged ...bool) (<-chan BinaryKeyAndValue, error) {
-	isPaged := false
-	if len(paged) == 1 {
-		// if paged is true the first response will always be the cookie
-		isPaged = paged[0]
-	}
-
+func (m *streamManagerV1) getStreamingResponseKeyAndValue(ctx context.Context, requestType proxyRequestChannel, reqID int64) (<-chan BinaryKeyAndValue, error) {
 	// create a channel that will be populated by the streaming request
 	ch := make(chan BinaryKeyAndValue)
 
@@ -1166,8 +1132,6 @@ func (m *streamManagerV1) getStreamingResponseKeyAndValue(ctx context.Context, r
 	respChannel := waitForStreamingResponse(newCtx, requestType.ch)
 
 	go func() {
-		isFirst := true
-
 		defer close(ch)
 		defer m.cleanupRequest(reqID)
 		if cancel != nil {
@@ -1186,25 +1150,12 @@ func (m *streamManagerV1) getStreamingResponseKeyAndValue(ctx context.Context, r
 				var response = BinaryKeyAndValue{}
 
 				if resp.message != nil {
-					// check if we are paged, and it is the first response as this will be the cookie
-					if isPaged && isFirst {
-						isFirst = false
-						cookie, err1 := unwrapBytes(resp.namedCacheResponse.Message)
-						if err1 != nil {
-							response.Err = err1
-						} else {
-							// store the cookie
-							response.Cookie = *cookie
-						}
+					key, value, err1 := unwrapBinaryKeyAndValue(resp.namedCacheResponse.Message)
+					if err1 != nil {
+						response.Err = err1
 					} else {
-						// otherwise this is a standard key and value
-						key, value, err1 := unwrapBinaryKeyAndValue(resp.namedCacheResponse.Message)
-						if err1 != nil {
-							response.Err = err1
-						} else {
-							response.Key = *key
-							response.Value = *value
-						}
+						response.Key = *key
+						response.Value = *value
 					}
 					m.session.debugConnection(responseDebug, resp.message)
 					ch <- response
@@ -1218,81 +1169,6 @@ func (m *streamManagerV1) getStreamingResponseKeyAndValue(ctx context.Context, r
 				if !errors.Is(errDone, context.Canceled) {
 					ch <- BinaryKeyAndValue{Err: newCtx.Err()}
 				}
-				return
-			}
-		}
-	}()
-
-	return ch, nil
-}
-
-func (m *streamManagerV1) getStreamingResponseKey(ctx context.Context, requestType proxyRequestChannel, reqID int64, paged ...bool) (<-chan BinaryKey, error) {
-	isPaged := false
-	if len(paged) == 1 {
-		// if paged is true the first response will always be the cookie
-		isPaged = paged[0]
-	}
-
-	// create a channel that will be populated by the streaming request
-	ch := make(chan BinaryKey)
-
-	newCtx, cancel := m.session.ensureContext(ctx)
-
-	// this channel will receive entries back from the stream
-	respChannel := waitForStreamingResponse(newCtx, requestType.ch)
-
-	go func() {
-		isFirst := true
-
-		defer close(ch)
-		defer m.cleanupRequest(reqID)
-		if cancel != nil {
-			defer cancel()
-		}
-
-		// nolint:staticcheck
-		for {
-			select {
-			case resp := <-respChannel:
-				if resp.err != nil {
-					ch <- BinaryKey{Err: fmt.Errorf(errorFormat, *resp.err)}
-					return
-				}
-				// received a streamed response of type pb1.BytesValue
-				var response = BinaryKey{}
-
-				if resp.message != nil {
-					// check if we are paged, and it is the first response as this will be the cookie
-					if isPaged && isFirst {
-						isFirst = false
-						cookie, err1 := unwrapBytes(resp.namedCacheResponse.Message)
-						if err1 != nil {
-							response.Err = err1
-						} else {
-							// store the cookie
-							response.Cookie = *cookie
-						}
-					} else {
-						key, err1 := unwrapBytes(resp.namedCacheResponse.Message)
-						if err1 != nil {
-							response.Err = err1
-						} else {
-							response.Key = *key
-						}
-					}
-					m.session.debugConnection(responseDebug, resp.message)
-					ch <- response
-				}
-
-				if resp.complete {
-					return
-				}
-			case <-newCtx.Done():
-				errDone := newCtx.Err()
-				if !errors.Is(errDone, context.Canceled) {
-					ch <- BinaryKey{Err: errDone}
-				}
-
 				return
 			}
 		}

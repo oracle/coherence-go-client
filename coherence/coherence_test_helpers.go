@@ -93,7 +93,22 @@ func TestGetAll(ctx context.Context, session *Session, cache string, keys [][]by
 
 // TestKeyAndValuePage is only exported for integration tests, not for general use.
 func TestKeyAndValuePage(ctx context.Context, session *Session, cache string, cookie []byte) (<-chan BinaryKeyAndValue, error) {
-	return session.v1StreamManagerCache.keyAndValuePage(ctx, cache, cookie)
+	ctx, cancel := queryContext(ctx, session)
+	rows := make(chan BinaryKeyAndValue, 1)
+	go func() {
+		defer close(rows)
+		defer cancel()
+		err := session.v1StreamManagerCache.readPage(ctx, cache, false, cookie, func(row BinaryKeyAndValue) {
+			select {
+			case rows <- row:
+			case <-ctx.Done():
+			}
+		})
+		if err != nil {
+			sendQueryError(ctx, rows, err, func(e error) BinaryKeyAndValue { return BinaryKeyAndValue{Err: e} })
+		}
+	}()
+	return rows, nil
 }
 
 // TestPut is only exported for integration tests, not for general use.

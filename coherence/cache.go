@@ -102,9 +102,8 @@ type NamedMap[K comparable, V any] interface {
 	// As always, the result must be accessed (and will be valid) only if the error is nil.
 	EntrySetFilter(ctx context.Context, filter filters.Filter) <-chan *StreamedEntry[K, V]
 
-	// EntrySet returns a channel from which all entries can be obtained.
-	// Note: the entries are paged internally to avoid excessive memory usage, but you need to be
-	// careful when running this operation against NamedMaps with large number of entries.
+	// EntrySet returns all entries in pages. Drain the channel or cancel ctx.
+	// Use [PagedEntries] to stop early by breaking a range loop.
 	EntrySet(ctx context.Context) <-chan *StreamedEntry[K, V]
 
 	// Get returns the value to which the specified key is mapped. V will be nil if there was no previous value.
@@ -129,9 +128,8 @@ type NamedMap[K comparable, V any] interface {
 	// As always, the result must be accessed (and will be valid) only of the error is nil.
 	KeySetFilter(ctx context.Context, filter filters.Filter) <-chan *StreamedKey[K]
 
-	// KeySet returns a channel from which keys of all entries can be obtained.
-	// Note: the entries are paged internally to avoid excessive memory usage, but you need to be
-	// careful when running this operation against NamedMaps with large number of entries.
+	// KeySet returns all keys in pages. Drain the channel or cancel ctx.
+	// Use [PagedKeys] to stop early by breaking a range loop.
 	KeySet(ctx context.Context) <-chan *StreamedKey[K]
 
 	// Name returns the name of the NamedMap.
@@ -191,9 +189,8 @@ type NamedMap[K comparable, V any] interface {
 	// NamedMap that satisfy the filter.
 	ValuesFilter(ctx context.Context, filter filters.Filter) <-chan *StreamedValue[V]
 
-	// Values return a view of all values contained in the NamedMap.
-	// Note: the entries are paged internally to avoid excessive memory usage, but you need to be
-	// careful when running this operation against NamedMaps with large number of entries.
+	// Values returns all values in pages. Drain the channel or cancel ctx.
+	// Use [PagedValues] to stop early by breaking a range loop.
 	Values(ctx context.Context) <-chan *StreamedValue[V]
 
 	getBaseClient() *baseClient[K, V]
@@ -259,7 +256,7 @@ type StreamedEntry[K comparable, V any] struct {
 	Value V
 }
 
-// Entry represents a returned entry from entryPageIterator.
+// Entry contains a key and its associated value.
 type Entry[K comparable, V any] struct {
 	Key   K
 	Value V
