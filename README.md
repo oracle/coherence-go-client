@@ -58,6 +58,10 @@ reply the operation may already have taken effect. After service loss, acquire n
 A queue failure leaves topics and caches usable when their streams remain healthy. Closing the session retires
 all handles. A lifecycle notification never acknowledges a request.
 
+When another session destroys a queue, the old handle becomes unusable. Acquire the name again to get
+a fresh handle. Some proxies retain destroyed IDs on the observing stream, so new acquisitions use a
+fresh queue stream. Other queues and pending requests keep their existing stream until they finish.
+
 #### <a name="start"></a> Starting a gRPC enabled Coherence cluster
 
 Before testing the Go client, you must ensure a Coherence cluster is available. 

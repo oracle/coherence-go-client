@@ -72,7 +72,7 @@ type Session struct {
 	cacheRecovery         listenerRecovery
 	caches                map[string]interface{}
 	maps                  map[string]interface{}
-	queues                map[string]interface{}
+	queues                map[string]queueHandle
 	topics                map[string]interface{}
 	publishers            map[int64]interface{}
 	subscribers           map[int64]interface{}
@@ -92,6 +92,7 @@ type Session struct {
 	filterID              int64                // filter id for gRPC v1
 	v1StreamManagerCache  *streamManagerV1
 	queueGate, topicGate  messagingGate
+	drainingQueues        map[*streamManagerV1]bool
 	v1StreamManagerQueue  *streamManagerV1
 	v1StreamManagerTopics *streamManagerV1
 }
@@ -201,7 +202,7 @@ func configuredSession(ctx context.Context, options ...func(*SessionOptions)) (*
 		},
 		maps:               make(map[string]interface{}, 0),
 		caches:             make(map[string]interface{}, 0),
-		queues:             make(map[string]interface{}, 0),
+		queues:             make(map[string]queueHandle),
 		topics:             make(map[string]interface{}, 0),
 		publishers:         make(map[int64]interface{}, 0),
 		subscribers:        make(map[int64]interface{}, 0),

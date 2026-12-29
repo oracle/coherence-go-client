@@ -91,6 +91,9 @@ type proxyRequestChannel struct {
 
 // streamManagerV1 holds the data for a gRPC V1 connection.
 type streamManagerV1 struct {
+	// Queue IDs have stream scope. Both fields are guarded by session.clientMutex.
+	queueNames            map[int32]string
+	queueCalls            int
 	writer                messagingGate
 	messagingBytes        int
 	view                  *viewObserver
