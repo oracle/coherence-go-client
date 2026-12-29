@@ -33,7 +33,7 @@ import (
 
 var (
 	errPOFMessaging = fmt.Errorf("%w: queues, deques and topics require WithPOFMessaging", pof.ErrUnsupported)
-	errPOFNearCache = fmt.Errorf("%w: POF near caching requires ListenAllInvalidate", pof.ErrUnsupported)
+	errPOFNearCache = fmt.Errorf("%w: POF near caching requires ListenAllInvalidate, ListenPresent or ListenAuto", pof.ErrUnsupported)
 	// ErrInvalidFormat indicates an unsupported session serialization format.
 	ErrInvalidFormat             = errors.New("format must be 'json' or 'pof'")
 	ErrInvalidNearCache          = errors.New("you must specify at least one near cache option")
@@ -800,7 +800,7 @@ func (s *Session) RemoveSessionLifecycleListener(listener SessionLifecycleListen
 // Reject incompatible handles before either transport ensures a cache.
 func checkCacheFormat[V any](format string, opts *CacheOptions) error {
 	if format == "pof" {
-		if near := opts.NearCacheOptions; near != nil && near.InvalidationStrategy != ListenAllInvalidate {
+		if near := opts.NearCacheOptions; near != nil && near.InvalidationStrategy != ListenAllInvalidate && !near.InvalidationStrategy.present() {
 			return errPOFNearCache
 		}
 	} else if reflect.TypeFor[V]() == reflect.TypeFor[pof.RawValue]() {

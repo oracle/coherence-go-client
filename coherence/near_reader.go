@@ -51,7 +51,7 @@ type NearReader[K comparable, V any] struct {
 
 // NewNearReader opens a typed reader on a map or cache. The default is
 // 1,000 entries with a one-minute local TTL. Explicit options must specify
-// ListenAllInvalidate and either an entry or a byte limit. The context
+// ListenAllInvalidate, ListenPresent or ListenAuto and an entry or byte limit. The context
 // bounds opening and listener acknowledgement only.
 func NewNearReader[K comparable, V any](ctx context.Context, source NamedMap[K, V], options ...NearCacheOptions) (*NearReader[K, V], error) {
 	return openNearReader[K, V, V](ctx, source, false, options)
@@ -82,8 +82,8 @@ func openNearReader[K comparable, V, R any](ctx context.Context, source NamedMap
 	if len(options) == 1 {
 		opt = options[0]
 	}
-	if opt.InvalidationStrategy != ListenAllInvalidate {
-		return nil, errors.New("near readers require ListenAllInvalidate")
+	if opt.InvalidationStrategy == ListenAll {
+		return nil, errors.New("near readers require an invalidating strategy")
 	}
 	if err := ensureNearCacheOptions(&opt); err != nil {
 		return nil, err
@@ -113,11 +113,15 @@ func openNearReader[K comparable, V, R any](ctx context.Context, source NamedMap
 		cache.evict(*key)
 	})}
 	listener.SetSynchronous()
-	if err := owner.changeListener(ctx, listener, nil, nil, addLite); err != nil {
-		cancel()
-		return nil, err
+	if opt.InvalidationStrategy.present() {
+		cache.present = owner.presentKeys(listener)
+	} else {
+		if err := owner.changeListener(ctx, listener, nil, nil, addLite); err != nil {
+			cancel()
+			return nil, err
+		}
+		reader.detach = func() { owner.detachReader(listener) }
 	}
-	reader.detach = func() { owner.detachReader(listener) }
 	g.mu.Lock()
 	if g.members == nil {
 		g.members = make(map[*readerMember[K]]struct{})
@@ -155,7 +159,7 @@ func (r *NearReader[K, V]) Close() {
 		member.retire()
 	}
 	g.mu.Unlock()
-	if active {
+	if active && r.detach != nil {
 		r.detach()
 	}
 }
@@ -249,6 +253,7 @@ func (r *NearReader[K, V]) get(parent context.Context, key K, def *V) (*V, error
 		if load.waiters == 0 {
 			if l.fills[key] == fill {
 				delete(l.fills, key)
+				l.unwatchIdle(key)
 			}
 			load.cancel()
 		}
@@ -272,6 +277,11 @@ func (bc *baseClient[K, V]) loadNear(key K, data []byte, fill *nearFill[V]) {
 	load := fill.load
 	defer close(load.done)
 	defer load.cancel()
+	if err := bc.nearCache.watchFill(load.ctx, key, fill); err != nil {
+		load.err = err
+		bc.finishNear(load.ctx, key, fill, false)
+		return
+	}
 	start := time.Now()
 	result, err := bc.getRemote(load.ctx, data)
 	bc.nearCache.registerMissesNanos(time.Since(start).Nanoseconds())
