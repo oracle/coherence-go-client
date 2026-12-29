@@ -84,14 +84,14 @@ type Session struct {
 	lifecycleMutex        sync.RWMutex
 	lifecycleListeners    []*SessionLifecycleListener
 	sessionConnectCtx     context.Context
-	connectMutex          sync.RWMutex         // mutes for connection attempts
+	connectGate           requestGate          // serialize initial connection attempts
 	firstConnectAttempted bool                 // indicates if the first connection has been attempted
 	debug                 func(string, ...any) // a function to output DEBUG messages
 	debugConnection       func(string, ...any) // a function to output ALL messages for gRPCV1 connections
 	requestID             int64                // request id for gRPC v1
 	filterID              int64                // filter id for gRPC v1
 	v1StreamManagerCache  *streamManagerV1
-	queueGate, topicGate  messagingGate
+	queueGate, topicGate  requestGate
 	drainingQueues        map[*streamManagerV1]bool
 	v1StreamManagerQueue  *streamManagerV1
 	v1StreamManagerTopics *streamManagerV1
@@ -564,9 +564,36 @@ func (s *Session) ensureConnection() error {
 	return s.ensureConnectionContext(context.Background())
 }
 
+// A requestGate serializes access without holding up canceled waiters.
+type requestGate struct {
+	once sync.Once
+	held chan struct{}
+}
+
+func (g *requestGate) token() chan struct{} {
+	g.once.Do(func() { g.held = make(chan struct{}, 1) })
+	return g.held
+}
+
+func (g *requestGate) enter(ctx context.Context) (func(), error) {
+	select {
+	case g.token() <- struct{}{}:
+		if err := context.Cause(ctx); err != nil {
+			<-g.held
+			return nil, err
+		}
+		return func() { <-g.held }, nil
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	}
+}
+
 func (s *Session) ensureConnectionContext(ctx context.Context) error {
-	s.connectMutex.Lock()
-	defer s.connectMutex.Unlock()
+	release, err := s.connectGate.enter(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	if s.IsClosed() {
 		return ErrClosed
@@ -725,7 +752,7 @@ func (s *Session) waitForReady(parent context.Context) error {
 			s.conn.Connect()
 		}
 		if !s.conn.WaitForStateChange(ctx, state) {
-			return fmt.Errorf("waiting for %s to become ready: %w", s.sessOpts.Address, ctx.Err())
+			return fmt.Errorf("waiting for %s to become ready: %w", s.sessOpts.Address, context.Cause(ctx))
 		}
 	}
 }

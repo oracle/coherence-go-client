@@ -47,7 +47,6 @@ const (
 	queueServiceProtocol      V1ProxyProtocol = "QueueService"
 	topicServiceProtocol      V1ProxyProtocol = "TopicService"
 	errorFormat                               = "error: %v"
-	responseDebug                             = "received response: %v"
 	namedCacheResponseTypeURL                 = "type.googleapis.com/coherence.cache.v1.NamedCacheResponse"
 	namedQueueResponseTypeURL                 = "type.googleapis.com/coherence.concurrent.queue.v1.NamedQueueResponse"
 	namedTopicResponseTypeURL                 = "type.googleapis.com/coherence.topic.v1.TopicServiceResponse"
@@ -86,7 +85,7 @@ type proxyRequestChannel struct {
 	stream    *eventStreamV1
 	ack       chan error
 	ch        chan responseMessage
-	query     *entryQuery
+	sendErr   chan error
 }
 
 // streamManagerV1 holds the data for a gRPC V1 connection.
@@ -94,7 +93,7 @@ type streamManagerV1 struct {
 	// Queue IDs have stream scope. Both fields are guarded by session.clientMutex.
 	queueNames            map[int32]string
 	queueCalls            int
-	writer                messagingGate
+	writer                requestGate
 	messagingBytes        int
 	view                  *viewObserver
 	session               *Session
@@ -109,6 +108,7 @@ type streamManagerV1 struct {
 }
 
 type eventStreamV1 struct {
+	writer requestGate
 	listenerStream
 	grpcStream v1.ProxyService_SubChannelClient
 	cancel     func()
@@ -201,9 +201,6 @@ func (m *streamManagerV1) receive(stream *eventStreamV1) {
 	}
 	defer close(stream.done)
 	defer stream.cancel()
-	if m.proxyProtocol == cacheServiceProtocol && m.view == nil {
-		defer m.retireRequests(stream)
-	}
 	if m.view != nil {
 		defer func() { m.view.lost(stream.err) }()
 	}
@@ -273,7 +270,7 @@ func (m *streamManagerV1) rejectMalformedResponse(id int64, err error) {
 	m.mutex.RLock()
 	route := m.requests[id]
 	m.mutex.RUnlock()
-	if route.query != nil || route.messaging != nil {
+	if route.ch != nil || route.ack != nil || route.messaging != nil {
 		message := err.Error()
 		m.processResponse(id, &responseMessage{err: &message})
 	}
@@ -410,44 +407,30 @@ func (m *streamManagerV1) processResponse(reqID int64, resp *responseMessage) {
 		m.mutex.Unlock()
 		return
 	}
-	if e.done != nil {
+	if e.ch != nil {
 		m.mutex.Unlock()
+		// Cancellation can race delivery. The waiter retires its own
+		// route, never the response channel or the whole subchannel.
 		select {
 		case e.ch <- *resp:
 		case <-e.done:
-		case <-e.stream.grpcStream.Context().Done():
-		}
-		return
-	}
-	if e.query != nil {
-		m.mutex.Unlock()
-		// Never hold the request lock while waiting for the query consumer.
-		// This route owns its done signal and never closes the response channel.
-		select {
-		case e.ch <- *resp:
-		case <-e.query.done:
 		}
 		return
 	}
 	defer m.mutex.Unlock()
 
-	if ok {
-		if e.ack != nil {
-			// Intermediate messages do not acknowledge the request. Only
-			// deliver the first terminal response, even if the waiter left.
-			if resp.err != nil || resp.complete {
-				delete(m.requests, reqID)
-				var err error
-				if resp.err != nil {
-					err = errors.New(*resp.err)
-				}
-				e.ack <- err
-			}
-			return
+	if !ok {
+		m.session.debugConnection("discarding late response for request %v", reqID)
+		return
+	}
+	// Intermediate messages do not acknowledge a request.
+	if e.ack != nil && (resp.err != nil || resp.complete) {
+		delete(m.requests, reqID)
+		var err error
+		if resp.err != nil {
+			err = errors.New(*resp.err)
 		}
-		e.ch <- *resp
-	} else {
-		m.session.debugConnection("found request %v (%v) in response but no request exists", *resp, reqID)
+		e.ack <- err
 	}
 }
 
@@ -556,78 +539,22 @@ func processSubscriberEvent(m *streamManagerV1, resp *responseMessage, subscribe
 	}
 }
 
-// submitRequest submits a request to the stream manager and returns named cache request.
-func (m *streamManagerV1) submitRequest(req *pb1.ProxyRequest, requestType pb1.NamedCacheRequestType) (proxyRequestChannel, error) {
-	return m.submit(req, requestType, nil)
-}
-
-func (m *streamManagerV1) submit(req *pb1.ProxyRequest, requestType pb1.NamedCacheRequestType, query *entryQuery) (proxyRequestChannel, error) {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-
-	if m.view == nil && (req.Id <= m.fence || (requestType != pb1.NamedCacheRequestType_EnsureCache && !m.session.cacheRecovery.available())) {
-		return proxyRequestChannel{}, ErrListenerUnavailable
-	}
-	select {
-	case <-m.eventStream.done:
-		return proxyRequestChannel{}, ErrListenerUnavailable
-	default:
-	}
-	r := proxyRequestChannel{ch: make(chan responseMessage), query: query, stream: m.eventStream}
-	if query == nil {
-		r.done = make(chan struct{})
-	} else {
-		if err := query.ctx.Err(); err != nil {
-			return proxyRequestChannel{}, err
-		}
-		query.stream = &m.eventStream.listenerStream
-	}
-
-	// save the request in the map keyed by request id
-	m.requests[req.Id] = r
-
-	m.session.debugConnection("id: %v submit request: %v %v", req.Id, requestType, req)
-
-	if err := m.eventStream.grpcStream.Send(req); err != nil {
-		delete(m.requests, req.Id)
-		return proxyRequestChannel{}, err
-	}
-	return r, nil
-}
-
 // ensureCache issues the ensure cache request. This must be done before any requests to access caches can be issued.
 func (m *streamManagerV1) ensureCache(ctx context.Context, cache string) (*int32, error) {
 	req, err := m.newEnsureCacheRequest(cache)
 	if err != nil {
 		return nil, err
 	}
-	requestType, err := m.submitRequest(req, pb1.NamedCacheRequestType_EnsureCache)
+	response, err := m.cacheResponse(ctx, req, pb1.NamedCacheRequestType_EnsureCache)
 	if err != nil {
 		return nil, err
 	}
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	defer m.cleanupRequest(req.Id)
-
-	result, err1 := waitForResponse(newCtx, requestType.ch, true)
-	if err1 != nil {
-		return nil, err1
-	}
-
-	var message = &wrapperspb.Int32Value{}
-	if err = result.UnmarshalTo(message); err != nil {
-		err = getUnmarshallError("ensure response", err)
-		return nil, err
-	}
-
-	m.session.cacheIDMap.Add(cache, message.Value)
-	return &message.Value, nil
+	id := response.CacheId
+	m.session.cacheIDMap.Add(cache, id)
+	return &id, nil
 }
 
-// clearCache issues a truncate cache request.
+// truncateCache issues a truncate cache request.
 func (m *streamManagerV1) truncateCache(ctx context.Context, cache string) error {
 	return m.genericCacheRequest(ctx, pb1.NamedCacheRequestType_Truncate, cache)
 }
@@ -639,34 +566,12 @@ func (m *streamManagerV1) clearCache(ctx context.Context, cache string) error {
 
 // genericCacheRequest issues a generic request that is further defined by the reqType.
 func (m *streamManagerV1) genericCacheRequest(ctx context.Context, reqType pb1.NamedCacheRequestType, cache string) error {
-	var (
-		err error
-	)
 	req, err := m.newGenericNamedCacheRequest(cache, reqType)
 	if err != nil {
 		return err
 	}
-
-	requestType, err := m.submitRequest(req, reqType)
-	if err != nil {
-		return err
-	}
-
-	// we must now wait for a response
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	// remove the entry from the channel
-	defer m.cleanupRequest(req.Id)
-
-	_, err1 := waitForResponse(newCtx, requestType.ch)
-	if err1 != nil {
-		return err1
-	}
-
-	return nil
+	_, err = m.cacheResponse(ctx, req, reqType)
+	return err
 }
 
 // size returns the size of a cache
@@ -676,20 +581,15 @@ func (m *streamManagerV1) size(ctx context.Context, cache string) (int32, error)
 		return 0, err
 	}
 
-	requestType, err := m.submitRequest(req, pb1.NamedCacheRequestType_Size)
+	result, err := m.cacheValue(ctx, req, pb1.NamedCacheRequestType_Size)
 	if err != nil {
 		return 0, err
 	}
-
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
+	var size wrapperspb.Int32Value
+	if err = result.UnmarshalTo(&size); err != nil {
+		return 0, getUnmarshallError("sizeResponse", err)
 	}
-
-	// remove the entry from the channel
-	defer m.cleanupRequest(req.Id)
-
-	return m.returnSizeRequest(newCtx, requestType.ch)
+	return size.Value, nil
 }
 
 func (m *streamManagerV1) isEmpty(ctx context.Context, cache string) (bool, error) {
@@ -707,24 +607,7 @@ func (m *streamManagerV1) genericBoolValue(ctx context.Context, reqType pb1.Name
 		return false, err
 	}
 
-	requestType, err := m.submitRequest(req, reqType)
-	if err != nil {
-		return false, err
-	}
-
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	defer m.cleanupRequest(req.Id)
-
-	result, err1 := waitForResponse(newCtx, requestType.ch)
-	if err1 != nil {
-		return false, err1
-	}
-
-	return unwrapBool(result)
+	return m.boolRequest(ctx, reqType, req)
 }
 
 // get issues a get request for a given key and returns the bytes value which could be nil.
@@ -734,24 +617,10 @@ func (m *streamManagerV1) get(ctx context.Context, cache string, key []byte) (*[
 		return nil, err
 	}
 
-	requestType, err := m.submitRequest(req, pb1.NamedCacheRequestType_Get)
+	result, err := m.cacheValue(ctx, req, pb1.NamedCacheRequestType_Get)
 	if err != nil {
 		return nil, err
 	}
-
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	// remove the entry from the channel
-	defer m.cleanupRequest(req.Id)
-
-	result, err1 := waitForResponse(newCtx, requestType.ch)
-	if err1 != nil {
-		return nil, err1
-	}
-
 	var message = &pb1.OptionalValue{}
 	if err = result.UnmarshalTo(message); err != nil {
 		err = getUnmarshallError("getResponse", err)
@@ -766,40 +635,14 @@ func (m *streamManagerV1) get(ctx context.Context, cache string, key []byte) (*[
 }
 
 // sendListener registers a response route before sending the request.
-func (m *streamManagerV1) sendListener(cache string, subscribe bool, keyOrFilter *pb1.KeyOrFilter,
+func (m *streamManagerV1) sendListener(ctx context.Context, cache string, subscribe bool, keyOrFilter *pb1.KeyOrFilter,
 	lite, synchronous, priming bool, filterID int64) (*pendingAck, error) {
 	req, err := m.newMapListenerRequest(cache, subscribe, keyOrFilter, filterID, lite, synchronous, priming, nil)
 	if err != nil {
 		return nil, err
 	}
 
-	return m.sendForAck(req)
-}
-
-// sendForAck routes requests that require only a matching Complete or Error.
-func (m *streamManagerV1) sendForAck(req *pb1.ProxyRequest) (*pendingAck, error) {
-	// A buffered result lets the receiver progress even if cancellation
-	// races a terminal response while the caller is removing its route.
-	ack := make(chan error, 1)
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-	if req.Id <= m.fence {
-		return nil, ErrListenerUnavailable
-	}
-	m.requests[req.Id] = proxyRequestChannel{ack: ack}
-	if err := m.eventStream.grpcStream.Send(req); err != nil {
-		delete(m.requests, req.Id)
-		return nil, err
-	}
-	return &pendingAck{
-		stream: &m.eventStream.listenerStream,
-		ack:    ack,
-		cleanup: func() {
-			m.mutex.Lock()
-			delete(m.requests, req.Id)
-			m.mutex.Unlock()
-		},
-	}, nil
+	return m.sendForAck(ctx, req, pb1.NamedCacheRequestType_MapListener)
 }
 
 func (m *streamManagerV1) replaceMapping(ctx context.Context, cache string, key []byte, prevValue []byte, newValue []byte) (bool, error) {
@@ -808,25 +651,7 @@ func (m *streamManagerV1) replaceMapping(ctx context.Context, cache string, key 
 		return false, err
 	}
 
-	requestType, err := m.submitRequest(req, pb1.NamedCacheRequestType_ReplaceMapping)
-	if err != nil {
-		return false, err
-	}
-
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	// remove the entry from the channel
-	defer m.cleanupRequest(req.Id)
-
-	result, err1 := waitForResponse(newCtx, requestType.ch)
-	if err1 != nil {
-		return false, err1
-	}
-
-	return unwrapBool(result)
+	return m.boolRequest(ctx, pb1.NamedCacheRequestType_ReplaceMapping, req)
 }
 
 // remove issues a get request for a given key and returns the bytes value which could be nil.
@@ -840,24 +665,10 @@ func (m *streamManagerV1) remove(ctx context.Context, cache string, key []byte) 
 }
 
 func (m *streamManagerV1) genericRequest(ctx context.Context, req *pb1.ProxyRequest, namedCacheReqType pb1.NamedCacheRequestType) (*[]byte, error) {
-	requestType, err := m.submitRequest(req, namedCacheReqType)
+	result, err := m.cacheValue(ctx, req, namedCacheReqType)
 	if err != nil {
 		return nil, err
 	}
-
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	// remove the entry from the channel
-	defer m.cleanupRequest(req.Id)
-
-	result, err1 := waitForResponse(newCtx, requestType.ch)
-	if err1 != nil {
-		return nil, err1
-	}
-
 	return unwrapBytes(result)
 }
 
@@ -885,25 +696,7 @@ func (m *streamManagerV1) removeMapping(ctx context.Context, cache string, key [
 		return false, err
 	}
 
-	requestType, err := m.submitRequest(req, pb1.NamedCacheRequestType_RemoveMapping)
-	if err != nil {
-		return false, err
-	}
-
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	// remove the entry from the channel
-	defer m.cleanupRequest(req.Id)
-
-	result, err1 := waitForResponse(newCtx, requestType.ch)
-	if err1 != nil {
-		return false, err1
-	}
-
-	return unwrapBool(result)
+	return m.boolRequest(ctx, pb1.NamedCacheRequestType_RemoveMapping, req)
 }
 
 func (m *streamManagerV1) containsValue(ctx context.Context, cache string, value []byte) (bool, error) {
@@ -911,7 +704,7 @@ func (m *streamManagerV1) containsValue(ctx context.Context, cache string, value
 	if err != nil {
 		return false, err
 	}
-	return m.containsRequest(ctx, pb1.NamedCacheRequestType_ContainsValue, req)
+	return m.boolRequest(ctx, pb1.NamedCacheRequestType_ContainsValue, req)
 }
 
 func (m *streamManagerV1) containsEntry(ctx context.Context, cache string, key []byte, value []byte) (bool, error) {
@@ -919,7 +712,7 @@ func (m *streamManagerV1) containsEntry(ctx context.Context, cache string, key [
 	if err != nil {
 		return false, err
 	}
-	return m.containsRequest(ctx, pb1.NamedCacheRequestType_ContainsEntry, req)
+	return m.boolRequest(ctx, pb1.NamedCacheRequestType_ContainsEntry, req)
 }
 
 // containsKey issues a containsKey request for a given key and returns a bool indicating if the key exists.
@@ -929,29 +722,15 @@ func (m *streamManagerV1) containsKey(ctx context.Context, cache string, key []b
 		return false, err
 	}
 
-	return m.containsRequest(ctx, pb1.NamedCacheRequestType_ContainsKey, req)
+	return m.boolRequest(ctx, pb1.NamedCacheRequestType_ContainsKey, req)
 }
 
-// containsRequest creates containKeys or containsValue requests.
-func (m *streamManagerV1) containsRequest(ctx context.Context, reqType pb1.NamedCacheRequestType, req *pb1.ProxyRequest) (bool, error) {
-	requestType, err := m.submitRequest(req, reqType)
+// boolRequest decodes a completed boolean operation.
+func (m *streamManagerV1) boolRequest(ctx context.Context, reqType pb1.NamedCacheRequestType, req *pb1.ProxyRequest) (bool, error) {
+	result, err := m.cacheValue(ctx, req, reqType)
 	if err != nil {
 		return false, err
 	}
-
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	// remove the entry from the channel
-	defer m.cleanupRequest(req.Id)
-
-	result, err1 := waitForResponse(newCtx, requestType.ch)
-	if err1 != nil {
-		return false, err1
-	}
-
 	return unwrapBool(result)
 }
 
@@ -965,19 +744,7 @@ func (m *streamManagerV1) putAll(ctx context.Context, cache string, entries []*p
 		return err
 	}
 
-	requestType, err := m.submitRequest(req, pb1.NamedCacheRequestType_PutAll)
-	if err != nil {
-		return err
-	}
-
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	defer m.cleanupRequest(req.Id)
-
-	_, err = waitForResponse(newCtx, requestType.ch)
+	_, err = m.cacheResponse(ctx, req, pb1.NamedCacheRequestType_PutAll)
 	return err
 }
 
@@ -995,19 +762,7 @@ func (m *streamManagerV1) index(ctx context.Context, cache string, add bool, bin
 		return err
 	}
 
-	requestType, err := m.submitRequest(req, pb1.NamedCacheRequestType_Index)
-	if err != nil {
-		return err
-	}
-
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	defer m.cleanupRequest(req.Id)
-
-	_, err = waitForResponse(newCtx, requestType.ch)
+	_, err = m.cacheResponse(ctx, req, pb1.NamedCacheRequestType_Index)
 	return err
 }
 
@@ -1022,24 +777,7 @@ func (m *streamManagerV1) putGenericRequest(ctx context.Context, reqType pb1.Nam
 		return nil, err
 	}
 
-	requestType, err := m.submitRequest(req, reqType)
-	if err != nil {
-		return nil, err
-	}
-
-	newCtx, cancel := m.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	defer m.cleanupRequest(req.Id)
-
-	result, err1 := waitForResponse(newCtx, requestType.ch)
-	if err1 != nil {
-		return nil, err1
-	}
-
-	return unwrapBytes(result)
+	return m.genericRequest(ctx, req, reqType)
 }
 
 // BinaryKeyAndValue is an internal type exported only for serialization.
@@ -1070,12 +808,7 @@ func (m *streamManagerV1) getAll(ctx context.Context, cache string, keys [][]byt
 		return nil, err
 	}
 
-	requestType, err := m.submitRequest(req, pb1.NamedCacheRequestType_GetAll)
-	if err != nil {
-		return nil, err
-	}
-
-	return m.getStreamingResponseKeyAndValue(ctx, requestType, req.Id)
+	return m.binaryRows(ctx, req, pb1.NamedCacheRequestType_GetAll), nil
 }
 
 func (m *streamManagerV1) invoke(ctx context.Context, cache string, agent []byte, keyOrFilter *pb1.KeysOrFilter) (<-chan BinaryKeyAndValue, error) {
@@ -1084,190 +817,31 @@ func (m *streamManagerV1) invoke(ctx context.Context, cache string, agent []byte
 		return nil, err
 	}
 
-	requestType, err := m.submitRequest(req, pb1.NamedCacheRequestType_Invoke)
-	if err != nil {
-		return nil, err
-	}
-
-	return m.getStreamingResponseKeyAndValue(ctx, requestType, req.Id)
+	return m.binaryRows(ctx, req, pb1.NamedCacheRequestType_Invoke), nil
 }
 
-func (m *streamManagerV1) getStreamingResponseKeyAndValue(ctx context.Context, requestType proxyRequestChannel, reqID int64) (<-chan BinaryKeyAndValue, error) {
-	// create a channel that will be populated by the streaming request
-	ch := make(chan BinaryKeyAndValue)
-
-	newCtx, cancel := m.session.ensureContext(ctx)
-
-	respChannel := waitForStreamingResponse(newCtx, requestType.ch)
-
+// binaryRows adapts the normal response route for the integration helpers.
+func (m *streamManagerV1) binaryRows(ctx context.Context, req *pb1.ProxyRequest, kind pb1.NamedCacheRequestType) <-chan BinaryKeyAndValue {
+	out := make(chan BinaryKeyAndValue, 1)
+	ctx, cancel := m.session.ensureContext(ctx)
 	go func() {
-		defer close(ch)
-		defer m.cleanupRequest(reqID)
+		defer close(out)
 		if cancel != nil {
 			defer cancel()
 		}
-
-		// nolint:staticcheck
-		for {
+		err := m.streamEntries(ctx, req, kind, func(k, v []byte) error {
 			select {
-			case resp := <-respChannel:
-				if resp.err != nil {
-					ch <- BinaryKeyAndValue{Err: fmt.Errorf(errorFormat, *resp.err)}
-					return
-				}
-				// received a streamed response of type pb1.BinaryKeyAndValue
-				var response = BinaryKeyAndValue{}
-
-				if resp.message != nil {
-					key, value, err1 := unwrapBinaryKeyAndValue(resp.namedCacheResponse.Message)
-					if err1 != nil {
-						response.Err = err1
-					} else {
-						response.Key = *key
-						response.Value = *value
-					}
-					m.session.debugConnection(responseDebug, resp.message)
-					ch <- response
-				}
-
-				if resp.complete {
-					return
-				}
-			case <-newCtx.Done():
-				errDone := newCtx.Err()
-				if !errors.Is(errDone, context.Canceled) {
-					ch <- BinaryKeyAndValue{Err: newCtx.Err()}
-				}
-				return
+			case out <- BinaryKeyAndValue{Key: k, Value: v}:
+				return nil
+			case <-ctx.Done():
+				return context.Cause(ctx)
 			}
+		})
+		if err != nil {
+			sendQueryError(ctx, out, err, func(e error) BinaryKeyAndValue { return BinaryKeyAndValue{Err: e} })
 		}
 	}()
-
-	return ch, nil
-}
-
-func (m *streamManagerV1) cleanupRequest(reqID int64) {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-
-	requestType := m.requests[reqID]
-	delete(m.requests, reqID)
-	if requestType.done != nil {
-		close(requestType.done)
-	} else {
-		close(requestType.ch)
-	}
-}
-
-// The sole sender closes its own response channels after Recv terminates.
-// ACK and query waiters already watch the stream's done signal.
-func (m *streamManagerV1) retireRequests(stream *eventStreamV1) {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-	for _, r := range m.requests {
-		if r.stream == stream && r.done != nil {
-			close(r.ch)
-		}
-	}
-}
-
-// defaultFunction returns the default named cache, queue or topic message.
-var defaultFunction = func(resp responseMessage) *anypb.Any {
-	if resp.namedCacheResponse != nil && resp.namedCacheResponse.Message != nil {
-		return resp.namedCacheResponse.Message
-	}
-	if resp.namedQueueResponse != nil && resp.namedQueueResponse.Message != nil {
-		return resp.namedQueueResponse.Message
-	}
-	if resp.namedTopicResponse != nil && resp.namedTopicResponse.Message != nil {
-		return resp.namedTopicResponse.Message
-	}
-	return nil
-}
-
-// waitForResponse waits for a response to a request and returns the proto message and any error.
-func waitForResponse(newCtx context.Context, ch chan responseMessage, ensure ...bool) (*anypb.Any, error) {
-	var (
-		err      error
-		result   *anypb.Any
-		isEnsure = len(ensure) != 0 && ensure[0]
-	)
-
-	// wait until we get a complete request, or we time out
-	// nolint:staticcheck
-	for {
-		// wait on the channel
-		select {
-		case resp, ok := <-ch:
-			if !ok {
-				return nil, ErrListenerUnavailable
-			}
-			if resp.err != nil {
-				err = fmt.Errorf(errorFormat, *resp.err)
-				// force complete on error
-				resp.complete = true
-			}
-
-			if resp.namedCacheResponse != nil || resp.namedQueueResponse != nil || resp.namedTopicResponse != nil {
-				// unpack the result message if we have valid named cache response
-				if !isEnsure {
-					// standard case where we want to return the named cache/queue result message
-					result = defaultFunction(resp)
-				} else {
-					// special case for ensure, return the cache id or queue id, and it will be handled by ensure
-					if resp.namedCacheResponse != nil {
-						result, err = anypb.New(wrapperspb.Int32(resp.namedCacheResponse.CacheId))
-					} else if resp.namedTopicResponse != nil {
-						result, err = anypb.New(wrapperspb.Int32(resp.namedTopicResponse.ProxyId))
-					} else {
-						result, err = anypb.New(wrapperspb.Int32(resp.namedQueueResponse.QueueId))
-					}
-				}
-			}
-
-			if resp.complete {
-				return result, err
-			}
-		case <-newCtx.Done():
-			errDone := newCtx.Err()
-			if !errors.Is(errDone, context.Canceled) {
-				return result, newCtx.Err()
-			}
-			return result, nil
-		}
-	}
-}
-
-// waitForStreamingResponse
-func waitForStreamingResponse(newCtx context.Context, ch chan responseMessage) <-chan responseMessage {
-	var chMessage = make(chan responseMessage) // channel to send back to caller
-
-	go func() {
-		// wait until we get a complete request, or we time out
-		for {
-			// wait on the channel
-			select {
-			case resp, ok := <-ch:
-				if !ok {
-					msg := ErrListenerUnavailable.Error()
-					resp = responseMessage{err: &msg}
-				}
-
-				select {
-				case chMessage <- resp:
-				case <-newCtx.Done():
-					return
-				}
-				if resp.complete || resp.err != nil {
-					return
-				}
-			case <-newCtx.Done():
-				return
-			}
-		}
-	}()
-
-	return chMessage
+	return out
 }
 
 // addLifecycleListener adds the specified [MapLifecycleListener].
@@ -1362,19 +936,4 @@ func getTopicIDMessage(topic string) error {
 
 func getUnmarshallError(message string, err error) error {
 	return fmt.Errorf("unable to unpack %v message %v", message, err)
-}
-
-func (m *streamManagerV1) returnSizeRequest(newCtx context.Context, ch chan responseMessage) (int32, error) {
-	result, err := waitForResponse(newCtx, ch)
-	if err != nil {
-		return 0, err
-	}
-
-	var message = &wrapperspb.Int32Value{}
-	if err = result.UnmarshalTo(message); err != nil {
-		err = getUnmarshallError("sizeResponse", err)
-		return 0, err
-	}
-
-	return message.Value, nil
 }

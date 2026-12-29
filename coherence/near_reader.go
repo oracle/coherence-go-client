@@ -65,7 +65,7 @@ func NewEncodedNearReader[K comparable, V any](ctx context.Context, source Named
 }
 
 func openNearReader[K comparable, V, R any](ctx context.Context, source NamedMap[K, V], encoded bool, options []NearCacheOptions) (*NearReader[K, R], error) {
-	if err := ctx.Err(); err != nil {
+	if err := context.Cause(ctx); err != nil {
 		return nil, err
 	}
 	if source == nil {
@@ -126,9 +126,9 @@ func openNearReader[K comparable, V, R any](ctx context.Context, source NamedMap
 	g.members[member] = struct{}{}
 	active := owner.listenerActive() && !owner.session.IsClosed()
 	g.mu.Unlock()
-	if !active || ctx.Err() != nil {
+	if !active || context.Cause(ctx) != nil {
 		reader.Close()
-		if err := ctx.Err(); err != nil {
+		if err := context.Cause(ctx); err != nil {
 			return nil, err
 		}
 		return nil, ErrNearReaderClosed
@@ -170,8 +170,8 @@ func (r *NearReader[K, V]) readError(ctx context.Context, err error) error {
 	if r.Closed() {
 		return ErrNearReaderClosed
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if context.Cause(ctx) != nil {
+		return context.Cause(ctx)
 	}
 	return err
 }
@@ -253,7 +253,7 @@ func (r *NearReader[K, V]) get(parent context.Context, key K, def *V) (*V, error
 			load.cancel()
 		}
 		l.Unlock()
-		return nil, r.readError(ctx, ctx.Err())
+		return nil, r.readError(ctx, context.Cause(ctx))
 	case <-load.done:
 		if err = r.readError(ctx, load.err); err != nil {
 			return nil, err

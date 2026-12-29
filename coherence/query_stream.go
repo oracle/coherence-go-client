@@ -92,13 +92,13 @@ func iterateQuery[K comparable, V, R any](parent context.Context, source NamedMa
 		for {
 			select {
 			case <-ctx.Done():
-				yield(zero, ctx.Err())
+				yield(zero, context.Cause(ctx))
 				return
 			case r, ok := <-rows:
 				if !ok {
 					return
 				}
-				if err := ctx.Err(); err != nil {
+				if err := context.Cause(ctx); err != nil {
 					yield(zero, err)
 					return
 				}
@@ -144,7 +144,7 @@ func executeValues[K comparable, V, E any](ctx context.Context, bc *baseClient[K
 // Legacy channels and iterators share one deadline, one buffered row, and a
 // request-specific cancellation path. Never decode a null as a missing key.
 func filteredQuery[K comparable, V, R any](ctx context.Context, bc *baseClient[K, V], kind pb1.NamedCacheRequestType, predicate filters.Filter, comparator any, row func(*K, *V, error) R) <-chan R {
-	if err := ctx.Err(); err != nil {
+	if err := context.Cause(ctx); err != nil {
 		return failedStream(row(nil, nil, err))
 	}
 	if predicate == nil {
@@ -192,7 +192,7 @@ func filteredQuery[K comparable, V, R any](ctx context.Context, bc *baseClient[K
 					return errors.New("missing associated query key")
 				}
 				if _, ok := seen[string(k)]; ok {
-					return ctx.Err()
+					return context.Cause(ctx)
 				}
 				seen[string(k)] = struct{}{}
 			}
@@ -219,7 +219,7 @@ func filteredQuery[K comparable, V, R any](ctx context.Context, bc *baseClient[K
 			case out <- row(key, value, nil):
 				return nil
 			case <-ctx.Done():
-				return ctx.Err()
+				return context.Cause(ctx)
 			}
 		}
 		var err error
@@ -242,7 +242,7 @@ func sendEntryError[K comparable, V any](ctx context.Context, out chan *Streamed
 // Preserve the pending row on an ordinary error. Cancellation allows the
 // sole producer to replace it and finish even if the caller stopped reading.
 func sendQueryError[R any](ctx context.Context, out chan R, err error, failure func(error) R) {
-	if ctx.Err() == nil {
+	if context.Cause(ctx) == nil {
 		select {
 		case out <- failure(err):
 			return
@@ -253,11 +253,11 @@ func sendQueryError[R any](ctx context.Context, out chan R, err error, failure f
 	case <-out:
 	default:
 	}
-	out <- failure(ctx.Err())
+	out <- failure(context.Cause(ctx))
 }
 
 func (bc *baseClient[K, V]) queryScalar(ctx context.Context, kind pb1.NamedCacheRequestType, filter, order []byte, emit func([]byte, []byte) error) error {
-	if err := ctx.Err(); err != nil {
+	if err := context.Cause(ctx); err != nil {
 		return err
 	}
 	keys := kind == pb1.NamedCacheRequestType_QueryKeys
@@ -307,7 +307,7 @@ func (bc *baseClient[K, V]) queryScalar(ctx context.Context, kind pb1.NamedCache
 	for {
 		value, err := stream.Recv()
 		if err == io.EOF {
-			return ctx.Err()
+			return context.Cause(ctx)
 		}
 		if err != nil {
 			return err

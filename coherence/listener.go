@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
+	pb "github.com/oracle/coherence-go-client/v2/proto/v1"
 )
 
 type listenerAction int
@@ -60,7 +61,7 @@ type subscription struct {
 }
 
 func (w *subscription) change(ctx context.Context, m *streamManagerV1, name string, subscribe bool) error {
-	op, err := m.sendListener(name, subscribe, ensureKeyOrFilterGrpcV1(w.key, w.filter), w.lite, w.synchronous, w.priming, w.filterID)
+	op, err := m.sendListener(ctx, name, subscribe, ensureKeyOrFilterGrpcV1(w.key, w.filter), w.lite, w.synchronous, w.priming, w.filterID)
 	if err != nil {
 		return err
 	}
@@ -123,9 +124,9 @@ func (bc *baseClient[K, V]) changeListener(ctx context.Context, listener MapList
 			}
 		}()
 	case <-ctx.Done():
-		return ctx.Err()
+		return context.Cause(ctx)
 	}
-	if err := ctx.Err(); err != nil {
+	if err := context.Cause(ctx); err != nil {
 		return err
 	}
 	if bc.released.Load() || bc.destroyed.Load() {
@@ -153,7 +154,7 @@ func (bc *baseClient[K, V]) changeListener(ctx context.Context, listener MapList
 	}
 	var op *pendingAck
 	if wire == nil || (subscribe && wire.lite && !lite) || (!subscribe && wire.members == 1) {
-		op, err = bc.sendListener(group, listener, subscribe, lite)
+		op, err = bc.sendListener(requestCtx, group, listener, subscribe, lite)
 		if err == nil {
 			err = op.wait(requestCtx)
 		}
@@ -163,8 +164,8 @@ func (bc *baseClient[K, V]) changeListener(ctx context.Context, listener MapList
 		// Cancellation doesn't tell us whether the server applied the change.
 		// Restore the previous state before a retry can see old key events
 		// (which carry no registration ID). Don't hold up the canceled caller.
-		// Send before a failed constructor can remove the cache ID.
-		undo, sendErr := bc.sendListener(group, listener, !subscribe, lite)
+		// Capture the cache ID before a failed constructor can release it.
+		undo, sendErr := bc.listenerUndo(group, listener, !subscribe, lite)
 		if sendErr != nil {
 			r.set.recovery.disconnect()
 			return errors.Join(err, sendErr)
@@ -174,7 +175,7 @@ func (bc *baseClient[K, V]) changeListener(ctx context.Context, listener MapList
 			defer func() { <-r.set.changes }()
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), bc.session.GetRequestTimeout())
 			defer cancel()
-			if cleanupErr := undo.wait(cleanupCtx); cleanupErr != nil {
+			if cleanupErr := undo(cleanupCtx); cleanupErr != nil {
 				r.set.recovery.disconnect()
 				logMessage(WARNING, "unable to restore listener on %s: %v", bc.name, cleanupErr)
 			}
@@ -535,6 +536,7 @@ func newListenerStream() listenerStream {
 type pendingAck struct {
 	stream  *listenerStream
 	ack     <-chan error
+	sendErr <-chan error
 	cleanup func()
 }
 
@@ -542,6 +544,8 @@ func (op *pendingAck) wait(ctx context.Context) error {
 	defer op.cleanup()
 	select {
 	case err := <-op.ack:
+		return err
+	case err := <-op.sendErr:
 		return err
 	case <-ctx.Done():
 		return context.Cause(ctx)
@@ -555,11 +559,11 @@ func (op *pendingAck) wait(ctx context.Context) error {
 	}
 }
 
-func (bc *baseClient[K, V]) sendListener(group *listenerGroup[K, V], listener MapListener[K, V], subscribe, lite bool) (*pendingAck, error) {
+func (bc *baseClient[K, V]) sendListener(ctx context.Context, group *listenerGroup[K, V], listener MapListener[K, V], subscribe, lite bool) (*pendingAck, error) {
 	if bc.getProtocolVersion() == 0 {
 		return bc.eventManager.sendListener(group, subscribe, lite, listener.IsPriming())
 	}
-	return bc.session.v1StreamManagerCache.sendListener(bc.name, subscribe, ensureKeyOrFilterGrpcV1(group.key, group.filter), lite, listener.IsSynchronous(), listener.IsPriming(), group.filterID)
+	return bc.session.v1StreamManagerCache.sendListener(ctx, bc.name, subscribe, ensureKeyOrFilterGrpcV1(group.key, group.filter), lite, listener.IsSynchronous(), listener.IsPriming(), group.filterID)
 }
 
 // The constructor holds session.mapMutex until this cleanup finishes.
@@ -569,4 +573,28 @@ func (bc *baseClient[K, V]) rollbackListenerSetup() {
 	} else if bc.session.getNamedMapClient(bc.name) == nil && bc.session.getNamedCacheClient(bc.name) == nil {
 		bc.session.cacheIDMap.Remove(bc.name)
 	}
+}
+
+// Prepare the compensating change synchronously, but do not make a canceled
+// listener wait for a blocked v1 writer. The change token covers both ACKs.
+func (bc *baseClient[K, V]) listenerUndo(group *listenerGroup[K, V], listener MapListener[K, V], subscribe, lite bool) (func(context.Context) error, error) {
+	if bc.getProtocolVersion() == 0 {
+		op, err := bc.eventManager.sendListener(group, subscribe, lite, listener.IsPriming())
+		if err != nil {
+			return nil, err
+		}
+		return op.wait, nil
+	}
+	m := bc.session.v1StreamManagerCache
+	req, err := m.newMapListenerRequest(bc.name, subscribe, ensureKeyOrFilterGrpcV1(group.key, group.filter), group.filterID, lite, listener.IsSynchronous(), listener.IsPriming(), nil)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) error {
+		op, err := m.sendForAck(ctx, req, pb.NamedCacheRequestType_MapListener)
+		if err != nil {
+			return err
+		}
+		return op.wait(ctx)
+	}, nil
 }

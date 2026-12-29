@@ -447,7 +447,7 @@ func newSubscriber[V any](session *Session, m *streamManagerV1, result *subscrib
 }
 
 type topicSubscriber[V any] struct {
-	receives             messagingGate
+	receives             requestGate
 	manager              *streamManagerV1
 	session              *Session
 	topicName            string

@@ -18,14 +18,6 @@ import (
 	pb1 "github.com/oracle/coherence-go-client/v2/proto/v1"
 )
 
-// One request owns its response route for the lifetime of the original stream.
-// A late result can be discarded without stopping other requests or listeners.
-type entryQuery struct {
-	ctx    context.Context
-	done   chan struct{}
-	stream *listenerStream
-}
-
 func (m *streamManagerV1) queryEntries(ctx context.Context, name string, filter, comparator []byte, emit func([]byte, []byte) error) error {
 	req, err := m.newEntrySetRequest(name, filter, comparator)
 	if err != nil {
@@ -72,32 +64,31 @@ func (m *streamManagerV1) streamEntries(ctx context.Context, req *pb1.ProxyReque
 }
 
 func (m *streamManagerV1) streamResponses(ctx context.Context, req *pb1.ProxyRequest, kind pb1.NamedCacheRequestType, emit func(*pb1.NamedCacheResponse) error) error {
-	query := &entryQuery{ctx: ctx, done: make(chan struct{})}
-	route, err := m.submit(req, kind, query)
+	route, err := m.submitRequest(ctx, req, kind)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		close(query.done)
-		m.mutex.Lock()
-		delete(m.requests, req.Id)
-		m.mutex.Unlock()
-	}()
+	defer m.cleanupRequest(req.Id)
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
-		case <-query.stream.done:
-			return fmt.Errorf("%s interrupted before completion: %w", kind, query.stream.err)
+			return context.Cause(ctx)
+		case err := <-route.sendErr:
+			return err
+		case <-route.stream.done:
+			return fmt.Errorf("%s interrupted before completion: %w: %w", kind, ErrListenerUnavailable, route.stream.err)
 		case resp := <-route.ch:
 			if resp.err != nil {
 				return fmt.Errorf(errorFormat, *resp.err)
 			}
 			if resp.complete {
-				return ctx.Err()
+				return context.Cause(ctx)
 			}
-			if ctx.Err() != nil {
-				return ctx.Err()
+			if err := context.Cause(ctx); err != nil {
+				return err
+			}
+			if resp.namedCacheResponse == nil || resp.namedCacheResponse.Type != pb1.ResponseType_Message {
+				return fmt.Errorf("invalid %s response", kind)
 			}
 			if err := emit(resp.namedCacheResponse); err != nil {
 				return err
@@ -107,7 +98,7 @@ func (m *streamManagerV1) streamResponses(ctx context.Context, req *pb1.ProxyReq
 }
 
 func (bc *baseClient[K, V]) queryEntries(ctx context.Context, filter, comparator []byte, emit func([]byte, []byte) error) error {
-	if err := ctx.Err(); err != nil {
+	if err := context.Cause(ctx); err != nil {
 		return err
 	}
 	if bc.getProtocolVersion() > 0 {
@@ -123,7 +114,7 @@ func (bc *baseClient[K, V]) queryEntries(ctx context.Context, filter, comparator
 	for {
 		entry, err := client.Recv()
 		if err == io.EOF {
-			return ctx.Err()
+			return context.Cause(ctx)
 		}
 		if err != nil {
 			return err
@@ -147,7 +138,7 @@ func ReconcileEntries[K comparable, V any](ctx context.Context, source NamedMap[
 	if cancel != nil {
 		defer cancel()
 	}
-	if err := ctx.Err(); err != nil {
+	if err := context.Cause(ctx); err != nil {
 		return nil, err
 	}
 	switch predicate.(type) {
@@ -205,7 +196,7 @@ type repairPlan[K comparable] struct {
 func (bc *baseClient[K, V]) reconciliationKeys(ctx context.Context, keys []K) (*repairPlan[K], error) {
 	plan := &repairPlan[K]{want: make(map[string]K, len(keys)), order: make([]string, 0, len(keys)), restrict: true}
 	for _, key := range keys {
-		if err := ctx.Err(); err != nil {
+		if err := context.Cause(ctx); err != nil {
 			return nil, err
 		}
 		data, err := bc.keySerializer.Serialize(key)
@@ -253,7 +244,7 @@ func (bc *baseClient[K, V]) readRepairs(ctx context.Context, predicate *viewPred
 	const batchSize = 256
 	order := plan.order
 	for len(order) > 0 {
-		if err := ctx.Err(); err != nil {
+		if err := context.Cause(ctx); err != nil {
 			return err
 		}
 		n := len(order)
@@ -277,7 +268,7 @@ func (bc *baseClient[K, V]) readRepairs(ctx context.Context, predicate *viewPred
 			pending[raw] = true
 		}
 		err := query(ctx, frame, func(k, v []byte) error {
-			if err := ctx.Err(); err != nil {
+			if err := context.Cause(ctx); err != nil {
 				return err
 			}
 			if len(k) == 0 || len(v) == 0 {
@@ -305,5 +296,5 @@ func (bc *baseClient[K, V]) readRepairs(ctx context.Context, predicate *viewPred
 		}
 		order = order[n:]
 	}
-	return ctx.Err()
+	return context.Cause(ctx)
 }

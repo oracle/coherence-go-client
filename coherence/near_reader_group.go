@@ -164,7 +164,7 @@ func (bc *baseClient[K, V]) detachReader(listener MapListener[K, V]) {
 			ctx, cancel := context.WithTimeout(context.Background(), bc.session.GetRequestTimeout())
 			defer cancel()
 			var op *pendingAck
-			op, err = bc.sendListener(group, listener, false, wire.lite)
+			op, err = bc.sendListener(ctx, group, listener, false, wire.lite)
 			if err == nil {
 				err = op.wait(ctx)
 			}
