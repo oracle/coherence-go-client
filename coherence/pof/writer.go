@@ -16,10 +16,11 @@ import (
 )
 
 type writer struct {
-	codec    *Codec
-	unbound  bool
-	controls *Codec
-	data     []byte
+	identities map[*UserType]int32
+	codec      *Codec
+	unbound    bool
+	controls   *Codec
+	data       []byte
 	budget
 }
 
@@ -169,18 +170,13 @@ func (w *writer) element(v any, depth int, declared UniformType) error {
 			return err
 		}
 		w.packed(int64(id))
+	case *UserType:
+		return w.graphRecord(x, depth)
 	case UserType:
-		if !w.unbound || x.TypeID < 1000 {
-			return fmt.Errorf("%w: unbound record requires Encode and an application type ID", ErrUnsupported)
+		if w.identities != nil {
+			return fmt.Errorf("%w: graph records must be pointers", ErrUnsupported)
 		}
-		if len(x.Fields) > w.remaining {
-			return errLimit
-		}
-		obj := object{typeID: x.TypeID, version: x.Version, fields: make([]property, len(x.Fields))}
-		for i, f := range x.Fields {
-			obj.fields[i] = property{f.Index, f.Value}
-		}
-		return w.object(obj, depth)
+		return w.userType(x, depth)
 	case Binary:
 		if err := w.size(len(x)); err != nil {
 			return err
@@ -309,4 +305,18 @@ func (w *writer) object(x object, depth int) error {
 	w.data = append(w.data, x.evolution.raw...)
 	w.packed(-1)
 	return nil
+}
+
+func (w *writer) userType(x UserType, depth int) error {
+	if !w.unbound || x.TypeID < 1000 {
+		return fmt.Errorf("%w: unbound record requires Encode and an application type ID", ErrUnsupported)
+	}
+	if len(x.Fields) > w.remaining {
+		return errLimit
+	}
+	obj := object{typeID: x.TypeID, version: x.Version, fields: make([]property, len(x.Fields))}
+	for i, f := range x.Fields {
+		obj.fields[i] = property{f.Index, f.Value}
+	}
+	return w.object(obj, depth)
 }

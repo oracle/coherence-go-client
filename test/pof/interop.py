@@ -134,7 +134,7 @@ def main():
         src = s2.MAIN / "java/grpc/client/interop"
         recovery = src / "recovery"
         cp = s2.compile_fixture(deps, temp, [
-            HERE / "RecorderFixtures.java", HERE / "PortableMessagingPeer.java",
+            HERE / "ReferenceFixtures.java", HERE / "RecorderFixtures.java", HERE / "PortableMessagingPeer.java",
             src / "PortableFixtures.java", recovery / "InteropBarriers.java",
             recovery / "InteropReferenceCache.java", recovery / "RecoveryCommands.java",
             JAVA / "SnapshotBarrier.java", HERE / "KeyPeer.java", HERE / "AssociationFixtures.java",
@@ -147,6 +147,10 @@ def main():
         if controls != (HERE.parents[1] / "coherence/testdata/extend.hex").read_bytes():
             raise ValueError("Java event, index or priority controls changed")
         print("Verified Java event, index and priority controls", file=sys.stderr)
+        references = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.ReferenceFixtures"])
+        if references != (HERE / "testdata/references.hex").read_bytes():
+            raise ValueError("Java reference fixtures changed")
+        print("Verified Java reference fixtures", file=sys.stderr)
         records = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.RecorderFixtures"])
         if records != (HERE / "testdata/recorder.hex").read_bytes():
             raise ValueError("Java recorder fixtures changed")

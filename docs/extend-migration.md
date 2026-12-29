@@ -125,3 +125,10 @@ Keep projections read-only because there is no general inverse.
   [Messaging capabilities](../README.md#messaging-capabilities) are
   tested against Java peers. Their scope is independent of Extend cache
   compatibility.
+
+## Reference-enabled records
+
+For a reference-enabled POF peer, [EncodeGraph and DecodeGraph](../coherence/pof/graph.go)
+preserve shared and cyclic references between unbound application records.
+Use an independent identity table per frame. The default typed codecs still
+reject references. See [the Java examples](../test/pof/README.md#references-between-application-records).

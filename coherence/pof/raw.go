@@ -27,7 +27,13 @@ func NewRawValue(frame []byte) (RawValue, error) {
 	if len(frame) == 0 || frame[0] != fmtExt {
 		return RawValue{}, errFraming
 	}
-	if _, err := readRoot(frame[1:], nil, true); err != nil {
+	var err error
+	if len(frame) > 1 && frame[1] == identityMarker {
+		_, err = readGraph(frame, true)
+	} else {
+		_, err = readRoot(frame[1:], nil, true)
+	}
+	if err != nil {
 		return RawValue{}, err
 	}
 	return RawValue{frame: bytes.Clone(frame)}, nil
