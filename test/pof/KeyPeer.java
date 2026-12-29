@@ -56,6 +56,17 @@ public final class KeyPeer {
         var barrier = new SnapshotBarrier();
         LiveMemberFixture.run((factory, line) -> {
             String[] fields = line.split(" ");
+            if ("expiry".equals(fields[0]) && fields.length == 2
+                    && fields[1].matches("(pof|java)-ttl-[a-f0-9-]+")) {
+                NamedCache<?, ?> cache = factory.ensureCache(fields[1], KeyPeer.class.getClassLoader());
+                Serializer serializer = cache.getCacheService().getSerializer();
+                StringBuilder expected = new StringBuilder("INTEROP EXPIRY");
+                for (Object value : new Object[]{null, 42, 43, account("42"), account("43")}) {
+                    Binary frame = ExternalizableHelper.toBinary(value, serializer);
+                    expected.append(' ').append(HexFormat.of().formatHex(frame.toByteArray()));
+                }
+                return expected.toString();
+            }
             if ("route".equals(fields[0]) && fields.length == 4
                     && fields[1].matches("(pof|java)-assoc-[a-f0-9-]+")) {
                 return route(factory.ensureCache(fields[1], KeyPeer.class.getClassLoader()), fields);

@@ -56,6 +56,9 @@ const (
 	// the Coherence log level: 1 -> 5 (ERROR -> ALL)
 	envLogLevel = "COHERENCE_LOG_LEVEL"
 
+	// ExpiryNever requests an entry without time-based expiration.
+	ExpiryNever = -time.Millisecond
+
 	// Integer.MAX_VALUE on Java
 	integerMaxValue = 2147483647
 
@@ -71,6 +74,10 @@ var (
 	// ErrBulkExpiryUnsupported indicates that a nonzero PutAllWithExpiry
 	// request was rejected locally before sending any entries.
 	ErrBulkExpiryUnsupported = errors.New("this Coherence cluster version does not support PutAllWithExpiry")
+
+	// ErrConditionalExpiryUnsupported indicates that PutIfAbsentWithExpiry
+	// cannot set a nonzero expiry reliably on this protocol.
+	ErrConditionalExpiryUnsupported = errors.New("this Coherence cluster version does not support PutIfAbsentWithExpiry")
 
 	// ErrDestroyed indicates that the NamedMap or NamedCache has been destroyed and can no-longer be used.
 	ErrDestroyed = errors.New("the NamedMap or NamedCache has been destroyed and is not usable")
@@ -979,6 +986,15 @@ func (bc *baseClient[K, V]) streamInvokeAll(ctx context.Context, agent []byte, k
 	return receiveEntries(ctx, stream.Recv, emit)
 }
 
+// Both v0 requests carry a single signed millisecond value. Never
+// truncate a positive duration to zero (the cache configuration default).
+func checkCacheExpiry(ttl time.Duration) error {
+	if ttl < ExpiryNever || ttl%time.Millisecond != 0 || ttl.Milliseconds() > integerMaxValue {
+		return fmt.Errorf("expiry must be ExpiryNever or whole milliseconds from 0 to %d", integerMaxValue)
+	}
+	return nil
+}
+
 // executePutAll executes the PutAll operation against a baseClient.
 func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V], entries map[K]V, ttl time.Duration) error {
 	newCtx, cancel := bc.session.ensureContext(ctx)
@@ -996,13 +1012,14 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 		return err
 	}
 
-	if ttl != 0 {
-		if bc.session.GetProtocolVersion() == 0 {
-			return ErrBulkExpiryUnsupported
-		}
+	if ttl != 0 && bc.session.GetProtocolVersion() > 0 {
 		// oracle/coherence#234: Complete and containsKey can both succeed
 		// while the proxy has stored null for every key in the request.
 		return fmt.Errorf("%w: affected v1 proxies can store null values", ErrBulkExpiryUnsupported)
+	}
+
+	if err := checkCacheExpiry(ttl); err != nil {
+		return err
 	}
 
 	// Associate the actual request frames with their keys for v0 refresh.
@@ -1052,7 +1069,7 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 			return err
 		}
 	} else {
-		putAllRequest := pb.PutAllRequest{Entry: e, Cache: bc.name, Format: bc.format, Scope: bc.sessionOpts.Scope}
+		putAllRequest := pb.PutAllRequest{Entry: e, Ttl: ttl.Milliseconds(), Cache: bc.name, Format: bc.format, Scope: bc.sessionOpts.Scope}
 
 		_, err = bc.client.PutAll(newCtx, &putAllRequest)
 		if err != nil {
@@ -1070,7 +1087,7 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 }
 
 // executePutIfAbsent executes the PutIfAbsent operation against a baseClient.
-func executePutIfAbsent[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K, value V) (*V, error) {
+func executePutIfAbsent[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K, value V, ttl time.Duration) (*V, error) {
 	newCtx, cancel := bc.session.ensureContext(ctx)
 	if cancel != nil {
 		defer cancel()
@@ -1088,6 +1105,13 @@ func executePutIfAbsent[K comparable, V any](ctx context.Context, bc *baseClient
 		return zeroValue, err
 	}
 
+	// oracle/coherence#235: affected proxies ignore the supplied TTL.
+	if ttl != 0 && bc.session.GetProtocolVersion() > 0 {
+		return nil, ErrConditionalExpiryUnsupported
+	}
+	if err := checkCacheExpiry(ttl); err != nil {
+		return nil, err
+	}
 	binKey, err = bc.keySerializer.Serialize(key)
 	if err != nil {
 		return zeroValue, err
@@ -1106,7 +1130,7 @@ func executePutIfAbsent[K comparable, V any](ctx context.Context, bc *baseClient
 		}
 		result = ensureBytesValue(bytesResult)
 	} else {
-		putIfAbsentRequest := pb.PutIfAbsentRequest{Key: binKey, Value: binValue, Cache: bc.name, Format: bc.format,
+		putIfAbsentRequest := pb.PutIfAbsentRequest{Key: binKey, Ttl: ttl.Milliseconds(), Value: binValue, Cache: bc.name, Format: bc.format,
 			Scope: bc.sessionOpts.Scope}
 
 		result, err = bc.client.PutIfAbsent(newCtx, &putIfAbsentRequest)

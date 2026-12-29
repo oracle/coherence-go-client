@@ -142,13 +142,18 @@ type NamedMap[K comparable, V any] interface {
 	// PutAll copies all the mappings from the specified map to the NamedMap.
 	PutAll(ctx context.Context, entries map[K]V) error
 
-	// PutAllWithExpiry behaves like PutAll for zero ttl. For nonzero ttl it
-	// returns [ErrBulkExpiryUnsupported] or an error wrapping it before writing.
+	// PutAllWithExpiry sets one expiry for all entries on v0. Zero uses
+	// PutAll semantics. On v1 a nonzero ttl returns [ErrBulkExpiryUnsupported]
+	// or an error wrapping it before writing. See [NamedCacheClient.PutAllWithExpiry].
 	PutAllWithExpiry(ctx context.Context, entries map[K]V, ttl time.Duration) error
 
 	// PutIfAbsent adds the specified mapping if the key is not already associated with a value in the NamedMap.
-	// Error will be equal to coherence. V will be nil if there was no previous value.
+	// V will be nil if there was no previous value.
 	PutIfAbsent(ctx context.Context, key K, value V) (*V, error)
+
+	// PutIfAbsentWithExpiry sets the expiry only for an inserted value.
+	// See [NamedCacheClient.PutIfAbsentWithExpiry] for supported durations and protocols.
+	PutIfAbsentWithExpiry(ctx context.Context, key K, value V, ttl time.Duration) (*V, error)
 
 	// Remove removes the mapping for a key from the NamedMap if it is present and returns the previously
 	// mapped value, if any. V will be nil if there was no previous value.
