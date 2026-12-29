@@ -188,6 +188,7 @@ func ReconcileEntries[K comparable, V any](ctx context.Context, source NamedMap[
 }
 
 type repairPlan[K comparable] struct {
+	keysOnly bool
 	want     map[string]K
 	order    []string
 	restrict bool
@@ -271,7 +272,7 @@ func (bc *baseClient[K, V]) readRepairs(ctx context.Context, predicate *viewPred
 			if err := context.Cause(ctx); err != nil {
 				return err
 			}
-			if len(k) == 0 || len(v) == 0 {
+			if len(k) == 0 || (!plan.keysOnly && len(v) == 0) {
 				return errors.New("missing reconciliation key or value")
 			}
 			_, raw, err := bc.viewKey(string(k))

@@ -821,6 +821,27 @@ with string keys and int32 values:
 	    fmt.Println(value)
 	}
 
+Use [NewContinuousKeySet] if only membership matters. For example:
+
+	keys, err := coherence.NewContinuousKeySet(ctx, cache,
+	    filters.Greater(extractors.Identity[int32](), 10))
+	if err != nil {
+	    return err
+	}
+	defer keys.Close()
+	matches, err := keys.Snapshot()
+	if err != nil {
+	    return err
+	}
+	fmt.Println(matches)
+
+This view uses two lite subscriptions for inserts, updates crossing the
+predicate boundary and deletes. It scans and repairs using filtered key
+queries. It neither reads nor decodes source values. Its resident byte
+limit counts the encoded keys. [ContinuousKeySet.Snapshot] returns an
+unordered detached slice so distinct POF keys need not be converted to a
+Go map. Use [ContinuousKeySet.ContainsKey] to test wire key membership.
+
 Views support comparisons, ranges, set membership, Like, Regex, Present,
 Contains, ContainsAny, ContainsAll and logical combinations. Use identity,
 a property or a chain of properties on the value or key. Direct Pof extractors
@@ -840,7 +861,7 @@ idempotent and leaves the source and other views usable. Releasing or
 destroying the source, or closing the session, closes its views. A new cache
 with the same name requires a new view.
 
-After startup the worker applies full updates and removals locally. It
+After startup the worker applies full updates or membership changes locally. It
 rechecks ambiguous changes against the backing query. Readers keep the last
 committed row until a clean result is available. Repairs reuse the predicate
 in groups of up to 256 distinct keys under one deadline. Stable POF keys

@@ -116,6 +116,7 @@ func (c *ContinuousQueryCache[K, V]) startGeneration() *viewGeneration[K, V] {
 	g := &viewGeneration[K, V]{view: c, wake: make(chan struct{}, 1), dirty: make(map[string]viewChange)}
 	g.ctx, g.cancel = context.WithCancelCause(c.life)
 	g.stream.bc = c.bc
+	g.stream.keysOnly = c.options.keysOnly
 	for i := range g.stream.groups {
 		g.stream.groups[i].filterID = nextFilterID()
 	}
@@ -325,7 +326,7 @@ func (bc *baseClient[K, V]) viewKey(raw string) (K, string, error) {
 
 func (g *viewGeneration[K, V]) collect(stage *viewImage, k string, rawValue []byte) error {
 	c := g.view
-	if len(rawValue) == 0 {
+	if !c.options.keysOnly && len(rawValue) == 0 {
 		return errors.New("missing view entry value")
 	}
 	if _, exists := stage.rows[k]; exists {
@@ -341,8 +342,10 @@ func (g *viewGeneration[K, V]) collect(stage *viewImage, k string, rawValue []by
 			return err
 		}
 	}
-	if _, err := c.bc.valueSerializer.Deserialize(rawValue); err != nil {
-		return err
+	if !c.options.keysOnly {
+		if _, err := c.bc.valueSerializer.Deserialize(rawValue); err != nil {
+			return err
+		}
 	}
 	stage.rows[k] = string(rawValue)
 	stage.bytes += len(k) + len(rawValue)
@@ -363,6 +366,7 @@ func (g *viewGeneration[K, V]) repair(ctx context.Context, stage *viewImage, key
 			stage.bytes -= len(k) + len(old)
 		}
 	}
+	plan.keysOnly = c.options.keysOnly
 	return c.bc.readRepairs(ctx, c.predicate, plan, g.stream.query,
 		func(k string, v []byte) error { return g.collect(stage, k, v) })
 }

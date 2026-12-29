@@ -47,6 +47,7 @@ func (o *viewObserver) receive(r *pb.NamedCacheResponse) {
 }
 
 type viewStream[K comparable, V any] struct {
+	keysOnly   bool
 	bc         *baseClient[K, V]
 	legacy     *mapEventManager[K, V]
 	manager    *streamManagerV1
@@ -89,16 +90,20 @@ func (s *viewStream[K, V]) open(ctx context.Context, source NamedMap[K, V], obse
 }
 
 func (s *viewStream[K, V]) subscribe(ctx context.Context, predicate filters.Filter) error {
+	add := filters.MaskInserted | filters.MaskUpdatedEntered
+	if !s.keysOnly {
+		add |= filters.MaskUpdatedWithin
+	}
 	for i, mask := range []filters.MapEventMask{
 		filters.MaskDeleted | filters.MaskUpdatedLeft,
-		filters.MaskInserted | filters.MaskUpdatedEntered | filters.MaskUpdatedWithin,
+		add,
 	} {
 		frame, err := s.bc.session.serializeControl(filters.NewEventFilter(mask, predicate))
 		if err != nil {
 			return err
 		}
 		g := &s.groups[i]
-		g.filter, g.lite = frame, i == 0
+		g.filter, g.lite = frame, i == 0 || s.keysOnly
 		if err = s.change(ctx, g, true); err != nil {
 			return fmt.Errorf("subscribe view mask %#x: %w", int(mask), err)
 		}
@@ -149,6 +154,9 @@ func (s *viewStream[K, V]) close() {
 }
 
 func (s *viewStream[K, V]) query(ctx context.Context, frame []byte, emit func([]byte, []byte) error) error {
+	if s.keysOnly {
+		return s.bc.queryScalar(ctx, s.manager, pb.NamedCacheRequestType_QueryKeys, frame, nil, emit)
+	}
 	if s.manager != nil {
 		return s.manager.queryEntries(ctx, s.bc.name, frame, nil, emit)
 	}

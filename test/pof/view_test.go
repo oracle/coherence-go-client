@@ -25,6 +25,7 @@ import (
 	v1 "github.com/oracle/coherence-go-client/v2/proto/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 // The test controls exactly when rows, competing writes and terminal
@@ -37,6 +38,7 @@ type viewProxy struct {
 }
 
 type viewCall struct {
+	keysOnly bool
 	stream   v1.ProxyService_SubChannelServer
 	id       int64
 	filter   []byte
@@ -82,7 +84,8 @@ func (p *viewProxy) SubChannel(stream v1.ProxyService_SubChannelServer) error {
 				}
 				continue
 			}
-		case v1.NamedCacheRequestType_QueryEntries:
+		case v1.NamedCacheRequestType_QueryEntries, v1.NamedCacheRequestType_QueryKeys:
+			c.keysOnly = op.Type == v1.NamedCacheRequestType_QueryKeys
 			if p.interrupt.Swap(false) {
 				return nil
 			}
@@ -181,7 +184,7 @@ func (p *viewProxy) subscription(t *testing.T, mask int) viewCall {
 	t.Helper()
 	c := p.next(t)
 	var filter struct{ Mask int }
-	if c.listener == nil || c.listener.Lite != (mask == 0x14) || json.Unmarshal(c.filter[1:], &filter) != nil || filter.Mask != mask {
+	if c.listener == nil || c.listener.Lite != (mask == 0x14 || mask == 0x09) || json.Unmarshal(c.filter[1:], &filter) != nil || filter.Mask != mask {
 		t.Fatalf("expected subscription %#x, got %q", mask, c.filter)
 	}
 	return c
@@ -416,4 +419,133 @@ func TestViewCapacity(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (c viewCall) key(t *testing.T, key string) {
+	t.Helper()
+	if !c.keysOnly {
+		t.Fatal("keys-only view requested entries")
+	}
+	msg, err := anypb.New(wrapperspb.Bytes([]byte("\x15" + strconv.Quote(key))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = sendCacheResponse(c.stream, c.id, &v1.NamedCacheResponse{CacheId: 1, Message: msg}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestKeyViewBootstrap(t *testing.T) {
+	p, s := startViewProxy(t)
+	m, err := coherence.GetNamedMap[string, int32](s, "keys")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	type result struct {
+		view *coherence.ContinuousKeySet[string, int32]
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		view, e := coherence.NewContinuousKeySet(ctx, m, aboveTen(), coherence.WithViewDirtyKeys(257))
+		done <- result{view, e}
+	}()
+	remove := p.subscription(t, 0x14)
+	remove.ack(t)
+	enter := p.subscription(t, 0x09)
+	enter.ack(t)
+	scan, _ := p.query(t, 0)
+	scan.key(t, "gone")
+	remove.update(t, "gone", "")
+	for i := range 256 {
+		enter.update(t, strconv.Itoa(i), "")
+	}
+	scan.ack(t)
+	first, keys := p.query(t, 256)
+	first.key(t, keys[0])
+	first.ack(t)
+	second, _ := p.query(t, 1)
+	if !second.keysOnly {
+		t.Fatal("repair requested values")
+	}
+	enter.update(t, keys[0], "")
+	second.ack(t)
+	last, again := p.query(t, 1)
+	if again[0] != keys[0] {
+		t.Fatalf("wrong restricted repair %v", again)
+	}
+	last.key(t, keys[0])
+	select {
+	case <-done:
+		t.Fatal("published partial repair")
+	default:
+	}
+	last.ack(t)
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		defer r.view.Close()
+		got, e := r.view.Snapshot()
+		if e != nil || len(got) != 1 || got[0] != keys[0] || r.view.Status().Bytes != len(keys[0])+3 {
+			t.Fatalf("%v %v %+v", got, e, r.view.Status())
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
+func TestKeyViewIsolation(t *testing.T) {
+	p, s := startViewProxy(t)
+	m, err := coherence.GetNamedMap[string, int32](s, "siblings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	values := createView(ctx, m, aboveTen())
+	_, _, scan := p.scan(t)
+	scan.row(t, "a", "12")
+	scan.ack(t)
+	r := <-values
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	defer r.view.Close()
+	open := func(reject bool) {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() {
+			keys, e := coherence.NewContinuousKeySet(ctx, m, aboveTen())
+			if keys != nil {
+				keys.Close()
+			}
+			done <- e
+		}()
+		p.subscription(t, 0x14).ack(t)
+		p.subscription(t, 0x09).ack(t)
+		q, _ := p.query(t, 0)
+		q.key(t, "b")
+		if reject {
+			q.reject(t)
+		} else {
+			q.ack(t)
+		}
+		select {
+		case e := <-done:
+			if (e != nil) != reject || errors.Is(e, context.DeadlineExceeded) {
+				t.Fatalf("reject %v: %v", reject, e)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		if got, e := r.view.Snapshot(); e != nil || !maps.Equal(got, map[string]int32{"a": 12}) {
+			t.Fatalf("sibling %v %v", got, e)
+		}
+	}
+	open(true)
+	open(false)
 }
