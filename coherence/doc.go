@@ -1038,7 +1038,7 @@ resident entries on insert or update and removes them on delete or expiry.
 It accepts a TTL alone.
 
 Choose [ListenAllInvalidate] in JSON or POF sessions to evict on every
-observed change. POF requires this explicit strategy. The next
+observed change. POF requires an invalidating strategy. The next
 read fetches the value from the server. This strategy requests key-only
 events and ignores values even when another listener requires them.
 
@@ -1053,7 +1053,16 @@ events and ignores values even when another listener requires them.
 	}
 	defer customers.Release()
 
-For [ListenAllInvalidate], set either HighUnits or HighUnitsMemory to a
+For sparse access to a busy cache, [ListenPresent] subscribes to each
+key before its first cacheable read. [ListenAuto] currently selects
+[ListenPresent]. Both work on maps, caches and independent readers.
+Hits share the acknowledged subscription. Eviction, local expiry and
+unsuccessful fills release unused subscriptions asynchronously. A
+rejected subscription fails the read. A cold bulk read may require
+many registration round trips, all under the same request deadline.
+Use [ListenAllInvalidate] when covering most keys or warming large batches.
+
+For all invalidating strategies, set either HighUnits or HighUnitsMemory to a
 positive value. TTL is optional. HighUnitsMemory counts the encoded key and
 value bytes, including format markers. It excludes Go object overhead.
 Oversized entries bypass admission.
@@ -1109,7 +1118,7 @@ objects. Mutating a returned map, slice or pointer does not update the cache.
 
 SizeBytes reports the same charge used for admission. [ListenAll] estimates
 inline entry storage, string key and value data, and owned value frames.
-[ListenAllInvalidate] uses the encoded key and value lengths. Neither budget
+Invalidating strategies use the encoded key and value lengths. Neither budget
 includes indexes, allocator overhead, in-flight work or caller-owned results.
 
 The above can be specified by passing [NearCacheOptions] within [WithNearCache] when creating a [NamedMap] or [NamedCache].

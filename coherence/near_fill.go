@@ -69,6 +69,7 @@ func (bc *baseClient[K, V]) reserveNear(stream *listenerStream, key K, life cont
 		}
 		if cache.activeFills >= maxNearFills {
 			delete(cache.fills, key)
+			cache.unwatchIdle(key)
 			return
 		}
 		fill = &nearFill[V]{stream: stream}
@@ -103,6 +104,7 @@ func (bc *baseClient[K, V]) finishNear(ctx context.Context, key K, fill *nearFil
 	if success && fill.value != nil && ctx.Err() == nil && bc.listenerActive() && r.stream == fill.stream && r.availableLocked() {
 		cache.putLocked(key, fill.value, fill.frame, fill.keySize, cache.options.TTL)
 	}
+	cache.unwatchIdle(key)
 }
 
 // Preserve ListenAll's refresh of resident entries, but revoke a pending

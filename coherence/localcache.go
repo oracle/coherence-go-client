@@ -62,7 +62,7 @@ type CacheStats interface {
 	GetCacheExpiresDuration() time.Duration // the duration of all expires
 	GetCacheEntriesExpired() int64          // the actual number of cache entries that were expired
 	Size() int                              // the number of entries in the near cache
-	SizeBytes() int64                       // resident framed bytes for ListenAllInvalidate, estimated entry bytes for ListenAll
+	SizeBytes() int64                       // resident framed bytes for invalidation, estimated entry bytes for ListenAll
 	ResetStats()                            // reset the stats for the near cache, not including Size() or SizeBytes()
 }
 
@@ -74,6 +74,7 @@ type localCacheImpl[K comparable, V any] struct {
 	fills               map[K]*nearFill[V]
 	activeFills         int
 	reader              *readerMember[K]
+	present             *presentKeys[K]
 	disabled            bool
 	inline              bool
 	keySerializer       Serializer[K]
@@ -195,6 +196,7 @@ func (l *localCacheImpl[K, V]) putLocked(key K, value *V, frame []byte, keySize 
 	if ttl > 0 {
 		entry.expiresAt = time.Now().Add(ttl)
 		heap.Push(&l.expiries, entry)
+		l.scheduleExpiry()
 	}
 	if l.options.HighUnits > 0 || l.options.HighUnitsMemory > 0 {
 		entry.recency = l.lru.PushBack(entry)
@@ -283,6 +285,7 @@ func (l *localCacheImpl[K, V]) evict(key K) *localCacheEntry[K, V] {
 	l.Lock()
 	defer l.Unlock()
 	delete(l.fills, key)
+	l.unwatchIdle(key)
 	l.expireEntries()
 	e := l.data[key]
 	if e != nil {
@@ -302,6 +305,7 @@ func (l *localCacheImpl[K, V]) unlink(e *localCacheEntry[K, V]) {
 		heap.Remove(&l.expiries, e.expiryIndex)
 	}
 	delete(l.data, e.key)
+	l.unwatchIdle(e.key)
 	l.cacheMemory -= e.charge
 }
 
@@ -315,7 +319,7 @@ func (l *localCacheImpl[K, V]) Size() int {
 	return len(l.data)
 }
 
-// SizeBytes returns resident framed bytes for ListenAllInvalidate, estimated entry bytes for ListenAll.
+// SizeBytes returns resident framed bytes for invalidation, estimated entry bytes for ListenAll.
 func (l *localCacheImpl[K, V]) SizeBytes() int64 {
 	l.Lock()
 	defer l.Unlock()
@@ -341,6 +345,14 @@ func (l *localCacheImpl[K, V]) clearLocked() {
 	clear(l.fills)
 	l.data = make(map[K]*localCacheEntry[K, V], 0)
 	l.expiries = nil
+	if p := l.present; p != nil {
+		if p.timer != nil && p.timer.Stop() {
+			p.timer = nil
+		}
+		for key := range p.watches {
+			l.unwatchIdle(key)
+		}
+	}
 	l.lru.Init()
 	l.cacheMemory = 0
 }

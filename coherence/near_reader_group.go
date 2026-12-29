@@ -151,33 +151,54 @@ func (bc *baseClient[K, V]) detachReader(listener MapListener[K, V]) {
 	set := bc.listeners.set
 	detach := func() {
 		defer func() { <-set.changes }()
-		if !bc.listenerActive() || bc.session.IsClosed() {
-			return
-		}
-		group, _, _ := bc.prepareListener(listener, nil, defaultFilter, removeListener, nil)
-		if group == nil {
-			return
-		}
-		wire := set.routes[group.selector()]
-		var err error
-		if wire != nil && wire.members == 1 && set.recovery.available() {
-			ctx, cancel := context.WithTimeout(context.Background(), bc.session.GetRequestTimeout())
-			defer cancel()
-			var op *pendingAck
-			op, err = bc.sendListener(ctx, group, listener, false, wire.lite)
-			if err == nil {
-				err = op.wait(ctx)
-			}
-		}
-		_, _ = bc.finishListener(context.Background(), group, listener, nil, defaultFilter, false, false, nil)
-		if err != nil {
-			set.recovery.disconnect()
-		}
+		bc.detachMaintenance(listener, nil)
 	}
 	select {
 	case set.changes <- struct{}{}:
 		detach()
 	default:
 		go func() { set.changes <- struct{}{}; detach() }()
+	}
+}
+
+// Caller owns the subscription change token. Always forget the local
+// maintenance route. A failed unsubscribe recovers surviving routes.
+func (bc *baseClient[K, V]) detachMaintenance(listener MapListener[K, V], key *K) {
+	set := bc.listeners.set
+	if !bc.listenerActive() || bc.session.IsClosed() {
+		return
+	}
+	// Use the exact group retained at registration. An application POF
+	// writer may now fail or be unavailable during asynchronous cleanup.
+	r := bc.listeners
+	r.mu.Lock()
+	group := r.filters[defaultFilter]
+	if key != nil {
+		group = r.keys[*key]
+	}
+	if group == nil {
+		r.mu.Unlock()
+		return
+	}
+	if _, active := group.listeners[listener]; !active || len(group.listeners) > 1 {
+		delete(group.listeners, listener)
+		r.mu.Unlock()
+		return
+	}
+	r.mu.Unlock()
+	wire := set.routes[group.selector()]
+	var err error
+	if wire != nil && wire.members == 1 && set.recovery.available() {
+		ctx, cancel := context.WithTimeout(context.Background(), bc.session.GetRequestTimeout())
+		defer cancel()
+		var op *pendingAck
+		op, err = bc.sendListener(ctx, group, listener, false, wire.lite)
+		if err == nil {
+			err = op.wait(ctx)
+		}
+	}
+	_, _ = bc.finishListener(context.Background(), group, listener, key, defaultFilter, false, false, nil)
+	if err != nil {
+		set.recovery.disconnect()
 	}
 }

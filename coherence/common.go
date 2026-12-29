@@ -68,6 +68,11 @@ const (
 	// ListenAllInvalidate evicts entries on any observed change in JSON
 	// or POF sessions. Set a positive HighUnits or HighUnitsMemory budget.
 	ListenAllInvalidate InvalidationStrategyType = 1
+	// ListenPresent invalidates only resident keys and keys being filled.
+	// The first fill waits for a per-key lite subscription acknowledgement.
+	ListenPresent InvalidationStrategyType = 2
+	// ListenAuto currently selects ListenPresent, as in C++ Extend.
+	ListenAuto InvalidationStrategyType = 3
 )
 
 var (
@@ -131,12 +136,12 @@ type NearCacheOptions struct {
 	// HighUnits is the maximum number of cache entries to keep in the near cache.
 	HighUnits int64
 
-	// HighUnitsMemory limits encoded key and value bytes for [ListenAllInvalidate].
+	// HighUnitsMemory limits encoded key and value bytes for invalidating strategies.
 	// [ListenAll] uses an estimate of entry memory.
 	HighUnitsMemory int64
 
 	// InvalidationStrategy defaults to [ListenAll]. POF sessions require
-	// explicit [ListenAllInvalidate].
+	// [ListenAllInvalidate], [ListenPresent] or [ListenAuto].
 	InvalidationStrategy InvalidationStrategyType
 
 	// PruneFactor indicates the percentage of the total number of units that will remain
@@ -558,6 +563,9 @@ func getWithDefault[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 	}
 	if fill != nil {
 		defer bc.finishNear(newCtx, key, fill, true)
+		if err = nearCache.watchFill(newCtx, key, fill); err != nil {
+			return zeroValue, err
+		}
 	}
 
 	binKey, err = bc.keySerializer.Serialize(key)
@@ -678,6 +686,13 @@ func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 }
 
 func (bc *baseClient[K, V]) fetchNearBatch(ctx context.Context, binKeys [][]byte, batch nearBatch[K, V], send func(*K, *V) error) error {
+	if bc.nearCache != nil && bc.nearCache.present != nil {
+		for key, fill := range batch.fills {
+			if err := bc.nearCache.watchFill(ctx, key, fill); err != nil {
+				return err
+			}
+		}
+	}
 	return bc.streamGetAll(ctx, binKeys, func(k, v []byte) error {
 		key, err := bc.keySerializer.Deserialize(k)
 		if err != nil {
@@ -1625,6 +1640,10 @@ func getInvalidationStrategyString(strategy InvalidationStrategyType) string {
 		return "ListenAll"
 	case ListenAllInvalidate:
 		return "ListenAllInvalidate"
+	case ListenPresent:
+		return "ListenPresent"
+	case ListenAuto:
+		return "ListenAuto"
 	}
 	return "UNKNOWN"
 }
