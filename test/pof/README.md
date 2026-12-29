@@ -1224,8 +1224,39 @@ versions. [HierarchyFixtures.java](HierarchyFixtures.java) from
 [Python #408](https://github.com/oracle/coherence-py-client/pull/408)
 regenerates [seven frames](testdata/hierarchy.hex) and checks three edited
 frames read directly from the cache. A converting service needs matching Java
-classes and registrations. Automatic class loading and object references
-remain unsupported.
+classes and registrations. Typed hierarchy schemas do not load classes automatically or resolve
+references. Use the separate data-only graph API for references between
+application records.
+
+### References between application records
+
+For a peer configured for reference-enabled POF, use `pof.EncodeGraph`
+with pointers to unbound records. This stores each distinct pointer once.
+Repeated pointers preserve identity, including links to the root.
+
+```go
+root := &pof.UserType{TypeID: 10020}
+child := &pof.UserType{TypeID: 10020}
+root.Fields = []pof.Field{{Index: 1, Value: child}, {Index: 2, Value: child}}
+child.Fields = []pof.Field{{Index: 2, Value: root}}
+frame, err := pof.EncodeGraph(root)
+if err != nil {
+    return err
+}
+copy, err := pof.DecodeGraph(frame)
+```
+
+Each call creates its own identity table. The supported wire form has an
+application record as the root, consecutive record identities beginning
+at one, and references only to records already encountered. Reference
+tracking does not extend to the containers themselves or to cache keys.
+Use a `RawValue` for forwarding. Ordinary registered values, evolution
+suffixes and property splicing retain their existing restrictions. Decode
+the graph, edit it and encode the root again to preserve shared references.
+
+[The Java fixture](ReferenceFixtures.java) uses a dedicated reference-enabled
+context to check shared and equal-but-distinct children, self references and
+back references. It does not enable references on the shared servers.
 
 ### Reproducing the additional Java type fixtures
 

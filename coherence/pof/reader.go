@@ -16,6 +16,7 @@ import (
 )
 
 type reader struct {
+	identities      []*UserType
 	data            []byte
 	codec           *Codec
 	validateOnly    bool
@@ -119,6 +120,8 @@ func (r *reader) element(depth int, declared UniformType) (any, error) {
 		}
 	}
 	switch id {
+	case tIdentity, tReference:
+		return r.graphRecord(id, depth)
 	case vNull:
 		return nil, nil
 	case vFalse, vTrue:
@@ -236,6 +239,9 @@ func (r *reader) element(depth int, declared UniformType) (any, error) {
 	}
 	if id < 0 {
 		return nil, &UnsupportedTypeError{id}
+	}
+	if r.identities != nil {
+		return nil, fmt.Errorf("%w: record without identity", ErrUnsupported)
 	}
 	return r.object(id, depth)
 }
