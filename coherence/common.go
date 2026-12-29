@@ -159,18 +159,17 @@ func WithNearCache(options *NearCacheOptions) func(cacheOptions *CacheOptions) {
 
 // executeClear executes the clear operation against a baseClient.
 func executeClear[K comparable, V any](ctx context.Context, bc *baseClient[K, V]) error {
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	if cancel != nil {
+		defer cancel()
+	}
 	var (
-		err       = bc.ensureClientConnection()
+		err       = bc.ensureClientConnectionContext(newCtx)
 		nearCache = bc.nearCache
 	)
 
 	if err != nil {
 		return err
-	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
 	}
 
 	defer bc.session.fenceNear(bc.name)()
@@ -208,19 +207,18 @@ func unregisterLifecycleListener[K comparable, V any](baseClient *baseClient[K, 
 
 // executeAddIndex executes the add index operation against a baseClient.
 func executeAddIndex[K comparable, V, T, E any](ctx context.Context, bc *baseClient[K, V], extractor extractors.ValueExtractor[T, E], sorted bool, comparator extractors.Comparator[E]) error {
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	if cancel != nil {
+		defer cancel()
+	}
 	var (
 		binExtractor  []byte
 		binComparator []byte
-		err           = bc.ensureClientConnection()
+		err           = bc.ensureClientConnectionContext(newCtx)
 	)
 
 	if err != nil {
 		return err
-	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
 	}
 
 	binExtractor, err = bc.session.serializeControl(extractor)
@@ -247,18 +245,17 @@ func executeAddIndex[K comparable, V, T, E any](ctx context.Context, bc *baseCli
 
 // executeRemoveIndex executes the remove index operation against a baseClient.
 func executeRemoveIndex[K comparable, V, T, E any](ctx context.Context, bc *baseClient[K, V], extractor extractors.ValueExtractor[T, E]) error {
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	if cancel != nil {
+		defer cancel()
+	}
 	var (
 		binExtractor []byte
-		err          = bc.ensureClientConnection()
+		err          = bc.ensureClientConnectionContext(newCtx)
 	)
 
 	if err != nil {
 		return err
-	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
 	}
 
 	binExtractor, err = bc.session.serializeControl(extractor)
@@ -279,17 +276,16 @@ func executeRemoveIndex[K comparable, V, T, E any](ctx context.Context, bc *base
 
 // executeTruncate executes the truncate operation against a baseClient.
 func executeTruncate[K comparable, V any](ctx context.Context, bc *baseClient[K, V]) error {
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	if cancel != nil {
+		defer cancel()
+	}
 	var (
-		err       = bc.ensureClientConnection()
+		err       = bc.ensureClientConnectionContext(newCtx)
 		nearCache = bc.nearCache
 	)
 	if err != nil {
 		return err
-	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
 	}
 
 	defer bc.session.fenceNear(bc.name)()
@@ -362,21 +358,20 @@ func executeRelease[K comparable, V any](bc *baseClient[K, V], nm NamedMap[K, V]
 
 // executeContainsKey executes the containsKey operation against a baseClient.
 func executeContainsKey[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K) (bool, error) {
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	if cancel != nil {
+		defer cancel()
+	}
 	generation := bc.nearGeneration()
 	var (
 		result    *wrapperspb.BoolValue
-		err       = bc.ensureClientConnection()
+		err       = bc.ensureClientConnectionContext(newCtx)
 		binKey    []byte
 		nearCache = bc.nearCache
 	)
 
 	if err != nil {
 		return false, err
-	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
 	}
 
 	// check near cache
@@ -414,18 +409,17 @@ func executeContainsKey[K comparable, V any](ctx context.Context, bc *baseClient
 
 // executeContainsKey executes the containsValue operation against a baseClient.
 func executeContainsValue[K comparable, V any](ctx context.Context, bc *baseClient[K, V], value V) (bool, error) {
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	if cancel != nil {
+		defer cancel()
+	}
 	var (
 		result   *wrapperspb.BoolValue
-		err      = bc.ensureClientConnection()
+		err      = bc.ensureClientConnectionContext(newCtx)
 		binValue []byte
 	)
 	if err != nil {
 		return false, err
-	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
 	}
 
 	binValue, err = bc.valueSerializer.Serialize(value)
@@ -448,19 +442,18 @@ func executeContainsValue[K comparable, V any](ctx context.Context, bc *baseClie
 
 // executeContainsEntry executes the containsEntry operation against a baseClient.
 func executeContainsEntry[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K, value V) (bool, error) {
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	if cancel != nil {
+		defer cancel()
+	}
 	var (
 		result   *wrapperspb.BoolValue
-		err      = bc.ensureClientConnection()
+		err      = bc.ensureClientConnectionContext(newCtx)
 		binKey   []byte
 		binValue []byte
 	)
 	if err != nil {
 		return false, err
-	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
 	}
 
 	binKey, err = bc.keySerializer.Serialize(key)
@@ -488,18 +481,17 @@ func executeContainsEntry[K comparable, V any](ctx context.Context, bc *baseClie
 
 // executeIsEmpty executes the IsEmpty operation against a baseClient.
 func executeIsEmpty[K comparable, V any](ctx context.Context, bc *baseClient[K, V]) (bool, error) {
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	if cancel != nil {
+		defer cancel()
+	}
 	var (
 		result  *wrapperspb.BoolValue
-		err     = bc.ensureClientConnection()
+		err     = bc.ensureClientConnectionContext(newCtx)
 		isEmpty bool
 	)
 	if err != nil {
 		return false, err
-	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
 	}
 
 	if bc.session.GetProtocolVersion() > 0 {
@@ -530,10 +522,14 @@ func executeGetOrDefault[K comparable, V any](ctx context.Context, bc *baseClien
 }
 
 func getWithDefault[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K, fallback *V) (*V, error) {
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	if cancel != nil {
+		defer cancel()
+	}
 	generation := bc.nearGeneration()
 	var (
 		binKey    []byte
-		err       = bc.ensureClientConnectionContext(ctx)
+		err       = bc.ensureClientConnectionContext(newCtx)
 		zeroValue *V
 		nearCache = bc.nearCache
 	)
@@ -542,12 +538,7 @@ func getWithDefault[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 		return zeroValue, err
 	}
 
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
-	}
-
-	if err = newCtx.Err(); err != nil {
+	if err = context.Cause(newCtx); err != nil {
 		return nil, err
 	}
 	if generation != nil && !bc.stableNearKey(key) {
@@ -605,8 +596,8 @@ func getWithDefault[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 func (bc *baseClient[K, V]) getRemote(ctx context.Context, key []byte) (*pb.OptionalValue, error) {
 	if bc.getProtocolVersion() > 0 {
 		value, err := bc.session.v1StreamManagerCache.get(ctx, bc.name, key)
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if context.Cause(ctx) != nil {
+			return nil, context.Cause(ctx)
 		}
 		if err != nil {
 			return nil, err
@@ -628,14 +619,14 @@ func failedStream[T any](failure T) <-chan T {
 // executeGetAll streams hits first. Stage only admitted misses and publish
 // them to the near cache after a clean EOF (v0) or matching Complete (v1).
 func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V], keys []K) <-chan *StreamedEntry[K, V] {
+	ctx, cancel := bc.session.ensureContext(ctx)
 	generation := bc.nearGeneration()
 	if err := bc.ensureClientConnectionContext(ctx); err != nil {
+		if cancel != nil {
+			cancel()
+		}
 		return failedStream(&StreamedEntry[K, V]{Err: err})
 	}
-	if err := ctx.Err(); err != nil {
-		return failedStream(&StreamedEntry[K, V]{Err: err})
-	}
-	ctx, cancel := bc.session.ensureContext(ctx)
 	batch, binKeys, err := bc.prepareNearBatch(generation, keys)
 	if err != nil {
 		batch.finish(ctx, bc, false)
@@ -655,7 +646,7 @@ func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 			case out <- row:
 				return nil
 			case <-ctx.Done():
-				return ctx.Err()
+				return context.Cause(ctx)
 			}
 		}
 		for k, v := range batch.hits {
@@ -707,7 +698,7 @@ func (bc *baseClient[K, V]) fetchNearBatch(ctx context.Context, binKeys [][]byte
 // Retire only this request on cancellation or decode failure. In particular,
 // a stopped consumer must not block the session's listener stream.
 func (bc *baseClient[K, V]) streamGetAll(ctx context.Context, keys [][]byte, emit func([]byte, []byte) error) error {
-	if err := ctx.Err(); err != nil {
+	if err := context.Cause(ctx); err != nil {
 		return err
 	}
 	if bc.getProtocolVersion() > 0 {
@@ -731,7 +722,7 @@ func receiveEntries(ctx context.Context, recv func() (*pb.Entry, error), emit fu
 	for {
 		row, err := recv()
 		if err == io.EOF {
-			return ctx.Err()
+			return context.Cause(ctx)
 		}
 		if err != nil {
 			return err
@@ -754,8 +745,12 @@ func makeStreamedEntry[K comparable, V any](key *K, value *V, err error) *Stream
 }
 
 func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClient[K, V], keys []K, filter filters.Filter, aggr aggregators.Aggregator[R]) (*R, error) {
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	if cancel != nil {
+		defer cancel()
+	}
 	var (
-		err              = bc.ensureClientConnection()
+		err              = bc.ensureClientConnectionContext(newCtx)
 		binKeys          = make([][]byte, 0)
 		binFilter        = make([]byte, 0)
 		binAggregator    []byte
@@ -766,11 +761,6 @@ func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClien
 	)
 	if err != nil {
 		return zeroValue, err
-	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
 	}
 
 	binAggregator, err = bc.session.serializeControl(aggr)
@@ -843,8 +833,12 @@ func ensureKeyOrFilterGrpcV1(binKey []byte, binFilter []byte) *pb1.KeyOrFilter {
 
 // executeInvoke executes the Invoke operation against a baseClient.
 func executeInvoke[K comparable, V any, R any](ctx context.Context, bc *baseClient[K, V], key K, proc processors.Processor) (*R, error) {
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	if cancel != nil {
+		defer cancel()
+	}
 	var (
-		err          = bc.ensureClientConnection()
+		err          = bc.ensureClientConnectionContext(newCtx)
 		binKey       []byte
 		binProcessor []byte
 		result       *wrapperspb.BytesValue
@@ -853,11 +847,6 @@ func executeInvoke[K comparable, V any, R any](ctx context.Context, bc *baseClie
 	)
 	if err != nil {
 		return zeroValue, err
-	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
 	}
 
 	binKey, err = bc.keySerializer.Serialize(key)
@@ -893,6 +882,13 @@ func executeInvoke[K comparable, V any, R any](ctx context.Context, bc *baseClie
 
 // executeInvokeAll executes the InvokeAll operation with filter or keys, against a baseClient.
 func executeInvokeAllFilterOrKeys[K comparable, V any, R any](ctx context.Context, bc *baseClient[K, V], fltr filters.Filter, keys []K, proc processors.Processor) <-chan *StreamedEntry[K, R] {
+	ctx, cancel := bc.session.ensureContext(ctx)
+	fail := func(err error) <-chan *StreamedEntry[K, R] {
+		if cancel != nil {
+			cancel()
+		}
+		return failedStream(&StreamedEntry[K, R]{Err: err})
+	}
 	var (
 		err          = bc.ensureClientConnectionContext(ctx)
 		binFilter    = make([]byte, 0)
@@ -901,26 +897,25 @@ func executeInvokeAllFilterOrKeys[K comparable, V any, R any](ctx context.Contex
 	)
 
 	if err != nil {
-		return failedStream(&StreamedEntry[K, R]{Err: err})
+		return fail(err)
 	}
 
 	if binProcessor, err = bc.session.serializeControl(proc); err != nil {
-		return failedStream(&StreamedEntry[K, R]{Err: err})
+		return fail(err)
 	}
 
 	if fltr != nil {
 		if binFilter, err = bc.session.serializeControl(fltr); err != nil {
-			return failedStream(&StreamedEntry[K, R]{Err: err})
+			return fail(err)
 		}
 	}
 	if len(keys) > 0 {
 		// serialize the array of keys
 		if binKeys, err = serializeKeys[K](bc.keySerializer, keys); err != nil {
-			return failedStream(&StreamedEntry[K, R]{Err: err})
+			return fail(err)
 		}
 	}
 
-	ctx, cancel := bc.session.ensureContext(ctx)
 	out := make(chan *StreamedEntry[K, R], 1)
 	targets := bc.session.nearTargets(bc.name)
 	finish := targets.fence(binKeys...)
@@ -945,7 +940,7 @@ func executeInvokeAllFilterOrKeys[K comparable, V any, R any](ctx context.Contex
 			case out <- makeStreamedEntry(key, value, nil):
 				return nil
 			case <-ctx.Done():
-				return ctx.Err()
+				return context.Cause(ctx)
 			}
 		})
 		// Retire all affected fills before the caller observes the terminal
@@ -959,7 +954,7 @@ func executeInvokeAllFilterOrKeys[K comparable, V any, R any](ctx context.Contex
 }
 
 func (bc *baseClient[K, V]) streamInvokeAll(ctx context.Context, agent []byte, keys [][]byte, filter []byte, emit func([]byte, []byte) error) error {
-	if err := ctx.Err(); err != nil {
+	if err := context.Cause(ctx); err != nil {
 		return err
 	}
 	if !bc.listenerActive() {
@@ -986,9 +981,13 @@ func (bc *baseClient[K, V]) streamInvokeAll(ctx context.Context, agent []byte, k
 
 // executePutAll executes the PutAll operation against a baseClient.
 func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V], entries map[K]V, ttl time.Duration) error {
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	if cancel != nil {
+		defer cancel()
+	}
 	generation := bc.nearGeneration()
 	var (
-		err       = bc.ensureClientConnection()
+		err       = bc.ensureClientConnectionContext(newCtx)
 		binKey    []byte
 		binValue  []byte
 		nearCache = bc.nearCache
@@ -1004,11 +1003,6 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 		// oracle/coherence#234: Complete and containsKey can both succeed
 		// while the proxy has stored null for every key in the request.
 		return fmt.Errorf("%w: affected v1 proxies can store null values", ErrBulkExpiryUnsupported)
-	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
 	}
 
 	// Associate the actual request frames with their keys for v0 refresh.
@@ -1077,8 +1071,12 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 
 // executePutIfAbsent executes the PutIfAbsent operation against a baseClient.
 func executePutIfAbsent[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K, value V) (*V, error) {
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	if cancel != nil {
+		defer cancel()
+	}
 	var (
-		err         = bc.ensureClientConnection()
+		err         = bc.ensureClientConnectionContext(newCtx)
 		bytesResult *[]byte
 		result      *wrapperspb.BytesValue
 		binKey      []byte
@@ -1088,11 +1086,6 @@ func executePutIfAbsent[K comparable, V any](ctx context.Context, bc *baseClient
 
 	if err != nil {
 		return zeroValue, err
-	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
 	}
 
 	binKey, err = bc.keySerializer.Serialize(key)
@@ -1127,13 +1120,17 @@ func executePutIfAbsent[K comparable, V any](ctx context.Context, bc *baseClient
 
 // executePutWithExpiry executes the PutWithExpiry operation against a baseClient.
 func executePutWithExpiry[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K, value V, ttl time.Duration) (*V, error) {
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	if cancel != nil {
+		defer cancel()
+	}
 	generation := bc.nearGeneration()
 	var (
 		result      *wrapperspb.BytesValue
 		bytesResult *[]byte
 		binKey      []byte
 		binValue    []byte
-		err         = bc.ensureClientConnection()
+		err         = bc.ensureClientConnectionContext(newCtx)
 		zeroValue   *V
 		nearCache   = bc.nearCache
 	)
@@ -1145,11 +1142,6 @@ func executePutWithExpiry[K comparable, V any](ctx context.Context, bc *baseClie
 
 	if err != nil {
 		return zeroValue, err
-	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
 	}
 
 	binKey, err = bc.keySerializer.Serialize(key)
@@ -1211,8 +1203,12 @@ func ensureOptionalValue(result *[]byte) *pb.OptionalValue {
 
 // executeRemove executes the Remove operation against a baseClient.
 func executeRemove[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K) (*V, error) {
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	if cancel != nil {
+		defer cancel()
+	}
 	var (
-		err         = bc.ensureClientConnection()
+		err         = bc.ensureClientConnectionContext(newCtx)
 		oldValue    *wrapperspb.BytesValue
 		bytesResult *[]byte
 		binKey      []byte
@@ -1221,11 +1217,6 @@ func executeRemove[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 	)
 	if err != nil {
 		return zeroValue, err
-	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
 	}
 
 	binKey, err = bc.keySerializer.Serialize(key)
@@ -1258,9 +1249,13 @@ func executeRemove[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 
 // executeRemoveMapping executes the RemoveMapping operation against a baseClient.
 func executeRemoveMapping[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K, value V) (bool, error) {
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	if cancel != nil {
+		defer cancel()
+	}
 	var (
 		result    *wrapperspb.BoolValue
-		err       = bc.ensureClientConnection()
+		err       = bc.ensureClientConnectionContext(newCtx)
 		binKey    []byte
 		binValue  []byte
 		nearCache = bc.nearCache
@@ -1269,11 +1264,6 @@ func executeRemoveMapping[K comparable, V any](ctx context.Context, bc *baseClie
 
 	if err != nil {
 		return false, err
-	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
 	}
 
 	binKey, err = bc.keySerializer.Serialize(key)
@@ -1311,8 +1301,12 @@ func executeRemoveMapping[K comparable, V any](ctx context.Context, bc *baseClie
 
 // executeReplace executes the Replace operation against a baseClient.
 func executeReplace[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K, value V) (*V, error) {
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	if cancel != nil {
+		defer cancel()
+	}
 	var (
-		err         = bc.ensureClientConnection()
+		err         = bc.ensureClientConnectionContext(newCtx)
 		oldValue    *wrapperspb.BytesValue
 		binKey      []byte
 		binValue    []byte
@@ -1321,11 +1315,6 @@ func executeReplace[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 	)
 	if err != nil {
 		return zeroValue, err
-	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
 	}
 
 	binKey, err = bc.keySerializer.Serialize(key)
@@ -1359,10 +1348,14 @@ func executeReplace[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 
 // executeReplaceMapping executes the ReplaceMapping operation against a baseClient.
 func executeReplaceMapping[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K, prevValue V, newValue V) (bool, error) {
+	newCtx, cancel := bc.session.ensureContext(ctx)
+	if cancel != nil {
+		defer cancel()
+	}
 	generation := bc.nearGeneration()
 	var (
 		result       *wrapperspb.BoolValue
-		err          = bc.ensureClientConnection()
+		err          = bc.ensureClientConnectionContext(newCtx)
 		binKey       []byte
 		binPrevValue []byte
 		binNewValue  []byte
@@ -1372,11 +1365,6 @@ func executeReplaceMapping[K comparable, V any](ctx context.Context, bc *baseCli
 
 	if err != nil {
 		return false, err
-	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
-	if cancel != nil {
-		defer cancel()
 	}
 
 	binKey, err = bc.keySerializer.Serialize(key)
@@ -1419,14 +1407,13 @@ func executeReplaceMapping[K comparable, V any](ctx context.Context, bc *baseCli
 
 // executeSize executes the size operation against a baseClient.
 func executeSize[K comparable, V any](ctx context.Context, bc *baseClient[K, V]) (int, error) {
-	err := bc.ensureClientConnection()
-	if err != nil {
-		return 0, err
-	}
-
 	newCtx, cancel := bc.session.ensureContext(ctx)
 	if cancel != nil {
 		defer cancel()
+	}
+	err := bc.ensureClientConnectionContext(newCtx)
+	if err != nil {
+		return 0, err
 	}
 
 	if bc.session.GetProtocolVersion() > 0 {
@@ -1449,14 +1436,13 @@ func executeSize[K comparable, V any](ctx context.Context, bc *baseClient[K, V])
 
 // executeIsReady executes the isReady operation against a baseClient.
 func executeIsReady[K comparable, V any](ctx context.Context, bc *baseClient[K, V]) (bool, error) {
-	err := bc.ensureClientConnection()
-	if err != nil {
-		return false, err
-	}
-
 	newCtx, cancel := bc.session.ensureContext(ctx)
 	if cancel != nil {
 		defer cancel()
+	}
+	err := bc.ensureClientConnectionContext(newCtx)
+	if err != nil {
+		return false, err
 	}
 
 	if bc.session.GetProtocolVersion() > 0 {

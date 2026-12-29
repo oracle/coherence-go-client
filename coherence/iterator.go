@@ -69,7 +69,7 @@ func pageChannel[K comparable, V, R any](parent context.Context, bc *baseClient[
 			}
 		})
 		if err == nil {
-			err = ctx.Err()
+			err = context.Cause(ctx)
 		}
 		if err != nil {
 			sendQueryError(ctx, out, err, func(e error) R { return project(nil, nil, e) })
@@ -138,7 +138,7 @@ func (p *pageBuffer) take() []BinaryKeyAndValue {
 func (bc *baseClient[K, V]) walkPages(ctx context.Context, keysOnly bool, yield func(*K, *V) bool) error {
 	var cookie []byte
 	for {
-		if err := ctx.Err(); err != nil {
+		if err := context.Cause(ctx); err != nil {
 			return err
 		}
 		next, err := bc.walkPage(ctx, keysOnly, cookie, yield)
@@ -161,10 +161,10 @@ func (bc *baseClient[K, V]) walkPage(parent context.Context, keysOnly bool, cook
 	for {
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, context.Cause(ctx)
 		case _, open := <-p.ready:
 			if !open {
-				if err := ctx.Err(); err != nil {
+				if err := context.Cause(ctx); err != nil {
 					return nil, err
 				}
 				if p.err != nil {
@@ -177,7 +177,7 @@ func (bc *baseClient[K, V]) walkPage(parent context.Context, keysOnly bool, cook
 			}
 		}
 		for _, r := range p.take() {
-			if err := ctx.Err(); err != nil {
+			if err := context.Cause(ctx); err != nil {
 				return nil, err
 			}
 			key, err := bc.keySerializer.Deserialize(r.Key)
@@ -194,7 +194,7 @@ func (bc *baseClient[K, V]) walkPage(parent context.Context, keysOnly bool, cook
 					return nil, err
 				}
 			}
-			if err := ctx.Err(); err != nil {
+			if err := context.Cause(ctx); err != nil {
 				return nil, err
 			}
 			if !yield(key, value) {
@@ -208,7 +208,7 @@ func (bc *baseClient[K, V]) readPage(ctx context.Context, keysOnly bool, cookie 
 	if err := bc.ensureClientConnectionContext(ctx); err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
+	if err := context.Cause(ctx); err != nil {
 		return err
 	}
 	if bc.getProtocolVersion() > 0 {

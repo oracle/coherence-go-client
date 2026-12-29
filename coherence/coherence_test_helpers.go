@@ -148,7 +148,7 @@ func TestMapListenerRequest(ctx context.Context, session *Session, cache string,
 	if cancel != nil {
 		defer cancel()
 	}
-	op, err := session.v1StreamManagerCache.sendListener(cache, subscribe, keyOrFilter, lite, synchronous, priming, filterID)
+	op, err := session.v1StreamManagerCache.sendListener(ctx, cache, subscribe, keyOrFilter, lite, synchronous, priming, filterID)
 	if err != nil {
 		return err
 	}

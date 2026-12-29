@@ -14,6 +14,10 @@ import (
 )
 
 func (bc *baseClient[K, V]) destroyV1(ctx context.Context) error {
+	ctx, cancel := bc.session.ensureContext(ctx)
+	if cancel != nil {
+		defer cancel()
+	}
 	if err := bc.ensureClientConnectionContext(ctx); err != nil {
 		return err
 	}
@@ -43,7 +47,7 @@ func (m *streamManagerV1) destroyCache(ctx context.Context, name string, owner l
 		return err
 	}
 	m.session.debugConnection("id: %v submit request: Destroy %v", req.Id, req)
-	op, err := m.sendForAck(req)
+	op, err := m.sendForAck(ctx, req, pb.NamedCacheRequestType_Destroy)
 	if err != nil {
 		return err
 	}

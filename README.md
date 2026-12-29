@@ -42,6 +42,17 @@ Building the Java test fixtures for the default Coherence CE `27.01-SNAPSHOT` re
 
 > Note: If you wish to use Go versions < 1.23 you can use v2.0.0 of the client.
 
+#### Cancelling cache operations
+
+For v1 `NamedMap` and `NamedCache` requests, one deadline covers connection readiness,
+waiting for the writer, and the terminal reply. Without a caller deadline the session request timeout applies.
+A request cancelled before dispatch sends nothing. Once a write has started, cancellation or a lost connection
+can leave its outcome unknown. The client retires the request without replaying it or cancelling sibling calls.
+Check the server state before deciding whether to retry.
+
+A unary result is available only after the matching `Complete`. A stream can yield rows and then report an
+error. Check the terminal error before treating a scan as complete.
+
 #### Messaging transport
 
 Queues and topics use separate v1 service streams on the session connection. JSON is the default.

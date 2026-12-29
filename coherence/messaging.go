@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sync"
 
 	topics "github.com/oracle/coherence-go-client/v2/proto/topics"
 	pb "github.com/oracle/coherence-go-client/v2/proto/v1"
@@ -30,31 +29,6 @@ var (
 	// ErrMessagingDisconnected indicates that a handle belongs to a retired service stream.
 	ErrMessagingDisconnected = errors.New("messaging service disconnected, acquire a new handle")
 )
-
-// Only opening a service and installing named handles need serialization.
-// Waiters retain their own deadline. Neither the receiver nor Close takes this gate.
-type messagingGate struct {
-	once sync.Once
-	held chan struct{}
-}
-
-func (g *messagingGate) token() chan struct{} {
-	g.once.Do(func() { g.held = make(chan struct{}, 1) })
-	return g.held
-}
-
-func (g *messagingGate) enter(ctx context.Context) (func(), error) {
-	select {
-	case g.token() <- struct{}{}:
-		if err := context.Cause(ctx); err != nil {
-			<-g.held
-			return nil, err
-		}
-		return func() { <-g.held }, nil
-	case <-ctx.Done():
-		return nil, context.Cause(ctx)
-	}
-}
 
 func (s *Session) messagingContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if _, ok := ctx.Deadline(); ok {

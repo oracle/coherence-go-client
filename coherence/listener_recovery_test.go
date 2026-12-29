@@ -282,7 +282,7 @@ func TestListenerStaleRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	settled(t, &s.cacheRecovery)
-	if _, err = manager.submitRequest(stale, pb.NamedCacheRequestType_Size); !errors.Is(err, ErrListenerUnavailable) {
+	if _, err = manager.submitRequest(t.Context(), stale, pb.NamedCacheRequestType_Size); !errors.Is(err, ErrListenerUnavailable) {
 		t.Fatalf("request built with stale cache ID: %v", err)
 	}
 	requireNoPendingListener(t, m)
