@@ -393,6 +393,50 @@ run various scenarios to perform aggregations.
 	salaryResult, err = coherence.AggregateFilter[int, Person, []Person](ctx, namedMap, filters.Greater(age, 40),
 	    aggregators.TopN[float32, Person](extractors.Extract[float32]("salary"), false, 2))
 
+# Maintaining an aggregate on the server
+
+Use [NewContinuousAggregation] when the same calculation is read
+repeatedly as entries change. For example, for a cache of scores:
+
+	count, err := coherence.NewContinuousAggregation(scores,
+	    filters.Greater(extractors.Identity[int32](), 10), aggregators.Count())
+	if err != nil {
+	    return err
+	}
+	if err = count.Register(ctx); err != nil {
+	    return err
+	}
+	defer func() {
+	    cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	    defer cancel()
+	    if err := count.Remove(cleanup); err != nil {
+	        log.Print(err)
+	    }
+	}()
+	result, err := count.Query(ctx)
+	if err != nil {
+	    return err
+	}
+	fmt.Println(*result)
+
+Use this cleanup pattern only for a definition your application owns.
+The server identifies the registration by cache, predicate and aggregator.
+Equivalent definitions share the registration. Closing a session does
+not remove it. An interrupted call may already have changed the service.
+The client never retries a registration or removal.
+
+Count, Min, Max, Sum, Average and Distinct can use a supported view
+predicate. The constructor freezes the serialized controls. A query
+returns the aggregate at the time of the request. It does not stream
+updates or keep a local copy of matching rows.
+
+Each operation uses a separate subchannel on the session connection.
+It negotiates CacheService protocol 2 inside the v1 gRPC service.
+A v0 session or a proxy selecting version 1 returns
+[ErrContinuousAggregationUnsupported]. All storage members must also
+advertise support. A service rejection is returned to the caller.
+Ordinary cache calls and messaging keep their original protocols.
+
 # Responding to cache events
 
 The Coherence Go client provides the ability to add a [MapListener] that will receive events (inserts, updates, deletes)

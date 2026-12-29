@@ -86,6 +86,13 @@ def main():
             with zipfile.ZipFile(jar) as archive:
                 sorted_results = helper in archive.namelist()
             break
+    continuous = False
+    for jar in deps.split(os.pathsep):
+        if Path(jar).name.startswith("coherence-grpc-"):
+            with zipfile.ZipFile(jar) as archive:
+                if "com/oracle/coherence/grpc/messages/cache/v1/ContinuousAggregationRequest.class" in archive.namelist():
+                    continuous = True
+                    break
     args.ce = args.ce or cores[0].stem[len("coherence-"):]
     print(json.dumps(dict(fixture=pin, ce=args.ce, scope="", protocol="v" + args.protocol,
                           git=os.getenv("GITHUB_SHA"), image=os.getenv("GO_CE_IMAGE"),
@@ -166,6 +173,7 @@ def main():
                 measure(s2, members, cp, args)
             env = dict(os.environ, GO_POF_TEST_ADDRESS=f"{s2.HOST}:{port}",
                        GO_POF_TEST_PROTOCOL=args.protocol, GO_POF_TEST_PEER="1", GO_POF_TEST_CE=args.ce)
+            env["GO_CONTINUOUS"] = "1" if continuous else "0"
             if sorted_results:
                 env["GO_POF_TEST_SORTED"] = "1"
             required = {"TestLivePOF", "TestLiveRawValues", "TestJavaSnapshotBarrier", "TestJavaKeyExchange",
@@ -173,7 +181,7 @@ def main():
                         "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLivePathControls",
                         "TestLiveKeyIdentity", "TestLiveLike", "TestLivePrimitiveTypes", "TestLiveTaggedContainers",
                         "TestLiveViewPredicates", "TestLiveRepairKeys", "TestLiveAssociatedQueries", "TestLiveEventMetadata",
-                        "TestLiveQueryParity", "TestLiveOrderedIndexes", "TestLiveAggregators",
+                        "TestLiveQueryParity", "TestLiveContinuousAggregation", "TestLiveOrderedIndexes", "TestLiveAggregators",
                         "TestLiveProcessors", "TestLiveNearPOF", "TestLiveValueTypes",
                         "TestLiveNearReaders", "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
             if not args.ce.startswith("14.1.2-"):
