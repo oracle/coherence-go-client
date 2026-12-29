@@ -272,7 +272,16 @@ func liveProjectedView(t *testing.T, address, format, storage string) {
 			return err == nil && ok && x != nil && *x == base+n
 		}, 6*time.Second).Should(gomega.BeTrue())
 	}
+	index, err := view.Index(32)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	defer index.Close()
+	matches := func(n int64) {
+		t.Helper()
+		result := base + n
+		g.Expect(index.Keys(&result)).To(gomega.Equal([]string{"a"}))
+	}
 	expect(11)
+	matches(11)
 	changes, stop := iter.Pull2(view.Changes(ctx, 16, 2048))
 	defer stop()
 	read := func(kind coherence.ViewChangeKind) coherence.ViewChange[string, int64] {
@@ -287,6 +296,9 @@ func liveProjectedView(t *testing.T, address, format, storage string) {
 	read(coherence.ViewSynchronized)
 	put(13)
 	expect(13)
+	matches(13)
+	old := base + 11
+	g.Expect(index.Keys(&old)).To(gomega.BeEmpty())
 	update := read(coherence.ViewUpdate)
 	g.Expect(update.OldValue).To(gomega.HaveValue(gomega.Equal(base + 11)))
 	g.Expect(update.NewValue).To(gomega.HaveValue(gomega.Equal(base + 13)))
@@ -296,15 +308,26 @@ func liveProjectedView(t *testing.T, address, format, storage string) {
 		return err == nil && ok && x == nil
 	}, 6*time.Second).Should(gomega.BeTrue())
 	g.Expect(view.ContainsKey("a")).To(gomega.BeTrue())
+	g.Expect(index.Keys(nil)).To(gomega.Equal([]string{"a"}))
 	g.Expect(read(coherence.ViewUpdate).NewValue).To(gomega.BeNil())
 	put(0)
 	g.Eventually(view.Size, 6*time.Second).Should(gomega.Equal(0))
+	g.Expect(index.Keys(nil)).To(gomega.BeEmpty())
 	g.Expect(read(coherence.ViewDelete).OldValue).To(gomega.BeNil())
 	put(17)
 	expect(17)
 	read(coherence.ViewInsert)
 	relay.interrupt.Store(true)
 	put(19)
+	expect(19)
+	_, err = index.Keys(nil)
+	g.Expect(errors.Is(err, coherence.ErrViewUnavailable)).To(gomega.BeTrue())
+	replacement, err := view.Index(32)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	defer replacement.Close()
+	latest := base + 19
+	g.Expect(replacement.Keys(&latest)).To(gomega.Equal([]string{"a"}))
+	replacement.Close()
 	expect(19)
 	reset := read(coherence.ViewReset)
 	insert := read(coherence.ViewInsert)

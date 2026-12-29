@@ -114,6 +114,7 @@ type ContinuousQueryCache[K comparable, V any] struct {
 	image    viewImage
 	active   *viewGeneration[K, V]
 	watchers map[*viewWatch]struct{}
+	indexes  map[*viewIndex]struct{}
 }
 
 // Keep one frozen frame for the scan and use its root in every nested
@@ -212,6 +213,7 @@ func (c *ContinuousQueryCache[K, V]) terminateLocked(state ViewState, cause erro
 		w.queue = nil
 		w.signal()
 	}
+	c.dropIndexesLocked(c.readErrorLocked())
 	c.stop(cause)
 	c.signalLocked()
 }

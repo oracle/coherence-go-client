@@ -204,6 +204,7 @@ func (g *viewGeneration[K, V]) commit(ctx context.Context, stage viewImage, affe
 		g.retireLocked(errImageCapacity)
 		return errImageCapacity
 	}
+	c.updateIndexesLocked(size, stage, affected)
 	for k := range affected {
 		value, ok := stage.rows[k]
 		c.notifyLocked(k, value, ok)

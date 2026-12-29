@@ -46,18 +46,10 @@ func NewProjectedQueryCache[K comparable, V, E any](ctx context.Context, source 
 			return nil, err
 		}
 		result, err := project(ctx, value)
-		if err != nil || result == nil {
-			return nil, err
-		}
-		data, err := codec.Serialize(*result)
 		if err != nil {
 			return nil, err
 		}
-		// A type mismatch must fail the batch before publication.
-		if _, err = codec.Deserialize(data); err != nil {
-			return nil, err
-		}
-		return data, nil
+		return projectionBytes(codec, result)
 	}}
 	view, err := newContinuousQueryCache(ctx, source, predicate, mode, options...)
 	if err != nil {
@@ -121,3 +113,20 @@ func (s *ProjectedQueryCache[K, V, E]) WaitReady(ctx context.Context) error {
 
 // Close stops only this view. It is idempotent.
 func (s *ProjectedQueryCache[K, V, E]) Close() { s.view.Close() }
+
+// Validate both inserts and lookups through the same serializer. Collapse
+// typed values that decode to null into the nil projection slot.
+func projectionBytes[E any](codec Serializer[E], result *E) ([]byte, error) {
+	if result == nil {
+		return nil, nil
+	}
+	data, err := codec.Serialize(*result)
+	if err != nil {
+		return nil, err
+	}
+	decoded, err := codec.Deserialize(data)
+	if err != nil || decoded == nil {
+		return nil, err
+	}
+	return data, nil
+}
