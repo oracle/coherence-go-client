@@ -10,10 +10,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sync"
+	"time"
 
 	pb1 "github.com/oracle/coherence-go-client/v2/proto/v1"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
@@ -56,7 +59,7 @@ type NamedQueue[V any] interface {
 
 	// OfferTail inserts the specified value to the end of this queue if it is possible to do
 	// so immediately without violating capacity restrictions. If queue is full then
-	// [ErrQueueFailedCapacity] is returned, if error is nil the element was added to the queue.
+	// [ErrQueueFailedOffer] is returned, if error is nil the element was added to the queue.
 	OfferTail(ctx context.Context, value V) error
 
 	// PeekHead retrieves, but does not remove, the head of this queue. If error is nil and nil value
@@ -399,39 +402,79 @@ func (nq *namedQueue[V]) Size(ctx context.Context) (int32, error) {
 }
 
 func (nq *namedQueue[V]) OfferTail(ctx context.Context, value V) error {
-	return offerInternal[V](ctx, nq.baseQueueClient, value, pb1.NamedQueueRequestType_OfferTail)
+	_, err := Append(ctx, nq, value, 0)
+	return err
 }
 
-func offerInternal[V any](ctx context.Context, bq *baseQueueClient[V], value V, offerType pb1.NamedQueueRequestType) error {
+// QueueExpiryNever disables expiration for one offer.
+const QueueExpiryNever = -time.Millisecond
+
+// ErrQueueExpiryUnsupported means the proxy cannot process expiring offers.
+var ErrQueueExpiryUnsupported = errors.New("queue service does not support expiring offers")
+
+// Append inserts at the tail and returns the server's signed insertion index.
+// Zero TTL uses the queue default. Positive durations must be whole milliseconds.
+// QueueExpiryNever explicitly disables expiry. No offer is retried.
+func Append[V any](ctx context.Context, queue NamedQueue[V], value V, ttl time.Duration) (int64, error) {
+	switch q := queue.(type) {
+	case *namedQueue[V]:
+		return q.offer(ctx, value, pb1.NamedQueueRequestType_OfferTail, ttl)
+	case *namedDequeue[V]:
+		return q.offer(ctx, value, pb1.NamedQueueRequestType_OfferTail, ttl)
+	default:
+		return 0, errors.New("append requires a Coherence queue")
+	}
+}
+
+// Prepend is the head-insertion equivalent of Append for a deque.
+func Prepend[V any](ctx context.Context, queue NamedDequeue[V], value V, ttl time.Duration) (int64, error) {
+	q, ok := queue.(*namedDequeue[V])
+	if !ok {
+		return 0, errors.New("prepend requires a Coherence deque")
+	}
+	return q.offer(ctx, value, pb1.NamedQueueRequestType_OfferHead, ttl)
+}
+
+func (bq *baseQueueClient[V]) offer(ctx context.Context, value V, op pb1.NamedQueueRequestType, ttl time.Duration) (int64, error) {
 	if !bq.active() {
-		return ErrQueueDestroyedOrReleased
+		return 0, ErrQueueDestroyedOrReleased
 	}
-
-	binValue, err := bq.valueSerializer.Serialize(value)
+	if ttl < QueueExpiryNever || ttl%time.Millisecond != 0 {
+		return 0, errors.New("queue TTL must be whole milliseconds, non-negative or QueueExpiryNever")
+	}
+	if ttl != 0 && bq.manager.serverVersion == "14.1.2.0.10" {
+		return 0, ErrQueueExpiryUnsupported
+	}
+	data, err := bq.valueSerializer.Serialize(value)
 	if err != nil {
-		return err
+		return 0, err
 	}
-
-	valueMessage, err := anypb.New(wrapperspb.Bytes(binValue))
+	var body proto.Message = wrapperspb.Bytes(data)
+	if ttl != 0 {
+		if op == pb1.NamedQueueRequestType_OfferHead {
+			op = pb1.NamedQueueRequestType_ExtendedOfferHead
+		} else {
+			op = pb1.NamedQueueRequestType_ExtendedOfferTail
+		}
+		body = &pb1.OfferRequest{Value: data, Ttl: ttl.Milliseconds()}
+	}
+	payload, err := anypb.New(body)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	result, err := bq.manager.queueValue(ctx, offerType, bq.queueID, valueMessage)
+	result, err := bq.manager.queueValue(ctx, op, bq.queueID, payload)
 	if err != nil {
-		return err
+		return 0, err
 	}
-
-	var message = &pb1.QueueOfferResult{}
-	if err = result.UnmarshalTo(message); err != nil {
-		err = getUnmarshallError("queueOfferResult", err)
-		return err
+	var reply pb1.QueueOfferResult
+	if err = result.UnmarshalTo(&reply); err != nil {
+		return 0, getUnmarshallError("queueOfferResult", err)
 	}
-	// we should have a QueueOfferResult, check this succeeded
-	if message.Succeeded {
-		return nil
+	// Both Java insertion methods reserve Long.MIN_VALUE for rejection.
+	if !reply.Succeeded || reply.Index == math.MinInt64 {
+		return 0, ErrQueueFailedOffer
 	}
-
-	return ErrQueueFailedOffer
+	return reply.Index, nil
 }
 
 func (nq *namedQueue[V]) PeekHead(ctx context.Context) (*V, error) {

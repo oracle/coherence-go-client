@@ -63,7 +63,7 @@ if __name__ == "__main__":
         "startup_only": [entry for entry in releases if not entry["grpc"]],
         "grpc": [entry for entry in releases if entry["grpc"]],
         "dapr": [entry for entry in releases if entry["jdk"] == "21"],
-        "topics": [entry for entry in releases if entry["line"] == SNAPSHOT],
+        "topics": [entry for entry in releases if entry["grpc"] and entry["line"] != "14.1.2.0.x"],
         "perf": [entry for entry in releases if entry["line"] in {"14.1.2.0.x", "26.10"}],
     }
     for name, entries in matrices.items():
