@@ -118,8 +118,10 @@ Keep projections read-only because there is no general inverse.
   [conditional writes](https://github.com/oracle/coherence/issues/235).
   Never drop an expiry parameter to make an operation succeed.
 * **Serialization and messaging.** [POF paths](../test/pof/README.md#key-extraction-and-pof-paths)
-  operate on server-side binary entries. The bounded codec does not
-  provide arbitrary local binary editing or general reference graphs.
+  operate on server-side binary entries. For local application records,
+  [Property and WithProperty](../coherence/pof/edit.go) preserve unknown
+  fields without a registered reader. They do not traverse collections
+  or resolve graph references.
   [Messaging capabilities](../README.md#messaging-capabilities) are
   tested against Java peers. Their scope is independent of Extend cache
   compatibility.
