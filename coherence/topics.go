@@ -20,6 +20,7 @@ import (
 	"github.com/oracle/coherence-go-client/v2/coherence/topic"
 	pb1topics "github.com/oracle/coherence-go-client/v2/proto/topics"
 	pb1 "github.com/oracle/coherence-go-client/v2/proto/v1"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
@@ -38,6 +39,8 @@ var (
 	ErrTopicFull                = errors.New("unable to publish, this topic is full")
 	ErrPublisherClosed          = errors.New("publisher has been closed and is no longer usable")
 
+	// ErrPeekUnsupported is returned without issuing a consuming receive.
+	ErrPeekUnsupported     = errors.New("v1 simple subscribers do not support non-consuming peek")
 	ErrSubscriberClosed    = errors.New("subscriber has been closed and is no longer usable")
 	ErrChannelExhausted    = errors.New("channel is exhausted")
 	ErrChannelNotAllocated = errors.New("channel is not allocated")
@@ -114,14 +117,14 @@ type Subscriber[V any] interface {
 	Close(ctx context.Context) error
 
 	// Receive attempts to receive messages. Messages must be committed to be considered processed unless autoCommit is set.
-	// If the length of the [subscriber.ReceiveResponse] is zero this means no messages were available.
+	// An empty result with no error means no messages were available.
+	// An automatic commit failure returns the decoded batch and a *subscriber.AutoCommitError.
 	Receive(ctx context.Context) ([]*subscriber.ReceiveResponse[V], error)
 
 	// Commit commits a channel and position meaning the message will not be get redelivered if the subscriber gets disconnected.
 	Commit(ctx context.Context, channel int32, position *pb1topics.TopicPosition) (*subscriber.CommitResponse, error)
 
-	// Peek attempts to peek messages without removing them. If the length of the [subscriber.ReceiveResponse]
-	//is zero this means no messages were available.
+	// Peek returns ErrPeekUnsupported on v1 simple subscribers. It never consumes or commits.
 	Peek(ctx context.Context) ([]*subscriber.ReceiveResponse[V], error)
 
 	// DestroySubscriberGroup destroys a subscriber group created by this subscriber.
@@ -444,6 +447,7 @@ func newSubscriber[V any](session *Session, m *streamManagerV1, result *subscrib
 }
 
 type topicSubscriber[V any] struct {
+	receives             messagingGate
 	manager              *streamManagerV1
 	session              *Session
 	topicName            string
@@ -491,14 +495,6 @@ func (ts *topicSubscriber[V]) Close(ctx context.Context) error {
 	return ts.manager.destroyPublisherOrSubscriber(ctx, ts.proxyID, pb1topics.TopicServiceRequestType_DestroySubscriber)
 }
 
-func peekOrReceiveInternal[V any](ctx context.Context, ts *topicSubscriber[V], maxMessages *int32, isReceive bool) ([]*pb1topics.TopicElement, error) {
-	if ts.isClosed() {
-		return nil, ErrSubscriberClosed
-	}
-
-	return ts.manager.peekOrReceive(ctx, ts.proxyID, maxMessages, isReceive)
-}
-
 func commitInternal[V any](ctx context.Context, ts *topicSubscriber[V], channel int32, position *pb1topics.TopicPosition) (*subscriber.CommitResponse, error) {
 	if ts.isClosed() {
 		return nil, ErrSubscriberClosed
@@ -515,40 +511,66 @@ func (ts *topicSubscriber[V]) DestroySubscriberGroup(ctx context.Context, subscr
 }
 
 func (ts *topicSubscriber[V]) Peek(ctx context.Context) ([]*subscriber.ReceiveResponse[V], error) {
-	return ts.peekOrReceive(ctx, false)
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	if ts.isClosed() {
+		return nil, ErrSubscriberClosed
+	}
+	return nil, ErrPeekUnsupported
 }
 
+// Serialize each receive through its last automatic commit. A later batch
+// must not commit past an earlier batch still being decoded.
 func (ts *topicSubscriber[V]) Receive(ctx context.Context) ([]*subscriber.ReceiveResponse[V], error) {
-	return ts.peekOrReceive(ctx, true)
-}
-
-// Receive attempts to peekOrReceive messages. Messages must be committed to be considered processed unless autoCommit is set.
-func (ts *topicSubscriber[V]) peekOrReceive(ctx context.Context, isReceive bool) ([]*subscriber.ReceiveResponse[V], error) {
-	r, err := peekOrReceiveInternal(ctx, ts, &ts.options.MaxMessages, isReceive)
+	ctx, cancel := ts.session.messagingContext(ctx)
+	defer cancel()
+	leave, err := ts.receives.enter(ctx)
 	if err != nil {
 		return nil, err
 	}
-
-	values, err := ts.decodeAll(r)
+	defer leave()
+	if ts.isClosed() {
+		return nil, ErrSubscriberClosed
+	}
+	rows, err := ts.manager.receiveTopic(ctx, ts.proxyID, &ts.options.MaxMessages)
 	if err != nil {
-		return nil, fmt.Errorf("unable to decode peek rr receive values: %v", err)
+		return nil, err
 	}
-
+	values, err := ts.decodeAll(rows)
+	if err != nil {
+		return nil, fmt.Errorf("decode received messages: %w", err)
+	}
 	if ts.options.AutoCommit && len(values) > 0 {
-		// get the last channel and position as this will commit all before
-		lastChannel := values[len(values)-1].Channel
-		lastPosition := values[len(values)-1].Position
-
-		_, err = commitInternal(ctx, ts, lastChannel, lastPosition)
-		if err != nil {
-			return nil, fmt.Errorf("unable to automatically commit channel %v and position %v", lastChannel, lastPosition)
-		}
+		return values, ts.commitBatch(ctx, values)
 	}
-
 	return values, nil
 }
 
+// Commit once per channel in first-seen order, only after validating every row.
+// A failure can leave earlier channels committed. Never retry the batch here.
+func (ts *topicSubscriber[V]) commitBatch(ctx context.Context, values []*subscriber.ReceiveResponse[V]) error {
+	last := make(map[int32]*pb1topics.TopicPosition)
+	var channels []int32
+	for _, v := range values {
+		if _, ok := last[v.Channel]; !ok {
+			channels = append(channels, v.Channel)
+		}
+		last[v.Channel] = v.Position
+	}
+	for i, channel := range channels {
+		_, err := ts.Commit(ctx, channel, last[channel])
+		if err != nil {
+			return &subscriber.AutoCommitError{Channel: channel, Confirmed: channels[:i:i], Err: err}
+		}
+	}
+	return nil
+}
+
 func (ts *topicSubscriber[V]) Commit(ctx context.Context, channel int32, position *pb1topics.TopicPosition) (*subscriber.CommitResponse, error) {
+	if channel < 0 || position.GetPosition() == nil || position.Position.TypeUrl == "" {
+		return nil, errors.New("commit requires a channel and position")
+	}
 	return commitInternal(ctx, ts, channel, position)
 }
 
@@ -561,6 +583,9 @@ func (ts *topicSubscriber[V]) decodeAll(response []*pb1topics.TopicElement) ([]*
 	)
 
 	for _, v := range response {
+		if v == nil || v.Channel < 0 || v.Position.GetPosition() == nil || v.Position.Position.TypeUrl == "" {
+			return nil, errors.New("missing channel or position")
+		}
 		value, err = valueSerializer.Deserialize(v.Value)
 		if err != nil {
 			return nil, err
@@ -768,20 +793,8 @@ func (m *streamManagerV1) ensureSubscriber(ctx context.Context, topicName string
 	return &s, nil
 }
 
-// peekOrReceive calls peek or receive for a subscriber.
-func (m *streamManagerV1) peekOrReceive(ctx context.Context, proxyID int32, maxMessages *int32, isReceive bool) ([]*pb1topics.TopicElement, error) {
-	var (
-		err error
-		req *pb1.ProxyRequest
-	)
-	if isReceive {
-
-		req, err = m.newSubscriberReceiveRequest(proxyID, maxMessages)
-	} else {
-
-		req, err = m.newSubscriberPeekRequest(proxyID, maxMessages)
-	}
-
+func (m *streamManagerV1) receiveTopic(ctx context.Context, proxyID int32, maxMessages *int32) ([]*pb1topics.TopicElement, error) {
+	req, err := m.newSubscriberReceiveRequest(proxyID, maxMessages)
 	if err != nil {
 		return nil, err
 	}
@@ -809,6 +822,9 @@ func decodeReceiveResponse(response *anypb.Any) ([]*pb1topics.TopicElement, erro
 		return nil, ErrUnknownSubscriber
 	}
 
+	if message.Status != pb1topics.ReceiveStatus_ReceiveSuccess {
+		return nil, fmt.Errorf("unknown receive status %d", message.Status)
+	}
 	return message.Values, nil
 }
 
@@ -824,7 +840,14 @@ func (m *streamManagerV1) commit(ctx context.Context, proxyID int32, channel int
 		return nil, err
 	}
 
-	return decodeCommitResponse(result)
+	reply, err := decodeCommitResponse(result)
+	if err != nil {
+		return nil, err
+	}
+	if reply.Channel != channel || !proto.Equal(reply.Position, position) {
+		return nil, errors.New("commit response did not match channel and position")
+	}
+	return reply, nil
 }
 
 func decodeCommitResponse(response *anypb.Any) (*subscriber.CommitResponse, error) {
@@ -834,16 +857,29 @@ func decodeCommitResponse(response *anypb.Any) (*subscriber.CommitResponse, erro
 		return nil, err
 	}
 
-	if message.Status == pb1topics.CommitResponseStatus_AlreadyCommitted {
-		return nil, ErrAlreadyCommitted
-	} else if message.Status == pb1topics.CommitResponseStatus_Rejected {
-		return nil, ErrCommitRejected
-	} else if message.Status == pb1topics.CommitResponseStatus_Unowned {
-		return nil, ErrCommitUnowned
-	} else if message.Status == pb1topics.CommitResponseStatus_NothingToCommit {
-		return nil, ErrNothingToCommit
+	var failure error
+	switch message.Status {
+	case pb1topics.CommitResponseStatus_Committed:
+	case pb1topics.CommitResponseStatus_AlreadyCommitted:
+		failure = ErrAlreadyCommitted
+	case pb1topics.CommitResponseStatus_Rejected:
+		failure = ErrCommitRejected
+	case pb1topics.CommitResponseStatus_Unowned:
+		failure = ErrCommitUnowned
+	case pb1topics.CommitResponseStatus_NothingToCommit:
+		failure = ErrNothingToCommit
+	default:
+		failure = fmt.Errorf("unknown commit status %d", message.Status)
 	}
-
+	if message.Error != nil {
+		if failure == nil {
+			failure = ErrCommitRejected
+		}
+		failure = fmt.Errorf("%w: %s", failure, message.Error.Message)
+	}
+	if failure != nil {
+		return nil, failure
+	}
 	r := &subscriber.CommitResponse{
 		Channel:  message.Channel,
 		Head:     message.Head,
@@ -957,18 +993,6 @@ func (m *streamManagerV1) newSubscriberReceiveRequest(ProxyID int32, maxMessages
 	if err != nil {
 		return nil, err
 	}
-	return m.newWrapperProxyPublisherRequest(ProxyID, pb1topics.TopicServiceRequestType_SimpleReceive, anyReq)
-}
-func (m *streamManagerV1) newSubscriberPeekRequest(ProxyID int32, maxMessages *int32) (*pb1.ProxyRequest, error) {
-	req := &pb1topics.SimpleReceiveRequest{
-		MaxMessages: maxMessages,
-	}
-
-	anyReq, err := anypb.New(req)
-	if err != nil {
-		return nil, err
-	}
-	// TODO: FIX THIS when SimplePeek available
 	return m.newWrapperProxyPublisherRequest(ProxyID, pb1topics.TopicServiceRequestType_SimpleReceive, anyReq)
 }
 

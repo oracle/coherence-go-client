@@ -48,7 +48,7 @@ func TestMessagingTopicErrors(t *testing.T) {
 	ctx := t.Context()
 	publisher, e1 := CreatePublisher[int](ctx, session, "orders")
 	subscriber, e2 := CreateSubscriber[int](ctx, session, "orders")
-	rows, e3 := m.peekOrReceive(ctx, 10, nil, true)
+	rows, e3 := m.receiveTopic(ctx, 10, nil)
 	commit, e4 := m.commit(ctx, 10, 0, &topics.TopicPosition{})
 	result, e5 := m.publishValues(ctx, 11, 0, [][]byte{{1}})
 	if publisher != nil || subscriber != nil || rows != nil || commit != nil || result != nil {
@@ -105,7 +105,7 @@ func TestMessagingTerminal(t *testing.T) {
 				stream.complete(req.Id)
 				return nil
 			}}
-			_, err := m.peekOrReceive(t.Context(), 1, nil, true)
+			_, err := m.receiveTopic(t.Context(), 1, nil)
 			if (err == nil) != (mode == "success") || (mode == "overflow" && !errors.Is(err, ErrMessagingBusy)) {
 				t.Fatalf("%s: %v", mode, err)
 			}
