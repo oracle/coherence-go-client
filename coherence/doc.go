@@ -200,7 +200,15 @@ Assuming a very trivial [NamedMap] with integer keys and string values.
 	    log.Fatal(err)
 	}
 
-The default session uses JSON. For a native POF map or cache, pass
+The default session uses JSON. Prefer a concrete key type such as int64
+for integer identifiers. With an any key type, JSON numbers normally decode
+to float64. If that would change an integer or its JSON encoding, the key
+decodes to int64, or uint64 outside the signed range. This applies to keys
+returned by queries, listeners and local views. A negative floating-point
+zero or a number that cannot be reproduced fails key decoding. Decoding
+of JSON values is unchanged.
+
+For a native POF map or cache, pass
 [WithFormat] with "pof" and [WithPOFRegistry] with your application
 registry when calling [NewSession]. Each session takes a snapshot of its
 registered types. Use the same Java type IDs, property indexes and numeric
