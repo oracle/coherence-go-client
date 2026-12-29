@@ -174,7 +174,7 @@ type groupByAggregatorImpl[G comparable, T any] struct {
 }
 
 func (a *groupByAggregatorImpl[G, T]) MarshalJSON() ([]byte, error) {
-	if filters.IsQueryOnly(a.Fltr) {
+	if filters.IsQueryOnly(a.Fltr) || filters.IsEventSelector(a.Fltr) {
 		return nil, fmt.Errorf("key restrictions cannot be used as group conditions")
 	}
 	type wire groupByAggregatorImpl[G, T]

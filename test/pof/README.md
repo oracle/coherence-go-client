@@ -1383,6 +1383,52 @@ Only v1 supplies `IsExpired()`. On v0 it returns `false, coherence.ErrNotSupport
 and TTL expiry from explicit deletion. They repeat the checks across stream
 recovery, including lite subscriptions upgraded to shared full delivery.
 
+### Event filters, conditional indexes and priority
+
+Use the same filter instance when adding and removing a listener. The
+following filters are complete event selections. Pass them directly to
+`AddFilterListener`, outside any value predicate.
+
+- `filters.ValueChange(extractors.Extract[int32]("balance"))` selects updates
+  that change the extracted property. Use a materialized value extractor.
+- `filters.CacheEvent(filters.MaskDeleted, nil, filters.Synthetic)` selects
+  synthetic deletions. Use `filters.Natural` for explicit deletions.
+  Synthetic events can also result from eviction. Only v1 reports expiry.
+- `filters.SemiLite(filters.MaskUpdated, nil)` requests the new value and
+  omits the old one. Use a full listener on a POF session. The default
+  Java JSON aliases lack this transformer. A transformed event is delivered
+  by filter ID, so it cannot replace a same-key listener's original values.
+
+For a map with `int32` values, use the same predicate, extractor and forward
+setting to register and remove a conditional index.
+
+```go
+id := extractors.Identity[int32]()
+high := filters.Greater(id, 10)
+if err := coherence.AddConditionalIndex(ctx, m, high, id, true, true); err != nil {
+    return err
+}
+defer coherence.RemoveConditionalIndex(ctx, m, high, id, true)
+```
+
+The first boolean orders the index. The second enables forward lookup by
+key. Removing just the underlying extractor can leave the conditional index
+registered. When entries are excluded, a range query can still require a
+scan. The [live test](extend_live_test.go) checks both the reported index
+and actual TRACE candidates before and after changes and removal.
+
+`filters.Priority(-1, 5000, 1, high)` and
+`processors.Priority(-1, 5000, 1, processors.ExtractWith(id))` wrap a
+query filter and an entry processor respectively. The arguments set execution
+and request timeouts in milliseconds followed by scheduling priority
+(0 through 2). Zero selects the default timeout and -1 disables that server
+timeout. The Go context still limits the caller's wait. A timeout does
+not indicate whether a mutation ran.
+
+[ExtendFixtures.java](ExtendFixtures.java) generates and independently
+decodes [eleven controls](../../coherence/testdata/extend.hex). The
+shared Java fixture remains unchanged.
+
 ### Projected map events
 
 Use `ListenProjected` when the callback needs one property of the old

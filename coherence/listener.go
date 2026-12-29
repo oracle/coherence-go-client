@@ -341,10 +341,12 @@ func (bc *baseClient[K, V]) newListenerGroup(key *K, encodedKey []byte, filter f
 		switch filter.(type) {
 		case filters.MapEventFilter, *filters.MapEventFilter, *projectionFilter:
 		default:
-			filter = filters.NewEventFilterFromFilter(filter)
+			if !filters.IsEventSelector(filter) {
+				filter = filters.NewEventFilterFromFilter(filter)
+			}
 		}
 		group.filterID = nextFilterID()
-		group.filter, err = bc.session.serializeControl(filter)
+		group.filter, err = bc.session.encodeControl(filter)
 	}
 	return group, err
 }

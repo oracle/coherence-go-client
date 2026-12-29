@@ -64,19 +64,7 @@ func (a *groupByAggregatorImpl[G, T]) POFControl() ctl.Object {
 }
 
 func (a *priorityAggregator[R]) POFControl() ctl.Object {
-	if a.SchedulingPriority < 0 || a.SchedulingPriority > 2 || a.ExecutionTimeout < -1 || a.RequestTimeout < -1 {
-		return ctl.Object{}
-	}
-	// AbstractPriorityTask owns fields 0..2. Its first int is always explicit.
-	fields := make([]any, 11)
-	fields[0] = int32(a.SchedulingPriority)
-	fields[1] = ctl.PrimitiveLong(a.ExecutionTimeout)
-	fields[2] = ctl.PrimitiveLong(a.RequestTimeout)
-	for i := 3; i < 10; i++ {
-		fields[i] = ctl.Omit{}
-	}
-	fields[10] = ctl.Nested(a.Aggregator)
-	return ctl.New(39, fields...)
+	return ctl.PriorityTask(39, a.ExecutionTimeout, a.RequestTimeout, a.SchedulingPriority, a.Aggregator)
 }
 
 func (*abstractAggregator[R]) isAggregator() {}

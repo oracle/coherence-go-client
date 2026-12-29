@@ -150,7 +150,7 @@ func ReconcileEntries[K comparable, V any](ctx context.Context, source NamedMap[
 	case *filters.MapEventFilter, filters.MapEventFilter:
 		return nil, errors.New("expected a value predicate, got MapEventFilter")
 	}
-	if filters.IsQueryOnly(predicate) {
+	if filters.IsQueryOnly(predicate) || filters.IsEventSelector(predicate) {
 		return nil, errors.New("expected a value predicate without key restrictions")
 	}
 	if predicate == nil {

@@ -70,3 +70,25 @@ type Entries struct {
 	Pairs       []Entry
 	Versionable bool
 }
+
+// PriorityTask describes the inherited AbstractPriorityTask properties.
+// The concrete delegate follows at position 10.
+func PriorityTask(id int32, execution, request, priority int64, delegate any) Object {
+	if !ValidPriority(execution, request, priority) || delegate == nil {
+		return Object{}
+	}
+	fields := make([]any, 11)
+	fields[0] = int32(priority)
+	fields[1] = PrimitiveLong(execution)
+	fields[2] = PrimitiveLong(request)
+	for i := 3; i < 10; i++ {
+		fields[i] = Omit{}
+	}
+	fields[10] = Nested(delegate)
+	return New(id, fields...)
+}
+
+// ValidPriority matches the setters on Java AbstractPriorityTask.
+func ValidPriority(execution, request, priority int64) bool {
+	return execution >= -1 && request >= -1 && priority >= 0 && priority <= 2
+}
