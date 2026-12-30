@@ -39,8 +39,7 @@ func (m *streamManagerV1) submitRequest(ctx context.Context, req *cacheRequest, 
 	if ack {
 		route.ack = make(chan error, 1)
 	} else {
-		route.ch = make(chan responseMessage)
-		route.done = make(chan struct{})
+		route.inbox = newCacheInbox()
 	}
 
 	m.mutex.Lock()
@@ -79,8 +78,8 @@ func (m *streamManagerV1) submitRequest(ctx context.Context, req *cacheRequest, 
 func (m *streamManagerV1) cleanupRequest(id int64) {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
-	if done := m.requests[id].done; done != nil {
-		close(done)
+	if q := m.requests[id].inbox; q != nil {
+		q.retire()
 	}
 	delete(m.requests, id)
 }

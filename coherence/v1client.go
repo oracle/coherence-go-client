@@ -81,10 +81,9 @@ func (rm responseMessage) String() string {
 // proxyRequestChannel holds response messages channel.
 type proxyRequestChannel struct {
 	messaging *messagingRequest
-	done      chan struct{}
 	stream    *eventStreamV1
 	ack       chan error
-	ch        chan responseMessage
+	inbox     *cacheInbox
 	sendErr   chan error
 }
 
@@ -278,7 +277,7 @@ func (m *streamManagerV1) rejectMalformedResponse(id int64, err error) {
 	m.mutex.RLock()
 	route := m.requests[id]
 	m.mutex.RUnlock()
-	if route.ch != nil || route.ack != nil || route.messaging != nil {
+	if route.inbox != nil || route.ack != nil || route.messaging != nil {
 		message := err.Error()
 		m.processResponse(id, &responseMessage{err: &message})
 	}
@@ -420,14 +419,9 @@ func (m *streamManagerV1) processResponse(reqID int64, resp *responseMessage) {
 		m.mutex.Unlock()
 		return
 	}
-	if e.ch != nil {
+	if e.inbox != nil {
 		m.mutex.Unlock()
-		// Cancellation can race delivery. The waiter retires its own
-		// route, never the response channel or the whole subchannel.
-		select {
-		case e.ch <- *resp:
-		case <-e.done:
-		}
+		e.inbox.push(resp)
 		return
 	}
 	defer m.mutex.Unlock()

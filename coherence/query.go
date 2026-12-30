@@ -70,34 +70,20 @@ func (m *streamManagerV1) streamResponses(ctx context.Context, req *cacheRequest
 	}
 	defer m.cleanupRequest(req.Id)
 	for {
-		select {
-		case <-ctx.Done():
-			return context.Cause(ctx)
-		case err := <-route.sendErr:
+		row, err := route.next(ctx, kind)
+		if err != nil || row == nil {
 			return err
-		case <-route.stream.done:
-			return fmt.Errorf("%s interrupted before completion: %w: %w", kind, ErrListenerUnavailable, route.stream.err)
-		case resp := <-route.ch:
-			if resp.err != nil {
-				return fmt.Errorf(errorFormat, *resp.err)
-			}
-			if resp.complete {
-				return context.Cause(ctx)
-			}
-			if err := context.Cause(ctx); err != nil {
-				return err
-			}
-			if resp.namedCacheResponse == nil || resp.namedCacheResponse.Type != pb1.ResponseType_Message {
-				return fmt.Errorf("invalid %s response", kind)
-			}
-			// Java omits the cache ID on some ordinary responses.
-			// EnsureCache assigns the ID and is validated at completion.
-			if id := resp.namedCacheResponse.CacheId; kind != pb1.NamedCacheRequestType_EnsureCache && id != 0 && id != req.cacheID {
-				return fmt.Errorf("unexpected cache ID %d in %s response (want %d)", id, kind, req.cacheID)
-			}
-			if err := emit(resp.namedCacheResponse); err != nil {
-				return err
-			}
+		}
+		if row.Type != pb1.ResponseType_Message {
+			return fmt.Errorf("invalid %s response", kind)
+		}
+		// Java omits the cache ID on some ordinary responses.
+		// EnsureCache assigns the ID and is validated at completion.
+		if id := row.CacheId; kind != pb1.NamedCacheRequestType_EnsureCache && id != 0 && id != req.cacheID {
+			return fmt.Errorf("unexpected cache ID %d in %s response (want %d)", id, kind, req.cacheID)
+		}
+		if err := emit(row); err != nil {
+			return err
 		}
 	}
 }
