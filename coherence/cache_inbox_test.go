@@ -113,10 +113,16 @@ func TestCacheInboxBurst(t *testing.T) {
 				if q.drained == nil {
 					t.Fatal("expected bounded backpressure")
 				}
+				take := func() {
+					t.Helper()
+					if got, finished, err := q.take(); got != row.namedCacheResponse || finished || err != nil {
+						t.Fatal(got, finished, err)
+					}
+				}
 				switch mode {
 				case "drain":
 					for range 256 {
-						q.take()
+						take()
 					}
 					<-done
 					if len(q.rows) != maxCacheRows-255 || q.finished {
@@ -130,7 +136,7 @@ func TestCacheInboxBurst(t *testing.T) {
 					}
 				case "stalled":
 					// Reading one row must not buy a fresh timeout for the next row.
-					q.take()
+					take()
 					<-done
 					if !errors.Is(q.err, ErrCacheStreamOverflow) {
 						t.Fatal(q.err)
