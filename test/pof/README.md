@@ -1451,8 +1451,9 @@ with `-run '^TestLiveListenerRecovery'`. It interrupts all event streams three
 times while keeping the client connection up, then restarts the loopback
 proxy three times with a write during each outage. It checks two cache names,
 same-name map and cache handles, six active listeners, one removed listener,
-two independent CQCs and a warmed near cache for each JSON strategy
-(`ListenAll` and `ListenAllInvalidate`) and POF invalidation. The relay counts
+two independent CQCs and a warmed near cache for each strategy
+(`ListenAll` and `ListenAllInvalidate`) with JSON and POF. It also
+checks POF without a near cache. The relay counts
 replacement streams. Each round checks the new value and sends a further
 update to detect missing or duplicate callbacks. Backoff cannot guarantee
 delivery after a silent server-side loss such as [Coherence #231](https://github.com/oracle/coherence/issues/231).

@@ -1144,9 +1144,9 @@ events never supply the stored value. A typed null evicts the entry.
 A POF RawValue handle retains an explicit null frame.
 
 Choose [ListenAllInvalidate] in JSON or POF sessions to evict on every
-observed change. POF requires an invalidating strategy. The next
-read fetches the value from the server. This strategy requests key-only
-events and ignores values even when another listener requires them.
+observed change. The next read fetches the value from the server.
+This strategy requests key-only events and ignores values even when
+another listener requires them.
 
 	customers, err := coherence.GetNamedCache[int, string](session, "customers",
 		coherence.WithNearCache(&coherence.NearCacheOptions{
@@ -1173,9 +1173,9 @@ positive value. TTL is optional. HighUnitsMemory counts the encoded key and
 value bytes, including format markers. It excludes Go object overhead.
 Oversized entries bypass admission.
 
-Local writes invalidate the affected keys before and after the request,
-even on a failed condition or timeout. This covers both handles of the same
-name in the session. A processor with no explicit key set clears the entire
+With invalidating strategies, local writes evict the affected keys before and
+after the request, even on a failed condition or timeout. This covers both handles
+of the same name in the session. A processor with no explicit key set clears the entire
 near cache. Drain the results or cancel the context to finish a streamed
 invocation. Changes from other sessions rely on event delivery.
 

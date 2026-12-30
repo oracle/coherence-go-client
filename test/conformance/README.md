@@ -100,7 +100,7 @@ hash and exact version in the artifact identify each run.
 
 [The matrix](matrix.py) starts isolated JVMs and destroys their test
 environment on exit. It checks malformed input, two proxy JVM restarts
-with storage retained, 20 score cases and four Account cases per release.
+with storage retained, 24 score cases and four Account cases per release.
 Each score case exercises all eight shared transitions, same-key markers,
 three stream interruptions with a view and a fourth without a view. The
 [storage-side Java peer](S4Member.java) and independent Go processes alternate
