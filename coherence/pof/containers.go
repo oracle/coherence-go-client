@@ -202,8 +202,8 @@ func (r *reader) mapping(tag int32, depth int) (any, error) {
 		entries = make(Map, n)
 	}
 	var seen mapKeys
-	// Uniform keys are always intrinsic and their exact payload identifies
-	// duplicates even in an opaque property with no application binding.
+	// Compare the encoded payload of uniform keys even when validation
+	// skips binding an application type. No application equality is inferred.
 	if tag != tMap || (!r.validateOnly && !r.operationResult) {
 		seen = make(mapKeys, n)
 	}

@@ -101,11 +101,12 @@ func (v RawValue) locate(path []int32) (propertySpan, error) {
 		return propertySpan{}, errLimit
 	}
 	r := reader{data: v.frame[1:], validateOnly: true, budget: budget{remaining: maxItems - 1}}
+	var parent UniformType
 	for depth, want := range path {
 		if want < 0 || want == math.MaxInt32 {
 			return propertySpan{}, fmt.Errorf("%w: property %d", errInvalid, want)
 		}
-		field, found, err := r.findSlot(len(v.frame), want, depth)
+		field, found, err := r.findSlot(len(v.frame), want, depth, parent)
 		if err != nil {
 			return propertySpan{}, err
 		}
@@ -121,7 +122,9 @@ func (v RawValue) locate(path []int32) (propertySpan, error) {
 		if !found {
 			return propertySpan{}, fmt.Errorf("%w: missing parent property %d", errInvalid, want)
 		}
-		if field.typ != 0 {
+		// Uniform records omit the tag, so the next word is the version.
+		parent = field.typ
+		if parent < 0 {
 			return propertySpan{}, fmt.Errorf("%w: cannot descend through a uniform scalar", ErrUnsupported)
 		}
 	}
@@ -130,11 +133,15 @@ func (v RawValue) locate(path []int32) (propertySpan, error) {
 
 // findSlot stops before the selected payload. Sparse containers reserve
 // their logical length once, whereas records charge each encoded property.
-func (r *reader) findSlot(size int, want int32, depth int) (propertySpan, bool, error) {
+func (r *reader) findSlot(size int, want int32, depth int, parent UniformType) (propertySpan, bool, error) {
 	var field propertySpan
-	id, err := r.int32()
-	if err != nil {
-		return field, false, err
+	var err error
+	id := int32(parent)
+	if parent == 0 {
+		id, err = r.int32()
+		if err != nil {
+			return field, false, err
+		}
 	}
 	switch id {
 	case tUniformCollection, tUniformSparseArray, tUniformArray:

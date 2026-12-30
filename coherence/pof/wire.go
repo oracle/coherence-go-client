@@ -22,6 +22,7 @@ const (
 	tInt128             = -4
 	tFloat32            = -5
 	tFloat64            = -6
+	tFloat128           = -7
 	tDecimal32          = -8
 	tDecimal64          = -9
 	tDecimal128         = -10

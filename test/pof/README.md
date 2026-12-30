@@ -993,6 +993,25 @@ must be between −11 and 11. For time and day-time intervals only the
 first nonzero component may be negative. Nanoseconds are stored directly.
 These values, decimals, characters and containers are cache values only.
 
+### Opaque future fields
+
+`pof.NewRawValue` and evolvable readers can validate and preserve
+uniform application records (IDs 1000 and above), uniform decimal32,
+decimal64 and decimal128 elements, and Java RawQuad payloads. An old
+reader can edit a known field without constructing the objects in the
+future fields. Preserve its `Evolution` state on the edited record.
+
+Raw frames keep every bit of a quad. There is no conversion to float64.
+For a uniform record collection, `Property(3, 1, 0)` reads field 0 of
+the second record in property 3. Replacing a whole element requires
+the same record type ID. Map keys are checked for duplicate encodings
+in uniform maps. Application equality is outside this structural check.
+
+These additions apply to opaque frames and unknown fields. The typed
+uniform constructors, cache key types and reference graph grammar keep
+their existing limits. [Java controls](OpaqueFixtures.java) check ten
+[Go edits](opaque_test.go) against independent complete record images.
+
 ### Indexed records without a registry
 
 Use `pof.Encode` to build an owned `pof.RawValue` from application data.
