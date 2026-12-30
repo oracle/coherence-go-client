@@ -589,7 +589,7 @@ func getNamedCache[K comparable, V any](session *Session, name string, sOpts *Se
 	if err := checkCacheExpiry(singlePutExpiry(cacheOptions.DefaultExpiry)); err != nil {
 		return nil, err
 	}
-	if err := checkCacheFormat[V](format, cacheOptions); err != nil {
+	if err := checkCacheFormat[V](format); err != nil {
 		return nil, err
 	}
 	err := cacheOptions.configureNearCache()

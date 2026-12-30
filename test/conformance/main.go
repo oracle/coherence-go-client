@@ -191,11 +191,7 @@ func launch(args []string) error {
 		return errors.New("invalid endpoint, cache, format or role")
 	}
 	switch os.Getenv("GO_S4_NEAR") {
-	case "", "off", "invalidate":
-	case "update":
-		if args[3] == "pof" {
-			return errors.New("POF near caching requires invalidate mode")
-		}
+	case "", "off", "invalidate", "update":
 	default:
 		return errors.New("unknown GO_S4_NEAR mode")
 	}

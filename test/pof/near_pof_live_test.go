@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/onsi/gomega"
 	"github.com/oracle/coherence-go-client/v2/coherence"
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 )
@@ -159,4 +160,101 @@ func TestLiveNearPOF(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// Both handles observe the same updates. A raw handle can retain a framed
+// null, while a typed handle must never turn it into a cacheable zero.
+func TestLiveNearRefresh(t *testing.T) {
+	address := os.Getenv("GO_POF_TEST_ADDRESS")
+	if address == "" {
+		t.Skip("requires the split-member Java fixture")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	open := func() *coherence.Session {
+		s, err := coherence.NewSession(ctx, coherence.WithAddress(address), coherence.WithPlainText(), coherence.WithFormat("pof"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.Close)
+		checkNegotiated(t, s, "pof")
+		return s
+	}
+	reader, peer := open(), open()
+	for _, store := range []string{"pof", "java"} {
+		t.Run(store, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			name := store + "-refresh-" + uuid.NewString()
+			writer, err := coherence.GetNamedMap[any, any](peer, name)
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			defer func() { g.Expect(writer.Destroy(ctx)).To(gomega.Succeed()) }()
+			opt := coherence.WithNearCache(&coherence.NearCacheOptions{HighUnitsMemory: 12})
+			typed, err := coherence.GetNamedMap[any, any](reader, name, opt)
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			raw, err := coherence.GetNamedCache[any, pof.RawValue](reader, name, opt)
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			seen := make(chan coherence.MapEvent[any, any], 8)
+			frames := make(chan coherence.MapEvent[any, pof.RawValue], 8)
+			g.Expect(typed.AddListener(ctx, coherence.NewMapListener[any, any]().OnAny(func(e coherence.MapEvent[any, any]) { seen <- e }))).To(gomega.Succeed())
+			g.Expect(raw.AddListener(ctx, coherence.NewMapListener[any, pof.RawValue]().OnAny(func(e coherence.MapEvent[any, pof.RawValue]) { frames <- e }))).To(gomega.Succeed())
+			wait := func(key any) *pof.RawValue {
+				t.Helper()
+				var e coherence.MapEvent[any, any]
+				var f coherence.MapEvent[any, pof.RawValue]
+				g.Eventually(seen, 5*time.Second).Should(gomega.Receive(&e))
+				g.Eventually(frames, 5*time.Second).Should(gomega.Receive(&f))
+				g.Expect(e.Key()).To(gomega.HaveValue(gomega.Equal(key)))
+				g.Expect(f.Key()).To(gomega.HaveValue(gomega.Equal(key)))
+				frame, err := f.NewValue()
+				g.Expect(err).NotTo(gomega.HaveOccurred())
+				return frame
+			}
+			put := func(key, value any) *pof.RawValue {
+				t.Helper()
+				_, err := writer.Put(ctx, key, value)
+				g.Expect(err).NotTo(gomega.HaveOccurred())
+				return wait(key)
+			}
+			a, b := int32(1), int64(1)
+			put(a, int32(11))
+			put(b, int32(12))
+			ts, rs := typed.GetNearCacheStats(), raw.GetNearCacheStats()
+			g.Expect(ts.Size() + rs.Size()).To(gomega.BeZero())
+			for _, key := range []any{a, b} {
+				g.Expect(typed.Get(ctx, key)).NotTo(gomega.BeNil())
+				g.Expect(raw.Get(ctx, key)).NotTo(gomega.BeNil())
+			}
+			g.Expect(ts.SizeBytes()).To(gomega.Equal(int64(12)))
+			g.Expect(rs.SizeBytes()).To(gomega.Equal(int64(12)))
+			put(a, int32(21))
+			g.Expect(typed.Get(ctx, a)).To(gomega.HaveValue(gomega.Equal(int32(21))))
+			g.Expect(typed.Get(ctx, b)).To(gomega.HaveValue(gomega.Equal(int32(12))))
+			g.Expect(ts.GetCacheHits()).To(gomega.BeNumerically("==", 2))
+			// A proxy can omit the payload of a null update. Evict on
+			// omission. Only a real framed null can supply a raw hit.
+			event := put(a, nil)
+			g.Expect(ts.SizeBytes()).To(gomega.Equal(int64(6)))
+			wantBytes, wantHits := int64(6), int64(0)
+			if event != nil {
+				g.Expect(event.Bytes()).To(gomega.Equal([]byte{0x15, 0x64}))
+				wantBytes, wantHits = 11, 1
+			}
+			t.Logf("null payload supplied = %t", event != nil)
+			g.Expect(rs.SizeBytes()).To(gomega.Equal(wantBytes))
+			g.Expect(typed.GetOrDefault(ctx, a, "missing")).To(gomega.BeNil())
+			null, err := raw.Get(ctx, a)
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			g.Expect(null).NotTo(gomega.BeNil())
+			g.Expect(null.Bytes()).To(gomega.Equal([]byte{0x15, 0x64}))
+			g.Expect(rs.GetCacheHits()).To(gomega.Equal(wantHits))
+			g.Expect(rs.SizeBytes()).To(gomega.Equal(int64(11)))
+			put(a, "larger than the entire byte budget")
+			g.Expect(ts.SizeBytes()).To(gomega.Equal(int64(6)))
+			g.Expect(rs.SizeBytes()).To(gomega.Equal(int64(6)))
+			_, err = writer.Remove(ctx, b)
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			wait(b)
+			g.Expect(ts.Size() + rs.Size()).To(gomega.BeZero())
+		})
+	}
 }

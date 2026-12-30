@@ -33,7 +33,7 @@ stock image and receives startup coverage only.
 | [Key and filter events](account_example_test.go) | Yes | Yes | Await registration and the actual event. The server may convert full values. |
 | [Bounded near-cache invalidation](near_pof_live_test.go) | Yes | Yes | Select `ListenAllInvalidate`, [`ListenPresent` or `ListenAuto`](near_present_live_test.go) and a positive entry or byte budget. |
 | [Independent near-cache readers](near_readers_live_test.go) | Yes | Yes | Open typed and encoded readers on the same source. Each owns its entries and statistics. |
-| Near-cache refresh | No | No | Use a JSON session for refresh. |
+| [Near-cache refresh](#pof-near-cache-configuration) | Yes | Yes | `ListenAll` refreshes existing residents from original full events. |
 | [Portable queues, paged queues and deques](#portable-messaging) | No | Opt-in | Add `WithPOFMessaging()`. Cache-only POF sessions retain the [unsupported error](negotiation_test.go). |
 | [Portable publishers and simple subscribers](#portable-messaging) | No | Opt-in | Requires TopicService. CE 14.1.2-0-10 has no such service. |
 
@@ -144,7 +144,7 @@ queued events. No server event replay is assumed.
   and POF null. Use `pof.RawValue` to preserve a present null frame.
 * Registered values can nest in lists, maps and other portable records.
   Reference graphs and general Go map encodings are outside this subset.
-  Use a JSON session for near-cache refresh. See [portable messaging](#portable-messaging) for v1 queues and topics.
+  See [portable messaging](#portable-messaging) for v1 queues and topics.
 
 ## POF controls
 
@@ -1463,7 +1463,7 @@ or the end of GetAll while a separate session changes the data. It waits
 for the corresponding listener event before releasing the response. Cases
 include a newer read of the same key, remote clear and truncate, expiry,
 delete and reinsert, duplicate and missing keys, and cancellation before
-completion. Both JSON refresh and POF invalidation run against both storage formats.
+completion. JSON refresh, POF refresh and POF invalidation run against both storage formats.
 
 Run `-run '^TestLiveNearInvalidate$'` for the [invalidate-on-change cases](near_invalidation_live_test.go).
 The relay delays a real update event until after a local write and a second
@@ -1673,7 +1673,19 @@ near := coherence.WithNearCache(&coherence.NearCacheOptions{
 accounts, err := coherence.GetNamedCache[string, account](session, "accounts", near)
 ```
 
-The listener is acknowledged before the handle is returned. A change
+For refresh, set `InvalidationStrategy` to `coherence.ListenAll` or omit
+the field. This strategy takes full original events for the entire cache.
+An insert or update replaces only an existing resident and restarts its
+local TTL. A read may still see the old value until the event arrives.
+A projected listener can share the handle without replacing original values
+with projections. The front stores owned frames and decodes on each hit
+outside the listener lock. An invalid frame, omitted value, oversized
+replacement or delete evicts the old entry. A subsequent type mismatch
+discards the resident and reads from the service. Independent near readers
+continue to use invalidation.
+
+The listener is acknowledged before the handle is returned. With
+`ListenAllInvalidate`, a change
 evicts by key, even if a shared full listener cannot decode the value.
 The next read uses the backing service. During a detected gap, reads bypass
 local state until subscriptions are acknowledged again. Choose an optional
@@ -1687,7 +1699,7 @@ forward unregistered values without decoding their application types.
 For an encoded near cache, use the same option with
 `coherence.GetNamedCache[string, pof.RawValue](session, "accounts", near)`.
 An ordinary typed `GetNamedMap` for that name has its own read path.
-Writes through either handle invalidate the affected local frames.
+With invalidation, writes through either handle evict affected local frames.
 The [encoded tests](values_live_test.go) exercise membership during a held
 event, recovery after a lost event stream, and remote truncation.
 The [Java-key exchange](keys_test.go) verifies selective eviction of

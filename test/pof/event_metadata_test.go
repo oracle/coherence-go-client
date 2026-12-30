@@ -213,7 +213,11 @@ func checkProjectedEvents(t *testing.T, address, format, store string) {
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		t.Cleanup(s.Close)
 		checkNegotiated(t, s, format)
-		m, err := coherence.GetNamedCache[string, string](s, name)
+		var options []func(*coherence.CacheOptions)
+		if format == "pof" && addr == local {
+			options = append(options, coherence.WithNearCache(&coherence.NearCacheOptions{HighUnits: 4}))
+		}
+		m, err := coherence.GetNamedCache[string, string](s, name, options...)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		return s, m
 	}
@@ -224,7 +228,27 @@ func checkProjectedEvents(t *testing.T, address, format, store string) {
 		_, err := peer.Put(ctx, "k", v)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 	}
+	// Drain the seed event before warming the front. An insert in
+	// flight during the first Get intentionally revokes that fill.
+	seed := make(chan struct{}, 1)
+	ordinary := make(chan coherence.MapEvent[string, string], 16)
+	all := coherence.NewMapListener[string, string]().
+		OnInserted(func(coherence.MapEvent[string, string]) { seed <- struct{}{} }).
+		OnUpdated(func(e coherence.MapEvent[string, string]) { ordinary <- e })
+	g.Expect(m.AddListener(ctx, all)).To(gomega.Succeed())
 	put("one")
+	g.Eventually(seed, 5*time.Second).Should(gomega.Receive())
+	read := func(value string, hit bool) {
+		t.Helper()
+		if format != "pof" {
+			return
+		}
+		stats := m.GetNearCacheStats()
+		before := stats.GetCacheHits()
+		g.Expect(m.Get(ctx, "k")).To(gomega.HaveValue(gomega.Equal(value)))
+		g.Expect(stats.GetCacheHits() > before).To(gomega.Equal(hit), "read %q, %v", value, stats)
+	}
+	read("one", false)
 	type result struct {
 		event coherence.ProjectedEvent[string, int32]
 		err   error
@@ -237,9 +261,6 @@ func checkProjectedEvents(t *testing.T, address, format, store string) {
 	raw := make(chan coherence.MapEvent[string, string], 16)
 	key := coherence.NewMapListener[string, string]().OnUpdated(func(e coherence.MapEvent[string, string]) { raw <- e })
 	g.Expect(m.AddKeyListener(ctx, key, "k")).To(gomega.Succeed())
-	ordinary := make(chan coherence.MapEvent[string, string], 16)
-	all := coherence.NewMapListener[string, string]().OnUpdated(func(e coherence.MapEvent[string, string]) { ordinary <- e })
-	g.Expect(m.AddListener(ctx, all)).To(gomega.Succeed())
 	change := func(old, value string, active bool) {
 		t.Helper()
 		put(value)
@@ -264,6 +285,8 @@ func checkProjectedEvents(t *testing.T, address, format, store string) {
 				g.Expect(got.event.Expired).To(gomega.HaveValue(gomega.BeFalse()))
 			}
 		}
+		// A length projection must never replace the original string.
+		read(value, true)
 	}
 	change("one", "three", true)
 	before := relay.opened.Load()
@@ -279,6 +302,7 @@ func checkProjectedEvents(t *testing.T, address, format, store string) {
 		return err
 	}, 6*time.Second).Should(gomega.Succeed())
 	g.Expect(m.RemoveKeyListener(ctx, barrier, "marker")).To(gomega.Succeed())
+	read("missed", false)
 	change("missed", "two", true)
 	g.Expect(sub.Close(ctx)).To(gomega.Succeed())
 	g.Expect(sub.Close(ctx)).To(gomega.Succeed())

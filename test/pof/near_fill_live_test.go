@@ -117,6 +117,7 @@ func TestLiveNearFill(t *testing.T) {
 	for _, store := range []string{"pof", "java"} {
 		for _, kind := range []string{"map", "cache"} {
 			t.Run(store+"/"+kind, func(t *testing.T) { liveNearFill(t, address, store, kind, "json", coherence.ListenAll) })
+			t.Run("pof-refresh/"+store+"/"+kind, func(t *testing.T) { liveNearFill(t, address, store, kind, "pof", coherence.ListenAll) })
 			t.Run("pof-invalidate/"+store+"/"+kind, func(t *testing.T) { liveNearFill(t, address, store, kind, "pof", coherence.ListenAllInvalidate) })
 		}
 	}

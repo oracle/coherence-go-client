@@ -933,7 +933,7 @@ func getNamedMap[K comparable, V any](session *Session, name string, sOpts *Sess
 		f(cacheOptions)
 	}
 
-	if err := checkCacheFormat[V](format, cacheOptions); err != nil {
+	if err := checkCacheFormat[V](format); err != nil {
 		return nil, err
 	}
 	err := cacheOptions.configureNearCache()
@@ -1048,6 +1048,11 @@ func (bc *baseClient[K, V]) initNearCache(o *NearCacheOptions) {
 		withInvalidationStrategy(o.InvalidationStrategy))
 	bc.nearCache.keySerializer = bc.keySerializer
 	bc.nearCache.valueSerializer = bc.valueSerializer
+	// Store even scalar POF updates as owned frames. Application decoders
+	// run on a read, outside the listener registry and near-cache locks.
+	if bc.nearCache.refreshesPOF() {
+		bc.nearCache.inline = false
+	}
 }
 
 // getExistingError reports conflicting type parameters for the same name.

@@ -58,7 +58,7 @@ have a 15-second ceiling. Do not replay a timed-out mutation.
 | Presence | A nil Get uses a quiescent existence check. An ambiguous previous value has unknown presence by default. Only request `preflightPresence:true` during single-writer phases without competing expiry or mutations. It uses a separate existence check. |
 | Account 10002 | A separate v1 schema session edits the retained Go object and preserves its unknown currency and data version. The independent storage member verifies the v2 result. |
 | Subscription | One subscription per process. Register lite 20 before full 41. Both use scores above ten. Request `view:true` for a maintained view. The snapshot reads only its committed image. |
-| Near reads | `nearGet` requires a subscription. Set `GO_S4_NEAR` to `invalidate` or `off` for either format. Only JSON accepts `update`. The adapter defaults to invalidation for JSON and off for POF. Ordinary reads use a separate uncached session. |
+| Near reads | `nearGet` requires a subscription. Set `GO_S4_NEAR` to `invalidate`, `update` or `off` for either format. The adapter defaults to invalidation for JSON and off for POF. Ordinary reads use a separate uncached session. |
 | Evidence | `events` retains up to 1,024 rows per generation and eight generations. Older cursors return `CURSOR_EXPIRED`. Generations and filter IDs are logical. Raw wire bytes, ACK UIDs and optional external barriers are unavailable. |
 
 `interrupt` retires the subscription's active streams, including the private

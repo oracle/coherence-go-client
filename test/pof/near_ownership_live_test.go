@@ -21,6 +21,9 @@ func TestLiveNearOwnership(t *testing.T) {
 		t.Skip("requires the isolated storage and proxy fixture")
 	}
 	for _, store := range []string{"pof", "java"} {
+		t.Run(store+"/pof-refresh", func(t *testing.T) {
+			liveNearOwnership[int32](t, address, store, "pof", coherence.ListenAll)
+		})
 		t.Run(store+"/pof-invalidate", func(t *testing.T) {
 			liveNearOwnership[int32](t, address, store, "pof", coherence.ListenAllInvalidate)
 		})
