@@ -217,8 +217,9 @@ func (c *ContinuousQueryCache[K, V]) terminateLocked(state ViewState, cause erro
 	c.active = nil
 	c.image = viewImage{}
 	for w := range c.watchers {
-		w.queue = nil
+		w.clear()
 		w.signal()
+		w.delivery().signal()
 	}
 	c.dropIndexesLocked(c.readErrorLocked())
 	c.stop(cause)

@@ -54,6 +54,14 @@ func TestLiveLocalSelections(t *testing.T) {
 		g.Expect(rows).To(gomega.HaveLen(2))
 		g.Expect(rows[0].Key).To(gomega.Equal("a"))
 		g.Expect(rows[1].Key).To(gomega.Equal("b"))
+		limits := c.SelectionLimits{MaxStaged: 8, MaxStagedBytes: 2048, MaxPending: 2, MaxBytes: 256}
+		match := func(_ context.Context, k string, v *int32) (bool, error) { return k == "a" && v != nil, nil }
+		full, closeFull := iter.Pull2(values.ChangesSelected(ctx, match, limits))
+		defer closeFull()
+		subset, closeSubset := iter.Pull2(projected.ChangesSelected(ctx, match, limits))
+		defer closeSubset()
+		selectedKeys, closeKeys := iter.Pull2(keys.ChangesSelected(ctx, func(_ context.Context, k string) (bool, error) { return k == "a", nil }, limits))
+		defer closeKeys()
 		next, stop := iter.Pull2(values.ChangesForKey(ctx, "a", 2, 256))
 		defer stop()
 		changes, end := iter.Pull2(projected.ChangesWhere(ctx, func(k string, n *int32) bool { return k == "a" && n != nil && *n == 1 }, 8, 256))
@@ -61,12 +69,15 @@ func TestLiveLocalSelections(t *testing.T) {
 		members, done := iter.Pull2(keys.ChangesWhere(ctx, func(k string) bool { return k == "a" }, 8, 256))
 		defer done()
 		for _, kind := range []c.ViewChangeKind{c.ViewInsert, c.ViewSynchronized} {
-			for _, pull := range []func() (c.ViewChange[string, int32], error, bool){next, changes} {
+			for _, pull := range []func() (c.ViewChange[string, int32], error, bool){next, changes, full, subset} {
 				item, err, ok := pull()
 				g.Expect(err).NotTo(gomega.HaveOccurred())
 				g.Expect(ok).To(gomega.BeTrue())
 				g.Expect(item.Kind).To(gomega.Equal(kind))
 			}
+			selected, err, _ := selectedKeys()
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			g.Expect(selected.Kind).To(gomega.Equal(kind))
 			member, err, _ := members()
 			g.Expect(err).NotTo(gomega.HaveOccurred())
 			g.Expect(member.Kind).To(gomega.Equal(kind))
@@ -82,8 +93,16 @@ func TestLiveLocalSelections(t *testing.T) {
 		g.Expect(exit.Kind).To(gomega.Equal(c.ViewDelete))
 		g.Expect(exit.OldValue).To(gomega.HaveValue(gomega.Equal(int32(1))))
 		g.Expect(exit.NewValue).To(gomega.BeNil())
+		for _, pull := range []func() (c.ViewChange[string, int32], error, bool){full, subset} {
+			item, err, _ := pull()
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			g.Expect(item.Kind).To(gomega.Equal(c.ViewUpdate))
+		}
 		_, err = m.Remove(ctx, "a")
 		g.Expect(err).NotTo(gomega.HaveOccurred())
+		removed, err, _ := selectedKeys()
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(removed.Kind).To(gomega.Equal(c.ViewDelete))
 		gone, err, _ := members()
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		g.Expect(gone.Kind).To(gomega.Equal(c.ViewDelete))

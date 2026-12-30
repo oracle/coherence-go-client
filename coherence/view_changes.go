@@ -75,7 +75,9 @@ type viewNotice struct {
 func (n viewNotice) size() int { return len(n.key) + len(n.old) + len(n.new) }
 
 type viewWatch struct {
-	key                  string // empty means all keys
+	selected             *viewWatch         // optional delivery queue, same view lock
+	cancel               context.CancelFunc // current predicate, cancelled by withdrawal
+	key                  string             // empty means all keys
 	limit, budget, bytes int
 	queue                []viewNotice
 	err                  error
@@ -97,8 +99,8 @@ func (w *viewWatch) push(n viewNotice) {
 		return
 	}
 	if len(w.queue) >= w.limit || n.size() > w.budget-w.bytes {
-		w.queue = nil
-		w.err = ErrViewCapacity
+		w.fail(ErrViewCapacity)
+		return
 	} else {
 		w.bytes += n.size()
 		w.queue = append(w.queue, n)
@@ -199,60 +201,70 @@ func watchView[K comparable, V, E any](ctx context.Context, c *ContinuousQueryCa
 			}
 			w.key = string(frame)
 		}
+		defer c.attachWatch(ctx, w)()
+		deliverNotices(ctx, c, codec, w, match, yield)
+	}
+}
+
+func (c *ContinuousQueryCache[K, V]) attachWatch(ctx context.Context, w *viewWatch) func() {
+	c.mu.Lock()
+	if c.watchers == nil {
+		c.watchers = make(map[*viewWatch]struct{})
+	}
+	c.watchers[w] = struct{}{}
+	if c.status.State == ViewReady {
+		w.image(c.image.rows, c.status.Generation)
+	}
+	c.mu.Unlock()
+	detach := func() {
 		c.mu.Lock()
-		if c.watchers == nil {
-			c.watchers = make(map[*viewWatch]struct{})
-		}
-		c.watchers[w] = struct{}{}
-		if c.status.State == ViewReady {
-			w.image(c.image.rows, c.status.Generation)
-		}
+		delete(c.watchers, w)
+		w.clear()
 		c.mu.Unlock()
-		detach := func() {
-			c.mu.Lock()
-			delete(c.watchers, w)
-			w.queue = nil
-			c.mu.Unlock()
+	}
+	// Cancellation also frees pending frames if the caller is paused
+	// inside a callback and has not returned control to the iterator.
+	stop := context.AfterFunc(ctx, detach)
+	return func() { stop(); detach() }
+
+}
+
+func deliverNotices[K comparable, V, E any](ctx context.Context, c *ContinuousQueryCache[K, V], codec Serializer[E], w *viewWatch, match func(K, *E) bool, yield func(ViewChange[K, E], error) bool) {
+	var zero ViewChange[K, E]
+	for {
+		n, err := c.nextNotice(ctx, w)
+		if err != nil {
+			yield(zero, err)
+			return
 		}
-		// Cancellation also frees pending frames if the caller is paused
-		// inside a callback and has not returned control to the iterator.
-		stop := context.AfterFunc(ctx, detach)
-		defer func() { stop(); detach() }()
-		for {
-			n, err := c.nextNotice(ctx, w)
-			if err != nil {
-				yield(zero, err)
-				return
-			}
-			if match != nil && n.key != "" {
-				var selected bool
-				n, selected, err = selectNotice(n, c.bc.valueKey, codec, match)
-				if err == nil && !selected {
-					continue
-				}
-			}
-			var event ViewChange[K, E]
-			if err == nil {
-				event, err = decodeNotice(n, c.bc.valueKey, codec)
-			}
-			// A decoder may block. A reset or closure during decoding
-			// invalidates even the item already removed from the queue.
-			c.mu.Lock()
-			stale := n.kind != ViewReset && (c.status.State != ViewReady || c.status.Generation != n.generation)
-			c.mu.Unlock()
-			if stale {
+		if match != nil && n.key != "" {
+			var selected bool
+			n, selected, err = selectNotice(n, c.bc.valueKey, codec, func(k K, v *E) (bool, error) { return match(k, v), nil })
+			if err == nil && !selected {
 				continue
 			}
-			if ctx.Err() != nil {
-				err = context.Cause(ctx)
-			}
-			if err != nil {
-				yield(zero, err)
-				return
-			}
-			if !yield(event, nil) {
-				return
-			}
+		}
+		var event ViewChange[K, E]
+		if err == nil {
+			event, err = decodeNotice(n, c.bc.valueKey, codec)
+		}
+		// A decoder may block. A reset or closure during decoding
+		// invalidates even the item already removed from the queue.
+		c.mu.Lock()
+		stale := n.kind != ViewReset && (c.status.State != ViewReady || c.status.Generation != n.generation)
+		c.mu.Unlock()
+		if stale {
+			continue
+		}
+		if ctx.Err() != nil {
+			err = context.Cause(ctx)
+		}
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		if !yield(event, nil) {
+			return
 		}
 	}
 }
