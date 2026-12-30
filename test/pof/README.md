@@ -1008,14 +1008,29 @@ if err != nil {
 owner, present, err := edited.Property(0)
 ```
 
-A path can cross nested indexed application records, including explicitly
-indexed hierarchy levels. Pass a nil pointer to delete a property or a
-framed POF null to store an explicit null. An absent leaf returns
-`present == false`. Missing parents, non-record traversal and invalid indexes
-are errors. The caller chooses the schema and binary width. A compact
-integer has no implicit Long type. The edited frame must still meet all
-codec limits. These methods never contact the server or mutate the original
-frame. A later unconditional Put can overwrite a concurrent update.
+The path follows the wire format. An index chooses a property in a record
+(including a hierarchy level) or a zero-based position in a collection,
+object array, primitive array or sparse array. For example, if a collection
+contains Accounts, `accounts.WithProperty(&balance, 0, 1)` replaces the
+balance in the first Account.
+
+* An absent record property or sparse hole returns `present == false`.
+  A nil replacement pointer removes such an entry. A frame from
+  `pof.Encode(nil)` stores an explicit null in a tagged slot.
+* Dense positions can only be replaced. Sparse edits keep the original
+  logical length. Missing parents and out-of-range positions are errors.
+* In a uniform container, reads restore the declared type tag and writes
+  require that exact type. For a Long slot use `pof.Encode(int64(1))`.
+  Compact integers, narrower types and nulls are rejected.
+* A byte array exposes Octets. Binary and maps have no positional access.
+  In a Java char array an unpaired surrogate is preserved when editing
+  another position, but cannot be selected as a standalone Character.
+  These methods do not traverse reference graphs.
+
+The result must still meet all codec limits. Edits are local and preserve
+the original frame. A later unconditional Put can overwrite a concurrent
+update. [NestedEditFixtures.java](NestedEditFixtures.java) produces complete
+Java frames for a nested replacement, sparse deletion and insertion.
 
 Indexes must increase strictly from 0 through 2147483646. Gaps are allowed.
 Java reserves 2147483647. The explicit fields retain zero, false and nil.

@@ -166,7 +166,7 @@ def main():
             src / "PortableFixtures.java", recovery / "InteropBarriers.java",
             recovery / "InteropReferenceCache.java", recovery / "RecoveryCommands.java",
             JAVA / "SnapshotBarrier.java", HERE / "KeyPeer.java", HERE / "AssociationFixtures.java",
-            HERE / "HierarchyFixtures.java", HERE / "ExtendFixtures.java",
+            HERE / "HierarchyFixtures.java", HERE / "ExtendFixtures.java", HERE / "NestedEditFixtures.java",
         ])
         if args.protocol == "1":
             from messaging import run_messaging
@@ -175,6 +175,10 @@ def main():
         if controls != (HERE.parents[1] / "coherence/testdata/extend.hex").read_bytes():
             raise ValueError("Java event, index or priority controls changed")
         print("Verified Java event, index and priority controls", file=sys.stderr)
+        edits = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.NestedEditFixtures"])
+        if edits != (HERE / "testdata/nested-edit.hex").read_bytes():
+            raise ValueError("Java nested edit fixtures changed")
+        print("Verified Java nested edit fixtures", file=sys.stderr)
         references = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.ReferenceFixtures"])
         if references != (HERE / "testdata/references.hex").read_bytes():
             raise ValueError("Java reference fixtures changed")

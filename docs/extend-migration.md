@@ -258,8 +258,9 @@ Keep projections read-only because there is no general inverse.
 * **Serialization and messaging.** [POF paths](../test/pof/README.md#key-extraction-and-pof-paths)
   operate on server-side binary entries. For local application records,
   [Property and WithProperty](../coherence/pof/edit.go) preserve unknown
-  fields without a registered reader. They do not traverse collections
-  or resolve graph references.
+  fields without a registered reader. Paths cross records, collections
+  and arrays, including sparse slots. Dense positions allow replacement
+  only. Map traversal and reference graphs are unsupported.
   [Messaging capabilities](../README.md#messaging-capabilities) are
   tested against Java peers. Their scope is independent of Extend cache
   compatibility.
