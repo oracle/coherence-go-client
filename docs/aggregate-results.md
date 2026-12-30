@@ -1,5 +1,36 @@
 # Choosing aggregate result types
 
+## Java decimal arithmetic
+
+On a POF session, use a BigDecimal extractor with `aggregators.DecimalMin`,
+`DecimalMax`, `DecimalSum` or `DecimalAverage`. For example, given a map of
+`pof.BigDecimal` values, the following reads the exact sum.
+
+```go
+total, err := coherence.Aggregate(ctx, prices,
+    aggregators.DecimalSum(extractors.Identity[pof.BigDecimal]()))
+if err == nil && total != nil {
+    amount := total.Rat()
+    fmt.Println(amount.String(), total.Scale)
+}
+```
+
+`pof.BigDecimal` describes a stored value, including its encoded width.
+A non-null result is a `pof.Decimal` with a coefficient and scale. A
+selection with no non-null numbers returns nil. The service computes
+the mean with its Java rounding policy. The default for a sum with scale
+zero rounds one third to 0.33333333. Equal values can have different
+scales, so avoid relying on the scale of a particular tied operand.
+Results must fit the server's POF decimal encoding.
+
+These four methods require POF and reject JSON before dispatch. Stock
+JSON lacks the decimal extrema aliases. Existing `Sum` and `Average`
+continue to return `big.Rat`. A primitive numeric attribute can be
+converted via Java double arithmetic, so use decimal storage end to end
+when the coefficient must remain exact.
+
+## Nullable and grouped results
+
 A grouped result has one entry per group, even when a group key or child
 result is null. Java JSON may omit a null field. Go rejects the whole reply
 if a missing or null field would become a concrete zero value. This keeps a
