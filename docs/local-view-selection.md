@@ -48,3 +48,43 @@ Their queue must fit the unfiltered image and synchronization marker,
 even for a selective predicate. A slow consumer can overflow independently.
 Break or cancel to unsubscribe. Each read can observe a later committed
 generation. Use a source query for a fresh server result.
+
+## Multiple property indexes
+
+Use `IndexBy` on a full-value view to maintain several independent
+properties without opening another subscription. For example, given a
+view of products keyed by SKU, a price index can select a price interval.
+
+```go
+prices, err := coherence.IndexBy(ctx, products,
+    func(_ context.Context, p *Product) (*int32, error) {
+        if p == nil {
+            return nil, nil
+        }
+        return &p.PriceCents, nil
+    }, 1<<20)
+if err != nil {
+    return err
+}
+defer prices.Close()
+lo, hi := int32(100), int32(500)
+rows, err := coherence.SelectRange(prices, &lo, &hi, true, false,
+    func(_ string, p *Product) bool { return p.InStock })
+```
+
+`Keys` tests exact session encoding, including `Keys(nil)` for a null
+extraction. `RangeKeys` and `SelectRange` use ascending Go order, skip
+nulls and break ties by encoded field and key. Selection sees detached
+rows from the same image as the range. The optional predicate runs on
+the caller. These queries do not touch a server index.
+
+Use a deterministic, cancellation-aware extractor. It runs on detached
+values outside the view lock, initially on the caller and subsequently
+on the view worker. Never wait for the worker or close the view from an
+extractor. If the committed image changes while building the index,
+construction can return `ErrViewUnavailable`.
+
+Each limit covers the encoded key and extracted value per row. Pending
+updates have a separate staging allowance of the same size. An extraction
+error or overflow retires the affected index only. Losing the view
+generation retires every index. Recreate indexes explicitly after recovery.
