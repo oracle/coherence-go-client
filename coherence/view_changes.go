@@ -49,19 +49,19 @@ type ViewChange[K comparable, V any] struct {
 // for a complete image plus its marker. Overflow fails only this consumer
 // with ErrViewCapacity. Break or cancel ctx to unsubscribe.
 func (c *ContinuousQueryCache[K, V]) Changes(ctx context.Context, maxPending, maxBytes int) iter.Seq2[ViewChange[K, V], error] {
-	return watchView(ctx, c, c.bc.valueSerializer, maxPending, maxBytes)
+	return watchView(ctx, c, c.bc.valueSerializer, maxPending, maxBytes, nil, nil)
 }
 
 // Changes follows [ContinuousQueryCache.Changes] using only projected values.
 // Changes to the source that leave the projection unchanged are omitted.
 func (s *ProjectedQueryCache[K, V, E]) Changes(ctx context.Context, maxPending, maxBytes int) iter.Seq2[ViewChange[K, E], error] {
-	return watchView(ctx, s.view, s.codec, maxPending, maxBytes)
+	return watchView(ctx, s.view, s.codec, maxPending, maxBytes, nil, nil)
 }
 
 // Changes follows [ContinuousQueryCache.Changes] for membership only.
 // No values are requested or decoded.
 func (s *ContinuousKeySet[K, V]) Changes(ctx context.Context, maxPending, maxBytes int) iter.Seq2[ViewChange[K, struct{}], error] {
-	return watchView[K, V, struct{}](ctx, s.view, nil, maxPending, maxBytes)
+	return watchView[K, V, struct{}](ctx, s.view, nil, maxPending, maxBytes, nil, nil)
 }
 
 // Frames in the queue refer to immutable strings. No serialization or
@@ -75,6 +75,7 @@ type viewNotice struct {
 func (n viewNotice) size() int { return len(n.key) + len(n.old) + len(n.new) }
 
 type viewWatch struct {
+	key                  string // empty means all keys
 	limit, budget, bytes int
 	queue                []viewNotice
 	err                  error
@@ -89,6 +90,9 @@ func (w *viewWatch) signal() {
 }
 
 func (w *viewWatch) push(n viewNotice) {
+	if w.key != "" && n.key != "" && n.key != w.key {
+		return
+	}
 	if w.err != nil {
 		return
 	}
@@ -175,7 +179,7 @@ func decodeNotice[K comparable, E any](n viewNotice, decode func(string) (K, err
 	return event, err
 }
 
-func watchView[K comparable, V, E any](ctx context.Context, c *ContinuousQueryCache[K, V], codec Serializer[E], limit, budget int) iter.Seq2[ViewChange[K, E], error] {
+func watchView[K comparable, V, E any](ctx context.Context, c *ContinuousQueryCache[K, V], codec Serializer[E], limit, budget int, key *K, match func(K, *E) bool) iter.Seq2[ViewChange[K, E], error] {
 	return func(yield func(ViewChange[K, E], error) bool) {
 		var zero ViewChange[K, E]
 		if err := context.Cause(ctx); err != nil {
@@ -187,6 +191,14 @@ func watchView[K comparable, V, E any](ctx context.Context, c *ContinuousQueryCa
 			return
 		}
 		w := &viewWatch{limit: limit, budget: budget, wake: make(chan struct{}, 1)}
+		if key != nil {
+			frame, err := c.bc.keySerializer.Serialize(*key)
+			if err != nil {
+				yield(zero, err)
+				return
+			}
+			w.key = string(frame)
+		}
 		c.mu.Lock()
 		if c.watchers == nil {
 			c.watchers = make(map[*viewWatch]struct{})
@@ -212,7 +224,17 @@ func watchView[K comparable, V, E any](ctx context.Context, c *ContinuousQueryCa
 				yield(zero, err)
 				return
 			}
-			event, err := decodeNotice(n, c.bc.valueKey, codec)
+			if match != nil && n.key != "" {
+				var selected bool
+				n, selected, err = selectNotice(n, c.bc.valueKey, codec, match)
+				if err == nil && !selected {
+					continue
+				}
+			}
+			var event ViewChange[K, E]
+			if err == nil {
+				event, err = decodeNotice(n, c.bc.valueKey, codec)
+			}
 			// A decoder may block. A reset or closure during decoding
 			// invalidates even the item already removed from the queue.
 			c.mu.Lock()
