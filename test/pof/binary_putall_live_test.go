@@ -61,9 +61,13 @@ func TestLiveBinaryPutAll(t *testing.T) {
 	for _, store := range []string{"pof", "java"} {
 		for _, tc := range cases {
 			t.Run(store+"/"+tc.name, func(t *testing.T) {
-				_, binary := tc.entries[bin]
-				if store == "java" && s.GetProtocolVersion() == 1 && binary && len(tc.entries) > 1 && !tc.individual && os.Getenv("GO_POF_KNOWN_255") == "1" {
-					t.Skip("oracle/coherence#255 affects this ConverterMap class")
+				if store == "java" && s.GetProtocolVersion() == 1 && os.Getenv("GO_POF_KNOWN_255") == "1" &&
+					!tc.individual && len(tc.entries) > 1 {
+					for key := range tc.entries {
+						if _, binary := key.(pof.BinaryKey); binary {
+							t.Skip("oracle/coherence#255 affects this ConverterMap class")
+						}
+					}
 				}
 				g := gomega.NewWithT(t)
 				cache := store + "-binary-putall-" + uuid.NewString()
