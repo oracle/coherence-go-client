@@ -186,9 +186,45 @@ Closing a reader leaves the backing handle and siblings usable.
 
 Invalidation uses the original key identity even when a shared listener
 also receives full values. Reads bypass the local image during recovery.
-POF readers preserve key widths and owned frames. Refresh would also have
-to verify each incoming payload, avoid caching a transformed value and
-fence late fills and old generations. Use invalidation for POF today.
+For POF, a handle using ListenAll refreshes residents from full events.
+Choose invalidation for independent readers or to avoid carrying full values
+on every change. A listener-free cache could return a deleted value for the
+entire local TTL, including after remote expiry. If such staleness is
+acceptable, bound both age and capacity in an application-owned snapshot
+and discard it on connection loss. Go provides no logical or listener-free
+near-cache policy.
+
+## Grouping concurrent writes
+
+Use [NewWriteBundler](../coherence/write_bundle.go) for overlapping writes
+to one handle when callers need confirmation only. Defer Close after
+construction. Like the [Extend bulk write path](https://github.com/oracle/coherence-cpp-extend-client/blob/7e496a1f9b077fd79966e16470776262f3fd12f8/src/coherence/net/cache/BundlingNamedCache.cpp#L115-L154),
+these operations discard previous values. Use ordinary Put or Remove to
+retrieve the old value atomically. Reading it first can race another writer.
+
+One worker dispatches batches in admission order. The configured size bounds
+each request. The timer starts with its first admitted write. A repeated
+key, different expiry or transition between Put and Remove starts another
+batch. Calls carrying outgoing gRPC metadata run separately. Ordering applies
+within one bundler. Separate writers may interleave.
+
+* Put inherits the source default expiry. PutWithExpiry accepts a whole
+  millisecond duration, zero for the server default or ExpiryNever.
+  Even a singleton uses PutAll and its [expiry safeguards](#server-compatibility-and-expiry).
+  Check [Java #255](https://github.com/oracle/coherence/issues/255) before
+  using binary keys with a converting store.
+* Remove uses a conditional removal processor and requires a complete
+  response for each requested key. An absent key succeeds. Qualify
+  [InvokeAll failure propagation](https://github.com/oracle/coherence/issues/253)
+  on the deployed proxy. A terminal error can follow partial mutation.
+* Caller deadlines include queuing. Cancellation before the worker commits
+  the batch to dispatch drops that write. After dispatch the caller can stop
+  waiting while the shared RPC continues under the session timeout. Local
+  near caches are invalidated before and after each request.
+* A failed dispatched batch fails its waiting callers and stops the worker.
+  Close also cancels pending work and leaves the source open. Neither action
+  can roll back server changes. Resolve unknown outcomes from authoritative
+  state before creating another bundler. The worker never retries a mutation.
 
 ## Grouping concurrent reads
 
@@ -299,6 +335,12 @@ Keep projections read-only because there is no general inverse.
   the installing session closes. Ordinary listener cleanup cannot
   guarantee removal. Managed installation would need explicit rule
   identity, ownership and verified removal by an authorized operator.
+  Keep one administrative owner per service, scope, cache and serialized
+  trigger. Retain the exact registration and a removal procedure outside
+  the client session. Treat a lost acknowledgement as an unknown install
+  or removal. Verify the rule on the service before taking further action,
+  including after release, reconnect or shutdown. Go does not reinstall
+  triggers during listener recovery.
 * **Serialization and messaging.** [POF paths](../test/pof/README.md#key-extraction-and-pof-paths)
   operate on server-side binary entries. For local application records,
   [Property and WithProperty](../coherence/pof/edit.go) preserve unknown
