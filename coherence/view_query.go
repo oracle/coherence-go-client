@@ -15,17 +15,17 @@ import (
 // key and value and runs outside the view lock. A nil value is a stored null.
 // A nil predicate returns every row. Results preserve distinct wire keys.
 func (c *ContinuousQueryCache[K, V]) Select(match func(K, *V) bool) ([]Entry[K, *V], error) {
-	return selectRows(c, c.bc.valueSerializer, match)
+	return selectRows(c, c.bc.valueSerializer, match, false)
 }
 
 // Select filters the projected values of one committed image locally.
 // The predicate receives a detached key and result, including null results.
 // A nil predicate returns every row.
 func (s *ProjectedQueryCache[K, V, E]) Select(match func(K, *E) bool) ([]Entry[K, *E], error) {
-	return selectRows(s.view, s.codec, match)
+	return selectRows(s.view, s.codec, match, false)
 }
 
-func selectRows[K comparable, V, E any](c *ContinuousQueryCache[K, V], codec Serializer[E], match func(K, *E) bool) ([]Entry[K, *E], error) {
+func selectRows[K comparable, V, E any](c *ContinuousQueryCache[K, V], codec Serializer[E], match func(K, *E) bool, ordered bool) ([]Entry[K, *E], error) {
 	c.mu.Lock()
 	if err := c.readErrorLocked(); err != nil {
 		c.mu.Unlock()
@@ -36,6 +36,9 @@ func selectRows[K comparable, V, E any](c *ContinuousQueryCache[K, V], codec Ser
 		frames = append(frames, Entry[string, string]{Key: key, Value: value})
 	}
 	c.mu.Unlock()
+	if ordered {
+		slices.SortFunc(frames, func(a, b Entry[string, string]) int { return cmp.Compare(a.Key, b.Key) })
+	}
 	rows := make([]Entry[K, *E], 0, len(frames))
 	for _, frame := range frames {
 		key, err := c.bc.valueKey(frame.Key)

@@ -8,11 +8,12 @@ package coherence
 
 import "errors"
 
-// ViewIndex is a local equality index over one generation of a projection.
+// ViewIndex is a local equality index over one generation of a view.
 // It never creates or removes a server index. Use Close when finished.
 type ViewIndex[K comparable, V, E any] struct {
-	source *ProjectedQueryCache[K, V, E]
-	index  *viewIndex
+	source    *ProjectedQueryCache[K, V, E]
+	index     *viewIndex
+	nullFrame string // source nulls have serialized bytes, projected nulls do not
 }
 
 type viewIndex struct {
@@ -67,7 +68,11 @@ func (i *ViewIndex[K, V, E]) Keys(value *E) ([]K, error) {
 		c.mu.Unlock()
 		return nil, i.index.err
 	}
-	bucket := i.index.rows[string(frame)]
+	bucketID := string(frame)
+	if len(frame) == 0 {
+		bucketID = i.nullFrame
+	}
+	bucket := i.index.rows[bucketID]
 	keys := make([]string, 0, len(bucket))
 	for k := range bucket {
 		keys = append(keys, k)
