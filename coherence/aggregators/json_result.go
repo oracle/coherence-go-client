@@ -9,6 +9,8 @@ package aggregators
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"reflect"
 
 	"github.com/oracle/coherence-go-client/v2/internal/jsonresult"
 )
@@ -19,9 +21,17 @@ type jsonEntry struct {
 	Value json.RawMessage `json:"value"`
 }
 
-func field(raw json.RawMessage, dest any) error {
-	if len(raw) == 0 {
-		return nil
+// Java omits null keys and values. encoding/json alone accepts null for
+// concrete types and silently leaves their zero value in the new entry.
+func field(name string, raw json.RawMessage, dest any) error {
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		t := reflect.TypeOf(dest).Elem()
+		switch t.Kind() {
+		case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Interface:
+			return nil
+		default:
+			return fmt.Errorf("null aggregate %s cannot be represented by %v", name, t)
+		}
 	}
 	return jsonresult.Decode(raw, dest)
 }
@@ -33,10 +43,10 @@ func (e *Entry[K, V]) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	result := Entry[K, V]{Type: raw.Type}
-	if err := field(raw.Key, &result.Key); err != nil {
+	if err := field("key", raw.Key, &result.Key); err != nil {
 		return err
 	}
-	if err := field(raw.Value, &result.Value); err != nil {
+	if err := field("value", raw.Value, &result.Value); err != nil {
 		return err
 	}
 	*e = result
@@ -55,7 +65,7 @@ func (e *TupleGroup[T]) UnmarshalJSON(data []byte) error {
 	if err := decoder.Decode(&result.Key); err != nil {
 		return err
 	}
-	if err := field(raw.Value, &result.Value); err != nil {
+	if err := field("value", raw.Value, &result.Value); err != nil {
 		return err
 	}
 	*e = result
