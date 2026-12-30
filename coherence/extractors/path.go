@@ -171,3 +171,20 @@ func IsViewKeyExtractor[T, E any](e ValueExtractor[T, E]) bool {
 	}
 	return false
 }
+
+// ProposalProperty identifies a simple value property that can be read
+// from the encoded proposal. It excludes methods, key delegates and chains.
+func ProposalProperty[E any](e ValueExtractor[any, E], format string) (string, int32, bool) {
+	switch x := e.(type) {
+	case *universalExtractor[any, E]:
+		if x != nil && format == "json" && x.viewStep() && !strings.ContainsAny(x.Name, ".@") {
+			return x.Name, 0, true
+		}
+	case *PofExtractor[E]:
+		if x != nil && format == "pof" && x.target == 0 {
+			i, ok := x.path.Property()
+			return "", i, ok
+		}
+	}
+	return "", 0, false
+}

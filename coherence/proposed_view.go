@@ -10,6 +10,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"time"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 )
@@ -18,12 +20,14 @@ import (
 // No member of the batch has been dispatched.
 var ErrViewProposal = errors.New("proposed value does not match the view")
 
-// ProposedQueryCache admits puts according to the proposed entry. It
-// exposes no arbitrary entry processors or per-entry expiration options.
-type ProposedQueryCache[K comparable, V int32 | string] struct {
-	writer *WritableQueryCache[K, V]
-	guard  *viewPredicate
-	accept func(V) bool
+// ProposedQueryCache admits puts according to the proposed entry. A nonzero
+// expiry is available only when admission depends entirely on the proposal.
+type ProposedQueryCache[K comparable, V any] struct {
+	writer      *WritableQueryCache[K, V]
+	guard       *viewPredicate
+	accept      func(V) bool
+	acceptFrame func([]byte) bool
+	unguarded   bool
 }
 
 // NewProposedQueryCache permits missing, null and excluded entries to
@@ -44,6 +48,29 @@ func NewProposedQueryCache[K comparable, V int32 | string](ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
+	return openProposal(ctx, source, predicate, keys, accept, nil, options...)
+}
+
+// NewProposedRecordQueryCache checks the exact serialized candidate before
+// dispatch. Use direct JSON string or int32 fields, or direct typed Pof
+// indexes (string, int32, int64) on POF storage. V must be a struct.
+// Each comparison requires a present, non-null field. Combine comparisons
+// and optional server key guards using And, All or Between.
+func NewProposedRecordQueryCache[K comparable, V any](ctx context.Context, source NamedMap[K, V], predicate filters.Filter, options ...ViewOption) (*ProposedQueryCache[K, V], error) {
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	if source == nil {
+		return nil, errors.New("a proposed record view requires a source")
+	}
+	keys, accept, err := filters.SplitRecordProposal[V](predicate, source.getBaseClient().format)
+	if err != nil {
+		return nil, err
+	}
+	return openProposal(ctx, source, predicate, keys, nil, accept, options...)
+}
+
+func openProposal[K comparable, V any](ctx context.Context, source NamedMap[K, V], predicate, keys filters.Filter, accept func(V) bool, acceptFrame func([]byte) bool, options ...ViewOption) (*ProposedQueryCache[K, V], error) {
 	guard, err := source.getBaseClient().session.freezePredicate(keys)
 	if err != nil {
 		return nil, err
@@ -52,7 +79,7 @@ func NewProposedQueryCache[K comparable, V int32 | string](ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
-	return &ProposedQueryCache[K, V]{writer: &WritableQueryCache[K, V]{view: view}, guard: guard, accept: accept}, nil
+	return &ProposedQueryCache[K, V]{writer: &WritableQueryCache[K, V]{view: view}, guard: guard, accept: accept, acceptFrame: acceptFrame, unguarded: reflect.TypeOf(keys) == reflect.TypeOf(filters.Always())}, nil
 }
 
 // View returns the committed, read-only source image.
@@ -73,22 +100,56 @@ func (w *ProposedQueryCache[K, V]) Put(ctx context.Context, key K, value V) (boo
 	return len(applied) == 1 && applied[0], err
 }
 
-// PutAll validates all proposed values and prepares all processors before
-// sending the first request. Keys are checked individually on the server.
-// On failure only the confirmed prefix is returned. There is no rollback
-// or automatic retry. Concurrent writers can replace an accepted value.
+// ErrGuardedExpiry indicates that the entry-side processor cannot set an
+// explicit expiry atomically with its key check.
+var ErrGuardedExpiry = errors.New("a key-guarded proposal cannot set a nonzero expiry")
+
+// PutWithExpiry overrides the handle default. Zero selects ordinary server
+// expiry. Use ExpiryNever for no expiry. A nonzero TTL requires a pure
+// proposed-value predicate and is sent in a single Put.
+func (w *ProposedQueryCache[K, V]) PutWithExpiry(ctx context.Context, key K, value V, ttl time.Duration) (bool, error) {
+	applied, err := w.put(ctx, []Entry[K, V]{{Key: key, Value: value}}, singlePutExpiry(ttl))
+	return len(applied) == 1 && applied[0], err
+}
+
+// PutAll validates every value and prepares every write before dispatch.
+// Puts inherit the source handle's default expiry. A nonzero default cannot
+// be combined with an entry-side key check. On failure only the confirmed
+// prefix is returned. There is no rollback or automatic retry.
 func (w *ProposedQueryCache[K, V]) PutAll(ctx context.Context, entries []Entry[K, V]) ([]bool, error) {
-	// Capture immutable scalars once. Even a custom key marshaler cannot
-	// substitute another value between validation and processor encoding.
+	return w.put(ctx, entries, singlePutExpiry(w.writer.view.bc.cacheOpts.DefaultExpiry))
+}
+
+func (w *ProposedQueryCache[K, V]) put(ctx context.Context, entries []Entry[K, V], ttl time.Duration) ([]bool, error) {
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	if err := checkCacheExpiry(ttl); err != nil {
+		return nil, err
+	}
+	if ttl != 0 && !w.unguarded {
+		return nil, ErrGuardedExpiry
+	}
+	bc := w.writer.view.bc
+	// Freeze the exact operands before any key marshaler or RPC runs.
 	batch := make([]Entry[K, V], len(entries))
+	frames := make([][]byte, len(entries))
 	for i, row := range entries {
 		if err := context.Cause(ctx); err != nil {
 			return nil, err
 		}
-		if !w.accept(row.Value) {
+		if w.accept != nil && !w.accept(row.Value) {
 			return nil, fmt.Errorf("%w at index %d", ErrViewProposal, i)
 		}
+		frame, err := bc.valueSerializer.Serialize(row.Value)
+		if err != nil {
+			return nil, err
+		}
+		if w.acceptFrame != nil && !w.acceptFrame(frame) {
+			return nil, fmt.Errorf("%w at index %d", ErrViewProposal, i)
+		}
+		frames[i] = frame
 		batch[i] = row
 	}
-	return w.writer.putAll(ctx, batch, w.guard)
+	return w.writer.putAll(ctx, batch, w.guard, frames, ttl)
 }

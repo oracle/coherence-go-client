@@ -92,3 +92,7 @@ func PriorityTask(id int32, execution, request, priority int64, delegate any) Ob
 func ValidPriority(execution, request, priority int64) bool {
 	return execution >= -1 && request >= -1 && priority >= 0 && priority <= 2
 }
+
+// FrozenOperand is a validated proposal serialized by the session's data
+// codec. Its bytes exclude the external framing marker.
+type FrozenOperand string

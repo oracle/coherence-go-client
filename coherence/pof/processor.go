@@ -33,6 +33,9 @@ func (w *writer) operand(op ctl.Operand, depth int) error {
 	if op.Versionable && !w.controls.byType[reflect.TypeOf(op.Value)].versionable {
 		return fmt.Errorf("%w: %T requires a Java Versionable registration", ErrUnsupported, op.Value)
 	}
+	if raw, ok := op.Value.(ctl.FrozenOperand); ok {
+		return w.appendRoot([]byte(raw), depth)
+	}
 	frame, err := NewSerializer[any](w.controls).Serialize(op.Value)
 	if err != nil {
 		return err

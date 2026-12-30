@@ -8,7 +8,11 @@ package coherence
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"time"
+
+	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/processors"
@@ -39,10 +43,10 @@ func (w *WritableQueryCache[K, V]) putGuard() filters.Filter {
 // the returned prefix is complete, the failed request may have committed,
 // and subsequent requests have not been sent. There is no rollback or replay.
 func (w *WritableQueryCache[K, V]) PutAll(ctx context.Context, entries []Entry[K, V]) ([]bool, error) {
-	return w.putAll(ctx, entries, w.putGuard())
+	return w.putAll(ctx, entries, w.putGuard(), nil, 0)
 }
 
-func (w *WritableQueryCache[K, V]) putAll(ctx context.Context, entries []Entry[K, V], guard filters.Filter) ([]bool, error) {
+func (w *WritableQueryCache[K, V]) putAll(ctx context.Context, entries []Entry[K, V], guard filters.Filter, proposals [][]byte, ttl time.Duration) ([]bool, error) {
 	c := w.view
 	g, err := c.admitSource(ctx)
 	if err != nil || len(entries) == 0 {
@@ -64,7 +68,19 @@ func (w *WritableQueryCache[K, V]) putAll(ctx context.Context, entries []Entry[K
 		if err = context.Cause(ctx); err != nil {
 			return nil, err
 		}
-		update := processors.ConditionalPut[any](guard, row.Value)
+		if ttl != 0 {
+			agents[i] = proposals[i]
+			continue
+		}
+		var value any = row.Value
+		if proposals != nil {
+			if bc.format == "pof" {
+				value = ctl.FrozenOperand(proposals[i][1:])
+			} else {
+				value = json.RawMessage(proposals[i][1:])
+			}
+		}
+		update := processors.ConditionalPut[any](guard, value)
 		agents[i], err = bc.session.serializeControl(processors.Nop().When(guard).AndThen(update))
 		if err != nil {
 			return nil, err
@@ -81,11 +97,7 @@ func (w *WritableQueryCache[K, V]) putAll(ctx context.Context, entries []Entry[K
 		if g.ctx.Err() != nil {
 			return confirmed, ErrViewUnavailable
 		}
-		reply, err := invokePrepared[K, V, []any](ctx, bc, k, agents[i])
-		var applied bool
-		if err == nil {
-			applied, err = writeDecision(reply)
-		}
+		applied, err := w.applyPut(ctx, k, agents[i], ttl)
 		if err != nil {
 			g.lost(err)
 			return confirmed, err
@@ -93,6 +105,20 @@ func (w *WritableQueryCache[K, V]) putAll(ctx context.Context, entries []Entry[K
 		confirmed = append(confirmed, applied)
 	}
 	return confirmed, nil
+}
+
+func (w *WritableQueryCache[K, V]) applyPut(ctx context.Context, key, payload []byte, ttl time.Duration) (bool, error) {
+	bc := w.view.bc
+	if ttl != 0 {
+		defer bc.session.fenceNear(bc.name, key)()
+		_, err := bc.putFrame(ctx, key, payload, ttl)
+		return err == nil, err
+	}
+	reply, err := invokePrepared[K, V, []any](ctx, bc, key, payload)
+	if err != nil {
+		return false, err
+	}
+	return writeDecision(reply)
 }
 
 // InvokeViewFilter runs a processor on present entries matching both the
