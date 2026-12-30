@@ -725,7 +725,12 @@ for _, row := range totals.Entries {
 highest, err := coherence.Aggregate(ctx, cache, aggregators.TopValues(balance, 2))
 ```
 
-* `Composite` preserves result order and Java types. In the example each
+* With JSON, `Composite` preserves result order and returns a Go `[]any`.
+  A count in that list is a `float64`. Arithmetic wrappers decode to `big.Rat`
+  (BigDecimal) and `big.Int` (BigInteger) even inside a list or group.
+  The single-result signature of `AndThen` cannot represent this list.
+  Both serializers reject it locally. Use `Composite` for multiple results.
+* With POF, `Composite` preserves result order and Java types. In the example each
   group contains an `int32` and a `pof.Decimal` with the exact unscaled
   integer and scale. Empty input to the composite returns `[int32(0), nil]`.
   Use `Composite` for mixed results because `AndThen` declares a single

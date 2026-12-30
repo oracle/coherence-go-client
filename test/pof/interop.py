@@ -168,7 +168,7 @@ def main():
             recovery / "InteropReferenceCache.java", recovery / "RecoveryCommands.java",
             JAVA / "SnapshotBarrier.java", HERE / "KeyPeer.java", HERE / "AssociationFixtures.java",
             HERE / "HierarchyFixtures.java", HERE / "ExtendFixtures.java", HERE / "NestedEditFixtures.java",
-            HERE / "NumericFixtures.java", HERE / "OpaqueFixtures.java", HERE / "QueryOptionFixtures.java",
+            HERE / "AggregateResultFixtures.java", HERE / "NumericFixtures.java", HERE / "OpaqueFixtures.java", HERE / "QueryOptionFixtures.java",
         ])
         if args.protocol == "1":
             from messaging import run_messaging
@@ -177,6 +177,10 @@ def main():
         if controls != (HERE.parents[1] / "coherence/testdata/extend.hex").read_bytes():
             raise ValueError("Java event, index or priority controls changed")
         print("Verified Java event, index and priority controls", file=sys.stderr)
+        frames = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.AggregateResultFixtures"])
+        if frames != (HERE.parents[1] / "coherence/testdata/aggregate-results.tsv").read_bytes():
+            raise ValueError("Java JSON/POF result fixtures changed")
+        print("Verified Java aggregate result pairs", file=sys.stderr)
         numeric = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.NumericFixtures"])
         if numeric != (HERE / "testdata/numeric.hex").read_bytes():
             raise ValueError("Java numeric aggregation fixtures changed")
@@ -270,7 +274,7 @@ def main():
                 required.add("TestLiveQueryPager")
             if not args.ce.startswith("14.1.2-"):
                 required.add("TestLiveVectors")
-            required.add("TestLiveBundledWrites")
+            required.update({"TestLiveBundledWrites", "TestLiveJSONAggregates"})
             pattern = "^(" + "|".join(sorted(required)) + ")$" if args.driver else (
                 "^Test(Live|JavaKeyExchange|JavaSnapshotBarrier|JavaAccountExample)"
             )
