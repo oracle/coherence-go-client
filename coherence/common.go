@@ -78,11 +78,11 @@ const (
 var (
 	// ErrBulkExpiryUnsupported indicates that a nonzero PutAllWithExpiry
 	// request was rejected locally before sending any entries.
-	ErrBulkExpiryUnsupported = errors.New("this Coherence cluster version does not support PutAllWithExpiry")
+	ErrBulkExpiryUnsupported = errors.New("nonzero PutAllWithExpiry requires a verified v1 proxy")
 
 	// ErrConditionalExpiryUnsupported indicates that PutIfAbsentWithExpiry
 	// cannot set a nonzero expiry reliably on this protocol.
-	ErrConditionalExpiryUnsupported = errors.New("this Coherence cluster version does not support PutIfAbsentWithExpiry")
+	ErrConditionalExpiryUnsupported = errors.New("nonzero PutIfAbsentWithExpiry requires a verified v1 proxy")
 
 	// ErrDestroyed indicates that the NamedMap or NamedCache has been destroyed and can no-longer be used.
 	ErrDestroyed = errors.New("the NamedMap or NamedCache has been destroyed and is not usable")
@@ -155,7 +155,9 @@ func (n NearCacheOptions) String() string {
 		n.TTL, n.HighUnits, n.HighUnitsMemory, n.PruneFactor, getInvalidationStrategyString(n.InvalidationStrategy))
 }
 
-// WithExpiry returns a function to set the default expiry for a [NamedCache]. This option is not valid on [NamedMap].
+// WithExpiry sets the default for [NamedCache] Put only, using PutWithExpiry
+// duration rules. PutAll and PutIfAbsent keep the server default. This
+// option is invalid on [NamedMap].
 func WithExpiry(ttl time.Duration) func(cacheOptions *CacheOptions) {
 	return func(s *CacheOptions) {
 		s.DefaultExpiry = ttl
@@ -1010,6 +1012,28 @@ func checkCacheExpiry(ttl time.Duration) error {
 	return nil
 }
 
+// Honor the documented minimum TTL for a single Put without converting
+// a sub-millisecond request into the server default.
+func singlePutExpiry(ttl time.Duration) time.Duration {
+	if ttl > 0 && ttl < time.Millisecond {
+		return time.Millisecond
+	}
+	return ttl
+}
+
+func (s *Session) checkWriteExpiry(kind pb1.NamedCacheRequestType, ttl time.Duration) error {
+	if ttl != 0 {
+		info, err := s.GetCacheServiceInfo()
+		if err != nil {
+			return err
+		}
+		if err := info.checkExpiry(kind); err != nil {
+			return err
+		}
+	}
+	return checkCacheExpiry(ttl)
+}
+
 // executePutAll executes the PutAll operation against a baseClient.
 func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V], entries map[K]V, ttl time.Duration) error {
 	newCtx, cancel := bc.session.ensureContext(ctx)
@@ -1027,13 +1051,7 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 		return err
 	}
 
-	if ttl != 0 && bc.session.GetProtocolVersion() > 0 {
-		// oracle/coherence#234: Complete and containsKey can both succeed
-		// while the proxy has stored null for every key in the request.
-		return fmt.Errorf("%w: affected v1 proxies can store null values", ErrBulkExpiryUnsupported)
-	}
-
-	if err := checkCacheExpiry(ttl); err != nil {
+	if err := bc.session.checkWriteExpiry(pb1.NamedCacheRequestType_PutAll, ttl); err != nil {
 		return err
 	}
 
@@ -1120,11 +1138,7 @@ func executePutIfAbsent[K comparable, V any](ctx context.Context, bc *baseClient
 		return zeroValue, err
 	}
 
-	// oracle/coherence#235: affected proxies ignore the supplied TTL.
-	if ttl != 0 && bc.session.GetProtocolVersion() > 0 {
-		return nil, ErrConditionalExpiryUnsupported
-	}
-	if err := checkCacheExpiry(ttl); err != nil {
+	if err := bc.session.checkWriteExpiry(pb1.NamedCacheRequestType_PutIfAbsent, ttl); err != nil {
 		return nil, err
 	}
 	binKey, err = bc.keySerializer.Serialize(key)
@@ -1139,7 +1153,7 @@ func executePutIfAbsent[K comparable, V any](ctx context.Context, bc *baseClient
 
 	defer bc.session.fenceNear(bc.name, binKey)()
 	if bc.session.GetProtocolVersion() > 0 {
-		bytesResult, err = bc.session.v1StreamManagerCache.putIfAbsent(newCtx, bc.name, binKey, binValue)
+		bytesResult, err = bc.session.v1StreamManagerCache.putIfAbsent(newCtx, bc.name, binKey, binValue, ttl)
 		if err != nil {
 			return zeroValue, err
 		}
@@ -1174,9 +1188,9 @@ func executePutWithExpiry[K comparable, V any](ctx context.Context, bc *baseClie
 		nearCache   = bc.nearCache
 	)
 
-	// check that the expiry value is no > Integer.MAX_VALUE millis on Java, which is 2147483647
-	if ttl.Milliseconds() > integerMaxValue {
-		return zeroValue, fmt.Errorf("expiry cannot be greater than %d millis or %v", integerMaxValue, integerMaxValue*time.Millisecond)
+	ttl = singlePutExpiry(ttl)
+	if err := checkCacheExpiry(ttl); err != nil {
+		return zeroValue, err
 	}
 
 	if err != nil {

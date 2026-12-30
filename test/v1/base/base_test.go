@@ -176,12 +176,9 @@ func TestPutAll(t *testing.T) {
 
 	assertSize(g, session, cache, 0)
 
-	// test putAll with expiry
-	err = coherence.TestPutAll(ctx, session, cache, entries, time.Duration(4)*time.Second)
-	g.Expect(err).Should(gomega.BeNil())
-	assertSize(g, session, cache, 10)
-
-	utils.Sleep(5)
+	// Even the low-level helper must not send an unverified nonzero TTL.
+	err = coherence.TestPutAll(ctx, session, cache, entries, 4*time.Second)
+	g.Expect(err).Should(gomega.MatchError(coherence.ErrBulkExpiryUnsupported))
 
 	assertSize(g, session, cache, 0)
 }

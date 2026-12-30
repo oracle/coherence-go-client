@@ -23,7 +23,7 @@ stock image and receives startup coverage only.
 | Map and cache [CRUD, conditional and bulk writes](routing_test.go) | Yes | Yes | Read previous values and check each streamed row for errors. |
 | [Key, entry and value pages](routing_test.go) | Yes | Yes | Decode keys and values using the session registry. Typed zero is a value. |
 | [Single-entry expiry](expiry_test.go) | Yes | Yes | NamedCache `WithExpiry` sets the default for `Put`. `PutWithExpiry` overrides it. |
-| [Bulk and conditional expiry](expiry_test.go) | Yes | Zero only | `PutAllWithExpiry` applies one TTL to the batch. `PutIfAbsentWithExpiry` sets it on insertion only. |
+| [Bulk and conditional expiry](expiry_test.go) | Yes | Nonzero requires [verified proxy](../../docs/extend-migration.md#enabling-verified-v1-expiry) | `PutAllWithExpiry` applies one TTL to the batch. `PutIfAbsentWithExpiry` sets it on insertion only. |
 | [External frames](binary_test.go) | Yes | Yes | Use `pof.RawValue` for values with typed keys. CRUD and bulk operations preserve POF frames on compatible storage. |
 | [Portable values](evolution_test.go) | Yes | Yes | Use a fixed or evolvable schema. Use only [stable keys](#cache-keys). |
 | [Queries, indexes and extraction](controls_live_test.go) | Subset | Subset | See [POF controls](#pof-controls). The result type must match Java's boxed width. |
@@ -92,11 +92,14 @@ client uses POF.
   null for every key despite a successful v1 request. This was reproduced
   on CE 26.10 build 123790 and 27.01 build 66 with JSON and POF clients.
   Affected v1 proxies also [ignore conditional expiry](https://github.com/oracle/coherence/issues/235).
-  Published 27.01 snapshot 68 passed both fixes. The negotiated version alone
-  cannot distinguish earlier builds of the same snapshot. On v1 a nonzero TTL
+  Published 27.01 builds 68 and 82 passed both fixes. The negotiated version alone
+  cannot distinguish earlier builds of the same snapshot. By default a nonzero v1 TTL
   fails before writing with `ErrBulkExpiryUnsupported` or
   `ErrConditionalExpiryUnsupported` (use `errors.Is`). Single `PutWithExpiry`
-  remains available. On v0 use whole milliseconds up to 2147483647 or
+  remains available. For independently qualified deployments see
+  [verified v1 expiry](../../docs/extend-migration.md#enabling-verified-v1-expiry).
+  The split fixture checks the proxy class digest before testing opt-in.
+  On either protocol use whole milliseconds up to 2147483647 or
   `coherence.ExpiryNever` (−1 ms). Zero on either protocol uses normal
   `PutAll` or `PutIfAbsent` behavior. Neither method inherits `WithExpiry`.
 * [Full key listener delivery](https://github.com/oracle/coherence/issues/227)

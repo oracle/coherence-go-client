@@ -380,10 +380,10 @@ func (nc *NamedCacheClient[K, V]) PutAll(ctx context.Context, entries map[K]V) e
 	return executePutAll(ctx, nc.baseClient, entries, 0)
 }
 
-// PutAllWithExpiry sends a single v0 batch with one expiry for every entry.
+// PutAllWithExpiry sends a single batch with one expiry for every entry.
 // Use whole milliseconds up to 2147483647, [ExpiryNever] for no expiry,
-// or zero for ordinary PutAll. A nonzero ttl on v1 returns an error wrapping
-// [ErrBulkExpiryUnsupported] because affected proxies can store null values.
+// or zero for ordinary PutAll. Nonzero TTLs on v1 require [WithVerifiedV1Expiry]
+// or return [ErrBulkExpiryUnsupported] before writing.
 func (nc *NamedCacheClient[K, V]) PutAllWithExpiry(ctx context.Context, entries map[K]V, ttl time.Duration) error {
 	return executePutAll(ctx, nc.baseClient, entries, ttl)
 }
@@ -395,9 +395,9 @@ func (nc *NamedCacheClient[K, V]) PutIfAbsent(ctx context.Context, key K, value 
 }
 
 // PutIfAbsentWithExpiry returns the existing value or inserts value with the
-// supplied v0 expiry. Use whole milliseconds up to 2147483647, [ExpiryNever]
-// for no expiry, or zero for ordinary PutIfAbsent. A nonzero ttl on v1
-// returns [ErrConditionalExpiryUnsupported] because affected proxies ignore it.
+// supplied expiry. Use whole milliseconds up to 2147483647, [ExpiryNever]
+// for no expiry, or zero for ordinary PutIfAbsent. Nonzero TTLs on v1 require
+// [WithVerifiedV1Expiry] or return [ErrConditionalExpiryUnsupported] before writing.
 func (nc *NamedCacheClient[K, V]) PutIfAbsentWithExpiry(ctx context.Context, key K, value V, ttl time.Duration) (*V, error) {
 	return executePutIfAbsent(ctx, nc.baseClient, key, value, ttl)
 }
@@ -410,10 +410,10 @@ func (nc *NamedCacheClient[K, V]) Put(ctx context.Context, key K, value V) (*V, 
 
 // PutWithExpiry associates the specified value with the specified key. If the [NamedCache]
 // previously contained a value for this key, the old value is replaced.
-// This variation of the Put(ctx context.Context, key K, value V)
-// function allows the caller to specify an expiry (or "time to live")
-// for the cache entry.  If coherence.ExpiryNever < ttl < 1 millisecond,
-// ttl is set to 1 millisecond. V will be nil if there was no previous value.
+// Use whole milliseconds up to 2147483647, [ExpiryNever] for no expiry,
+// or zero for the server default. Positive durations below one millisecond
+// are rounded up to one millisecond.
+// V will be nil if there was no previous value.
 func (nc *NamedCacheClient[K, V]) PutWithExpiry(ctx context.Context, key K, value V, ttl time.Duration) (*V, error) {
 	return executePutWithExpiry(ctx, nc.baseClient, key, value, ttl)
 }
@@ -586,6 +586,9 @@ func getNamedCache[K comparable, V any](session *Session, name string, sOpts *Se
 		f(cacheOptions)
 	}
 
+	if err := checkCacheExpiry(singlePutExpiry(cacheOptions.DefaultExpiry)); err != nil {
+		return nil, err
+	}
 	if err := checkCacheFormat[V](format, cacheOptions); err != nil {
 		return nil, err
 	}

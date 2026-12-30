@@ -99,6 +99,7 @@ type Session struct {
 
 // SessionOptions holds the session attributes like host, port, tls attributes etc.
 type SessionOptions struct {
+	verifiedExpiry     *expiryPolicy
 	Address            string
 	Scope              string
 	Format             string
@@ -231,6 +232,9 @@ func configuredSession(ctx context.Context, options ...func(*SessionOptions)) (*
 		f(&opts)
 	}
 	*session.sessOpts = opts
+	if opts.verifiedExpiry != nil && opts.verifiedExpiry.err != nil {
+		return nil, opts.verifiedExpiry.err
+	}
 
 	if session.sessOpts.Format == "pof" {
 		session.pofCodec = pof.NewCodec(session.sessOpts.POFRegistry)

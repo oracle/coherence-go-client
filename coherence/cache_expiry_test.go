@@ -13,6 +13,7 @@ import (
 	"time"
 
 	pb "github.com/oracle/coherence-go-client/v2/proto"
+	pb1 "github.com/oracle/coherence-go-client/v2/proto/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
@@ -20,9 +21,15 @@ import (
 
 type expiryClient struct {
 	pb.NamedCacheServiceClient
+	singles []*pb.PutRequest
 	batches []*pb.PutAllRequest
 	inserts []*pb.PutIfAbsentRequest
 	err     error
+}
+
+func (c *expiryClient) Put(_ context.Context, r *pb.PutRequest, _ ...grpc.CallOption) (*wrapperspb.BytesValue, error) {
+	c.singles = append(c.singles, r)
+	return wrapperspb.Bytes(nil), c.err
 }
 
 func (c *expiryClient) PutAll(_ context.Context, r *pb.PutAllRequest, _ ...grpc.CallOption) (*emptypb.Empty, error) {
@@ -77,5 +84,57 @@ func TestCacheExpiryWire(t *testing.T) {
 		if len(rpc.batches) != 6 || len(rpc.inserts) != 6 {
 			t.Fatal("write replayed")
 		}
+	}
+}
+
+func TestSinglePutExpiry(t *testing.T) {
+	for _, protocol := range []string{"v0", "v1"} {
+		t.Run(protocol, func(t *testing.T) {
+			s, calls := newListenerSession(t, protocol, false)
+			ctx := t.Context()
+			cache, err := GetNamedCache[int, string](s, "single", WithExpiry(time.Nanosecond))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rpc := &expiryClient{}
+			if protocol == "v0" {
+				cache.getBaseClient().client = rpc
+			}
+			for _, ttl := range []time.Duration{-time.Nanosecond, -2 * time.Millisecond, 1500 * time.Microsecond, integerMaxValue*time.Millisecond + 1} {
+				if _, err := GetNamedCache[int, string](s, "invalid", WithExpiry(ttl)); err == nil {
+					t.Fatalf("accepted default %v", ttl)
+				}
+				if _, err := cache.PutWithExpiry(ctx, 1, "value", ttl); err == nil {
+					t.Fatalf("accepted %v", ttl)
+				}
+			}
+			for i, tc := range []struct {
+				ttl time.Duration
+				ms  int64
+			}{
+				{time.Nanosecond, 1}, {0, 0}, {ExpiryNever, -1}, {time.Microsecond, 1}, {integerMaxValue * time.Millisecond, integerMaxValue},
+			} {
+				done := runListenerOp(func() error {
+					if i == 0 {
+						_, err := cache.Put(ctx, 1, "value")
+						return err
+					}
+					_, err := cache.PutWithExpiry(ctx, 1, "value", tc.ttl)
+					return err
+				})
+				if protocol == "v1" {
+					call := receiveListener(t, calls)
+					var put pb1.PutRequest
+					if call.request != pb1.NamedCacheRequestType_Put || call.payload.UnmarshalTo(&put) != nil || put.Ttl == nil || put.GetTtl() != tc.ms {
+						t.Fatalf("Put ttl %d: %v", tc.ms, &put)
+					}
+					call.send(t, "prior-value", "ack")
+				}
+				requireListenerSuccess(t, done)
+				if protocol == "v0" && (len(rpc.singles) != i+1 || rpc.singles[i].Ttl != tc.ms) {
+					t.Fatalf("Put ttl %d: %v", tc.ms, rpc.singles)
+				}
+			}
+		})
 	}
 }

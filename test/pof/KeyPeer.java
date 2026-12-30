@@ -8,9 +8,11 @@ package grpc.client.interop;
 
 import com.oracle.coherence.grpc.BinaryHelper;
 import com.tangosol.io.Serializer;
+import com.tangosol.net.CacheFactory;
 import com.tangosol.net.ConfigurableCacheFactory;
 import com.tangosol.net.NamedCache;
 import com.tangosol.net.PartitionedService;
+import com.tangosol.net.cache.ConfigurableCacheMap;
 import com.tangosol.net.cache.KeyAssociation;
 import com.tangosol.net.partition.KeyPartitioningStrategy.PartitionAwareKey;
 import com.tangosol.net.partition.PartitionSet;
@@ -56,6 +58,28 @@ public final class KeyPeer {
         var barrier = new SnapshotBarrier();
         LiveMemberFixture.run((factory, line) -> {
             String[] fields = line.split(" ");
+            if ("expiry-peer".equals(line)) {
+                // Identify the running proxy independently of the client's handshake.
+                try {
+                    var type = Class.forName("com.oracle.coherence.grpc.proxy.common.cache.NamedCacheProxyProtocol");
+                    var uuid = CacheFactory.getCluster().getLocalMember().getUuid().toByteArray();
+                    try (var bytes = type.getResourceAsStream("NamedCacheProxyProtocol.class")) {
+                        var digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes.readAllBytes());
+                        return "INTEROP EXPIRY-PEER " + HexFormat.of().formatHex(uuid) + " "
+                                + HexFormat.of().formatHex(digest);
+                    }
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+            if ("lifetime".equals(fields[0]) && fields.length == 3
+                    && fields[1].matches("(pof|java)-ttl-[a-f0-9-]+")) {
+                NamedCache<?, ?> cache = factory.ensureCache(fields[1], KeyPeer.class.getClassLoader());
+                var ctx = cache.getCacheService().getBackingMapManager().getContext();
+                var map = (ConfigurableCacheMap) ctx.getBackingMapContext(fields[1]).getBackingMap();
+                var entry = map.getCacheEntry(ctx.getKeyToInternalConverter().convert(fields[2]));
+                return "INTEROP LIFETIME " + (entry == null ? -2L : entry.getExpiryMillis());
+            }
             if ("expiry".equals(fields[0]) && fields.length == 2
                     && fields[1].matches("(pof|java)-ttl-[a-f0-9-]+")) {
                 NamedCache<?, ?> cache = factory.ensureCache(fields[1], KeyPeer.class.getClassLoader());
