@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"strings"
 )
 
 // Scalar unwraps only a top-level arithmetic envelope. An enclosing
@@ -44,7 +45,7 @@ func Decode(raw []byte, out any) error {
 	switch target := out.(type) {
 	case *any:
 		var item any
-		if err := json.Unmarshal(raw, &item); err != nil {
+		if err := withNumbers(raw, &item); err != nil {
 			return err
 		}
 		v, err := dynamic(item)
@@ -54,7 +55,7 @@ func Decode(raw []byte, out any) error {
 		return err
 	case *[]any:
 		var items []any
-		if err := json.Unmarshal(raw, &items); err != nil {
+		if err := withNumbers(raw, &items); err != nil {
 			return err
 		}
 		if _, err := dynamic(items); err != nil {
@@ -77,8 +78,35 @@ func Decode(raw []byte, out any) error {
 	return json.Unmarshal(data, out)
 }
 
+func withNumbers(raw []byte, dst any) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(dst); err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(raw[decoder.InputOffset():])) != 0 {
+		return fmt.Errorf("trailing data in aggregate result")
+	}
+	return nil
+}
+
+// Keep the traditional float64 representation for small integers and
+// floating-point tokens. Outside the safe integer range preserve the
+// original decimal digits, including the two endpoints at +/-2^53.
+func number(n json.Number) (any, error) {
+	if !strings.ContainsAny(n.String(), ".eE") {
+		const limit = 1 << 53
+		if i, err := n.Int64(); err != nil || i <= -limit || i >= limit {
+			return n, nil
+		}
+	}
+	return n.Float64()
+}
+
 func dynamic(v any) (any, error) {
 	switch x := v.(type) {
+	case json.Number:
+		return number(x)
 	case []any:
 		for i, item := range x {
 			child, err := dynamic(item)
