@@ -134,7 +134,7 @@ unlisted v1 identities keep the default refusals.
 | Workload | Go API | What the caller must handle |
 | --- | --- | --- |
 | Read a filtered result in batches | [StreamEntryPages, StreamKeyPages, StreamValuePages](../test/pof/README.md#filtered-query-pages) | One query is grouped locally. No page number or resume cookie. A short final page can precede an error. Breaking cancels the stream. |
-| Observe matching keys | [NewContinuousKeySet](../coherence/key_view.go) | Membership only. Two lite listeners and key queries avoid transferring the source values for this view. Read the source separately if you need a value. |
+| Observe matching keys | [NewContinuousKeySet](../coherence/key_view.go) | Membership only. Two lite listeners and key queries avoid transferring the source values for this view. Use GetFromSource for an explicit remote read within the predicate. |
 | Read matching values locally | [NewContinuousQueryCache](../coherence/view.go) | Wait for a complete image after a gap. Event delivery can lag writes. |
 | Keep only a derived value locally | [NewProjectedQueryCache](../coherence/projected_view.go) | A deterministic Go function projects full source values locally. This reduces resident bytes. It still requires full value transfers. |
 | Query one committed view locally | [Select and RangeKeys](../coherence/view_query.go) | Select receives detached rows or keys. RangeKeys uses Go ordering on a projection index, skips nulls and preserves ties. |
@@ -203,6 +203,32 @@ Each batch buffers up to one value per requested key until clean completion.
 Choose a batch size suitable for the expected value sizes. This API adds no
 write buffering, transaction boundaries or ordering across concurrent calls.
 
+## Operations within a continuous view
+
+[AggregateView](../coherence/view_source.go) runs one server aggregation
+under the exact predicate frozen when the view opened. It sees **original
+source values**, including for projected views. The local image may lag
+changes at the service. To calculate over one committed image instead,
+take a snapshot or use Select and reduce the detached rows locally.
+
+```go
+count, err := coherence.AggregateView(ctx, activeAccounts, aggregators.Count())
+value, present, err := activeKeys.GetFromSource(ctx, customerID)
+```
+
+On a keys-only view, GetFromSource checks membership at the server and
+returns a detached value without storing it. A matching mapped null has
+`present == true` and a nil value. Excluded and absent keys both return
+`present == false`. The query uses the repair planner. A key that cannot
+be embedded safely requires a filtered scan. Both read operations abandon
+their answers on close or loss of the admitting generation.
+
+For indexed local lookups, use a projected view and create an index over
+the search field. An additional index on the source cache has a different
+lifetime and affects server queries. Each local index retains its own byte
+limit and must be rebuilt on a new generation. Use Select for scans that
+need another field or ordering.
+
 ## Writing safely
 
 The [Extend continuous query cache](https://github.com/oracle/coherence-cpp-extend-client/blob/7e496a1f9b077fd79966e16470776262f3fd12f8/include/public/coherence/net/cache/ContinuousQueryCache.hpp)
@@ -215,6 +241,19 @@ image returned by View() follows server events, so reads can lag the reply.
 An invocation error withdraws that generation for a fresh scan without
 resending the write. Closing prevents new operations and leaves the source
 and admitted operations under their existing lifetimes.
+
+Use `coherence.InvokeView[string, int32, int32](ctx, writable, key, processor)`
+to run a processor on an existing member of a writable key scope. The
+server evaluates presence and the frozen key predicate in the same
+invocation. A nil result can mean a failed condition or a null processor
+result. Use Put or Remove when you need their explicit decision. The
+predicate limits the targeted entry and does not sandbox application code.
+
+A source PutAll or expiry request has no per-entry membership guard. A
+prior snapshot or client-side check can race a write. For this reason
+writable views do not delegate bulk writes or expiry changes to those
+operations. Use separate single-key calls and handle each outcome when
+no cross-key transaction is needed.
 
 For a single existing counter, use one entry processor to increment
 the value on the server. In this example the key is a string and the

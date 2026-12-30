@@ -85,7 +85,7 @@ func (p *viewProxy) SubChannel(stream v1.ProxyService_SubChannelServer) error {
 				}
 				continue
 			}
-		case v1.NamedCacheRequestType_Invoke:
+		case v1.NamedCacheRequestType_Invoke, v1.NamedCacheRequestType_Aggregate:
 			q := &v1.ExecuteRequest{}
 			if err = op.Message.UnmarshalTo(q); err != nil {
 				return err
