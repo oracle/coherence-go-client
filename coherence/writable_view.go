@@ -59,14 +59,8 @@ func (w *WritableQueryCache[K, V]) Remove(ctx context.Context, key K) (bool, err
 }
 
 func (w *WritableQueryCache[K, V]) apply(ctx context.Context, key K, guard filters.Filter, update processors.Processor) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
 	c := w.view
-	c.mu.Lock()
-	err := c.readErrorLocked()
-	generation := c.active
-	c.mu.Unlock()
+	generation, err := c.admitSource(ctx)
 	if err != nil {
 		return false, err
 	}

@@ -178,7 +178,7 @@ func (ap *abstractProcessor) AndThen(next Processor) Processor {
 
 // When creates a Processor that executes only if the specified Filter passes.
 func (ap *abstractProcessor) When(filter filters.Filter) Processor {
-	return newConditionalProcessor(filter, ap.delegate)
+	return Conditional(filter, ap.delegate)
 }
 
 type compositeProcessor struct {
@@ -220,7 +220,10 @@ func (p *conditionalProcessor) MarshalJSON() ([]byte, error) {
 	return marshalConditional(p.Filter, (*wire)(p))
 }
 
-func newConditionalProcessor(filter filters.Filter, proc Processor) *conditionalProcessor {
+// Conditional wraps proc in a server-side predicate without calling
+// proc.When. This preserves an independently imposed outer condition
+// even when a caller supplies a custom processor implementation.
+func Conditional(filter filters.Filter, proc Processor) Processor {
 	cp := &conditionalProcessor{Filter: filter, Processor: proc}
 	cp.abstractProcessor = newAbstractProcessor(conditionalProcessorType, cp)
 

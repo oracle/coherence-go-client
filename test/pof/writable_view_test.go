@@ -14,6 +14,7 @@ import (
 
 	"github.com/onsi/gomega"
 	"github.com/oracle/coherence-go-client/v2/coherence"
+	"github.com/oracle/coherence-go-client/v2/coherence/aggregators"
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 )
@@ -65,4 +66,85 @@ func TestWritableViewReconcilesFailedWrite(t *testing.T) {
 	g.Expect(w.View().WaitReady(ctx)).To(gomega.Succeed())
 	g.Expect(w.View().Status().Generation).To(gomega.BeNumerically(">", first))
 	g.Expect(w.View().ContainsKey("allowed")).To(gomega.BeTrue())
+}
+
+func TestViewReadScopeAndRetirement(t *testing.T) {
+	g := gomega.NewWithT(t)
+	p, s := startViewProxy(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	m, err := coherence.GetNamedMap[string, int32](s, "source")
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	names := []string{"allowed"}
+	started := make(chan error, 1)
+	var keys *coherence.ContinuousKeySet[string, int32]
+	go func() {
+		var e error
+		keys, e = coherence.NewContinuousKeySet(ctx, m, filters.In(extractors.Key[string](), names))
+		started <- e
+	}()
+	p.subscription(t, 0x14).ack(t)
+	p.subscription(t, 0x09).ack(t)
+	initial, _ := p.query(t, 0)
+	initial.key(t, "allowed")
+	initial.ack(t)
+	g.Eventually(started, 4*time.Second).Should(gomega.Receive(&err))
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	defer keys.Close()
+	names[0] = "rejected"
+
+	sums := make(chan error, 1)
+	go func() {
+		_, err := coherence.AggregateView(ctx, keys, aggregators.Count())
+		sums <- err
+	}()
+	call := p.next(t)
+	g.Expect(call.filter).To(gomega.Equal(initial.filter))
+	g.Expect(string(call.agent)).To(gomega.ContainSubstring("Count"))
+	call.reject(t)
+	g.Eventually(sums, 4*time.Second).Should(gomega.Receive(&err))
+	g.Expect(err).To(gomega.HaveOccurred())
+	g.Expect(keys.Size()).To(gomega.Equal(1))
+
+	type answer struct {
+		value   *int32
+		present bool
+		err     error
+	}
+	done := make(chan answer, 1)
+	read := func(ctx context.Context) {
+		value, ok, err := keys.GetFromSource(ctx, "allowed")
+		done <- answer{value, ok, err}
+	}
+	go read(ctx)
+	q, requested := p.query(t, 1)
+	g.Expect(requested).To(gomega.Equal([]string{"allowed"}))
+	g.Expect(q.keysOnly).To(gomega.BeFalse())
+	g.Expect(bytes.Contains(q.filter, initial.filter[1:])).To(gomega.BeTrue())
+	q.row(t, "allowed", "17")
+	q.reject(t)
+	var result answer
+	g.Eventually(done, 4*time.Second).Should(gomega.Receive(&result))
+	g.Expect(result.err).To(gomega.HaveOccurred())
+	g.Expect(result.present).To(gomega.BeFalse())
+	g.Expect(result.value).To(gomega.BeNil())
+	g.Expect(keys.Size()).To(gomega.Equal(1))
+
+	held, stop := context.WithCancel(ctx)
+	go read(held)
+	late, _ := p.query(t, 1)
+	stop()
+	g.Eventually(done, 4*time.Second).Should(gomega.Receive(&result))
+	g.Expect(result.err).To(gomega.MatchError(context.Canceled))
+	late.row(t, "allowed", "42")
+	late.ack(t)
+	go read(ctx)
+	fresh, _ := p.query(t, 1)
+	fresh.row(t, "allowed", "33")
+	keys.Close()
+	g.Eventually(done, 4*time.Second).Should(gomega.Receive(&result))
+	g.Expect(result.err).To(gomega.MatchError(coherence.ErrViewClosed))
+	g.Expect(result.present).To(gomega.BeFalse())
+	g.Expect(result.value).To(gomega.BeNil())
+	fresh.ack(t)
 }
