@@ -97,3 +97,46 @@ func TestCacheInboxTerminalOrder(t *testing.T) {
 		t.Fatal(row, err)
 	}
 }
+
+func TestCacheInboxBurst(t *testing.T) {
+	for _, mode := range []string{"drain", "cancel", "stalled"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				q := newCacheInbox()
+				row := &responseMessage{namedCacheResponse: &pb.NamedCacheResponse{CacheId: 1}}
+				for range maxCacheRows {
+					q.push(row)
+				}
+				done := make(chan struct{})
+				go func() { q.push(row); close(done) }()
+				synctest.Wait()
+				if q.drained == nil {
+					t.Fatal("expected bounded backpressure")
+				}
+				switch mode {
+				case "drain":
+					for range 256 {
+						q.take()
+					}
+					<-done
+					if len(q.rows) != maxCacheRows-255 || q.finished {
+						t.Fatal(len(q.rows), q.err)
+					}
+				case "cancel":
+					q.retire()
+					<-done
+					if !q.finished || len(q.rows) != 0 {
+						t.Fatal("consumer retained")
+					}
+				case "stalled":
+					// Reading one row must not buy a fresh timeout for the next row.
+					q.take()
+					<-done
+					if !errors.Is(q.err, ErrCacheStreamOverflow) {
+						t.Fatal(q.err)
+					}
+				}
+			})
+		})
+	}
+}

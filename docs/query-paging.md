@@ -71,7 +71,10 @@ locally would not order the complete result.
 
 A v1 query may call another cache operation on the same session while
 iterating. Each request can queue up to 16,384 unread rows and 16 MiB of
-encoded cache responses. Exceeding either limit ends that request with
+encoded cache responses. At capacity the receiver allows up to 100 ms
+to drain a batch (up to 256 rows and enough bytes for the incoming
+response). A stalled consumer can delay other responses by that interval.
+If the batch cannot drain in time, the client ends that request with
 `ErrCacheStreamOverflow` after the accepted rows. Other requests and
 listener acknowledgements continue. Consume results promptly or use
 smaller server pages for slow processing. Cancel the context when abandoning

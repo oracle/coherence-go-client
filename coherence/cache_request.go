@@ -78,6 +78,9 @@ func (m *streamManagerV1) submitRequest(ctx context.Context, req *cacheRequest, 
 func (m *streamManagerV1) cleanupRequest(id int64) {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
+	if q := m.requests[id].inbox; q != nil {
+		q.retire()
+	}
 	delete(m.requests, id)
 }
 

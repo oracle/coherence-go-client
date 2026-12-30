@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	pb "github.com/oracle/coherence-go-client/v2/proto/v1"
 	"google.golang.org/protobuf/proto"
@@ -21,19 +22,22 @@ import (
 var ErrCacheStreamOverflow = errors.New("v1 cache response backlog exceeded")
 
 const (
-	maxCacheRows  = 16 * 1024
-	maxCacheBytes = 16 << 20
+	maxCacheRows       = 16 * 1024
+	maxCacheBytes      = 16 << 20
+	cacheDrainInterval = 100 * time.Millisecond
 )
 
-// The subchannel has one receiver. It must never wait for a consumer, which
-// may itself be waiting on another request on that same subchannel.
+// The subchannel has one receiver. Backpressure must have a time limit
+// because a consumer can itself be waiting for another response.
 type cacheInbox struct {
-	mu       sync.Mutex
-	ready    chan struct{}
-	rows     []*pb.NamedCacheResponse
-	bytes    int
-	finished bool
-	err      error
+	mu                      sync.Mutex
+	ready                   chan struct{}
+	rows                    []*pb.NamedCacheResponse
+	bytes                   int
+	drained                 chan struct{}
+	targetRows, targetBytes int
+	finished                bool
+	err                     error
 }
 
 func newCacheInbox() *cacheInbox {
@@ -57,7 +61,7 @@ func (q *cacheInbox) push(resp *responseMessage) {
 		q.finish(errors.New("missing named cache response"))
 	default:
 		n := proto.Size(resp.namedCacheResponse)
-		if len(q.rows) >= maxCacheRows || n > maxCacheBytes-q.bytes {
+		if !q.reserve(n) {
 			q.finish(ErrCacheStreamOverflow)
 			return
 		}
@@ -67,6 +71,46 @@ func (q *cacheInbox) push(resp *responseMessage) {
 			q.signal()
 		}
 	}
+}
+
+// The transport can outpace a healthy consumer over a long query. Allow
+// one bounded drain interval for a batch, not a renewed timeout per row.
+// Only the receiver calls reserve. Neither lock is held during the wait.
+func (q *cacheInbox) reserve(n int) bool {
+	if n > maxCacheBytes {
+		return false
+	}
+	if len(q.rows) < maxCacheRows && n <= maxCacheBytes-q.bytes {
+		return true
+	}
+	q.targetRows = len(q.rows) - max(1, min(256, len(q.rows)/4))
+	q.targetBytes = maxCacheBytes - n
+	drained := make(chan struct{})
+	q.drained = drained
+	q.mu.Unlock()
+	select {
+	case <-drained:
+	case <-time.After(cacheDrainInterval):
+	}
+	q.mu.Lock()
+	q.drained = nil
+	return !q.finished && len(q.rows) <= q.targetRows && q.bytes <= q.targetBytes
+}
+
+func (q *cacheInbox) releaseDrain() {
+	if q.drained != nil {
+		close(q.drained)
+		q.drained = nil
+	}
+}
+
+func (q *cacheInbox) retire() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.finished = true
+	q.rows = nil
+	q.bytes = 0
+	q.releaseDrain()
 }
 
 func (q *cacheInbox) signal() {
@@ -94,6 +138,9 @@ func (q *cacheInbox) take() (*pb.NamedCacheResponse, bool, error) {
 	q.bytes -= proto.Size(r)
 	q.rows[0] = nil
 	q.rows = q.rows[1:]
+	if q.drained != nil && len(q.rows) <= q.targetRows && q.bytes <= q.targetBytes {
+		q.releaseDrain()
+	}
 	return r, false, nil
 }
 
