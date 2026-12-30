@@ -763,9 +763,18 @@ highest, err := coherence.Aggregate(ctx, cache, aggregators.TopValues(balance, 2
   values in descending order. `Distinct` has no ordering guarantee.
 * `GroupByWhen` applies a filter to each aggregate on the server.
   `Reduce[K]` projects typed values by cache key. `Reducer[K]` returns
-  slices for multi-property projections. Use `any` for nullable keys or
-  values and for keys that mix Java Integer and Long. A null cannot be
-  represented by a concrete Go string or number.
+  slices for multi-property projections. Use `any` for nullable group
+  labels and values, and for POF keys that mix Java Integer and Long.
+  In JSON, use a comparable key type that retains every key field in order.
+  A reducer rejects null, duplicate and lossy key representations with
+  `coherence.ErrInvalidJSONKey`. This includes reductions inside Priority,
+  GroupBy and Composite. Group labels may still be null.
+* A reducer returns a newly serialized result map. If the server has
+  already changed a key, its original bytes cannot be recovered from
+  that reply. For example, a registered POF key written with boxed Long 1
+  can return with compact 1 after Java materializes the key. Use matching
+  writers on all participants. Use a key or entry stream when you need
+  to validate the stored key representation.
 * `Priority` takes execution and request timeouts in milliseconds and
   scheduling priority 0, 1 or 2. Use 0 for default timeouts or -1 for none.
   Unsupported children fail before dispatch.
