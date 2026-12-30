@@ -223,7 +223,7 @@ func setPortableField(dst reflect.Value, value any, boxed bool) error {
 	return nil
 }
 
-func (w *writer) portable(reg registration, v reflect.Value, depth int) error {
+func (w *writer) portable(reg registration, v reflect.Value, depth int, declared UniformType) error {
 	state := v.FieldByName("PortableState").Interface().(PortableState)
 	if state.schema != nil && state.schema != reg.portable {
 		return fmt.Errorf("%w: portable state belongs to a different registration", errInvalid)
@@ -260,5 +260,5 @@ func (w *writer) portable(reg registration, v reflect.Value, depth int) error {
 	}
 	// Wire order is independent of the inheritance order.
 	slices.SortFunc(obj.fields, func(a, b property) int { return int(a.index) - int(b.index) })
-	return w.object(obj, depth)
+	return w.record(obj, depth, declared)
 }

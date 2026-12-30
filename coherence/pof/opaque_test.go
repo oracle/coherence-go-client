@@ -27,8 +27,15 @@ func TestOpaqueDeclarations(t *testing.T) {
 			t.Errorf("%s: %v", frame, err)
 			continue
 		}
-		if _, err := Decode(v); !errors.Is(err, ErrUnsupported) {
-			t.Errorf("materialized %s: %v", frame, err)
+		decoded, err := Decode(v)
+		if frame[:4] == "1546" || frame[:6] == "155646" {
+			if !errors.Is(err, ErrUnsupported) {
+				t.Errorf("materialized RawQuad %s: %v", frame, err)
+			}
+		} else if err != nil {
+			t.Errorf("typed declaration %s: %v", frame, err)
+		} else if encoded, err := Encode(decoded); err != nil || !bytes.Equal(encoded.Bytes(), b) {
+			t.Errorf("declaration %s changed: %v", frame, err)
 		}
 		for end := 0; end < len(b); end++ {
 			if _, err := NewRawValue(b[:end]); err == nil {

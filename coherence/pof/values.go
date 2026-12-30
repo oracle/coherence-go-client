@@ -132,6 +132,9 @@ func (seen mapKeys) add(key any, frame []byte) error {
 	default:
 		return fmt.Errorf("%w: expected scalar POF map key", ErrUnsupported)
 	}
+	return seen.addFrame(frame)
+}
+func (seen mapKeys) addFrame(frame []byte) error {
 	if _, ok := seen[string(frame)]; ok {
 		return fmt.Errorf("%w: duplicate POF map key", errInvalid)
 	}

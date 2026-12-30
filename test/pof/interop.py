@@ -190,7 +190,7 @@ def main():
         edited, = [line.split()[1:] for line in output.splitlines() if line.startswith("OPAQUE ")]
         if len(edited) != 10 or subprocess.check_output(opaque + edited) != (HERE / "testdata/opaque.hex").read_bytes():
             raise ValueError("Java opaque field fixtures changed")
-        print("Java verified ten opaque field edits", file=sys.stderr)
+        print("Java verified ten opaque field edits including nine matching typed edits", file=sys.stderr)
         edits = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.NestedEditFixtures"])
         if edits != (HERE / "testdata/nested-edit.hex").read_bytes():
             raise ValueError("Java nested edit fixtures changed")

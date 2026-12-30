@@ -70,6 +70,21 @@ func (w *writer) element(v any, depth int, declared UniformType) error {
 			return err
 		}
 	}
+	if declared >= 1000 {
+		if item, ok := v.(UserType); ok {
+			return w.userType(item, depth, declared)
+		}
+		return w.registered(v, depth, declared)
+	}
+	if d, ok := v.(BigDecimal); ok {
+		if err := w.decimal(d, declared); err != nil {
+			return err
+		}
+		if len(w.data) > maxBytes {
+			return errLimit
+		}
+		return nil
+	}
 	tag := scalarType(v)
 	if declared != 0 {
 		if tag != declared {
@@ -107,10 +122,6 @@ func (w *writer) element(v any, depth int, declared UniformType) error {
 		w.packed(int64(x))
 	case BigInteger:
 		w.packedInteger(x.BigInt())
-	case BigDecimal:
-		if err := w.decimal(x); err != nil {
-			return err
-		}
 	case int64:
 		w.packed(x)
 	case float32:
@@ -176,7 +187,7 @@ func (w *writer) element(v any, depth int, declared UniformType) error {
 		if w.identities != nil {
 			return fmt.Errorf("%w: graph records must be pointers", ErrUnsupported)
 		}
-		return w.userType(x, depth)
+		return w.userType(x, depth, 0)
 	case Binary:
 		if err := w.size(len(x)); err != nil {
 			return err
@@ -255,22 +266,7 @@ func (w *writer) element(v any, depth int, declared UniformType) error {
 	case object:
 		return w.object(x, depth)
 	default:
-		// Records in lists and maps share the enclosing writer's limits
-		// and the session registry. Unbound encoding never uses callbacks.
-		if w.codec != nil && w.controls == nil {
-			if reg, ok := w.codec.byType[reflect.TypeOf(v)]; ok {
-				if reg.portable != nil {
-					return w.portable(reg, reflect.ValueOf(v), depth)
-				}
-				out := Writer{obj: object{typeID: reg.id, version: reg.version}}
-				reg.write(&out, v)
-				if out.err != nil {
-					return out.err
-				}
-				return w.object(out.obj, depth)
-			}
-		}
-		return fmt.Errorf("%w: %T", ErrUnsupported, v)
+		return w.registered(v, depth, 0)
 	}
 	if len(w.data) > maxBytes {
 		return errLimit
@@ -278,11 +274,41 @@ func (w *writer) element(v any, depth int, declared UniformType) error {
 	return nil
 }
 
+func (w *writer) registered(v any, depth int, declared UniformType) error {
+	// Records in lists and maps share the enclosing writer's limits
+	// and the session registry. Unbound encoding never uses callbacks.
+	if w.codec != nil && w.controls == nil {
+		if reg, ok := w.codec.byType[reflect.TypeOf(v)]; ok {
+			if declared != 0 && int32(declared) != reg.id {
+				return fmt.Errorf("%w: expected uniform record %d, got %d", errInvalid, declared, reg.id)
+			}
+			if reg.portable != nil {
+				return w.portable(reg, reflect.ValueOf(v), depth, declared)
+			}
+			out := Writer{obj: object{typeID: reg.id, version: reg.version}}
+			reg.write(&out, v)
+			if out.err != nil {
+				return out.err
+			}
+			return w.record(out.obj, depth, declared)
+		}
+	}
+	return fmt.Errorf("%w: %T", ErrUnsupported, v)
+}
+
 func (w *writer) object(x object, depth int) error {
+	return w.record(x, depth, 0)
+}
+
+func (w *writer) record(x object, depth int, declared UniformType) error {
 	if x.typeID < 0 || x.version < 0 {
 		return errInvalid
 	}
-	w.packed(int64(x.typeID))
+	if declared == 0 {
+		w.packed(int64(x.typeID))
+	} else if int32(declared) != x.typeID {
+		return fmt.Errorf("%w: mismatched uniform record", errInvalid)
+	}
 	w.packed(int64(x.version))
 	prev := int32(-1)
 	for _, field := range x.fields {
@@ -307,7 +333,7 @@ func (w *writer) object(x object, depth int) error {
 	return nil
 }
 
-func (w *writer) userType(x UserType, depth int) error {
+func (w *writer) userType(x UserType, depth int, declared UniformType) error {
 	if !w.unbound || x.TypeID < 1000 {
 		return fmt.Errorf("%w: unbound record requires Encode and an application type ID", ErrUnsupported)
 	}
@@ -318,5 +344,5 @@ func (w *writer) userType(x UserType, depth int) error {
 	for i, f := range x.Fields {
 		obj.fields[i] = property{f.Index, f.Value}
 	}
-	return w.object(obj, depth)
+	return w.record(obj, depth, declared)
 }

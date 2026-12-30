@@ -71,7 +71,7 @@ func (w *writer) graphRecord(v *UserType, depth int) error {
 	w.identities[v] = id
 	w.packed(tIdentity)
 	w.packed(int64(id))
-	return w.userType(*v, depth)
+	return w.userType(*v, depth, 0)
 }
 
 func (r *reader) graphRecord(tag int32, depth int) (any, error) {
