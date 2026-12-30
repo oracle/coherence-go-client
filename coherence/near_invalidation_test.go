@@ -279,7 +279,7 @@ func TestNearInvalidateMutations(t *testing.T) {
 		l.Put(0, "before")
 		var ch <-chan *StreamedEntry[int, string]
 		if all {
-			ch = InvokeAllKeys[int, string, string](t.Context(), m, []int{}, proc)
+			ch = InvokeAll[int, string, string](t.Context(), m, proc)
 		} else {
 			ch = InvokeAllFilter[int, string, string](t.Context(), m, filters.Never(), proc)
 		}
@@ -492,5 +492,39 @@ func TestNearPOFKeys(t *testing.T) {
 	bc.dispatchMapEvent(&mapEvent[any, []byte]{source: m, keyBytes: &bad, eventType: EntryDeleted}, []int64{sub.filterID})
 	if hit, fill := bc.lookupNear(bc.nearGeneration(), true); hit != nil || fill != nil || l.Size() != 0 {
 		t.Fatal("continued caching after a non-canonical event key")
+	}
+}
+
+func TestEmptyInvocationIsLocal(t *testing.T) {
+	m := invalidateTestMap(t, NearCacheOptions{HighUnits: 4})
+	bc := m.getBaseClient()
+	c := &mutationClient{bulk: make(chan *nearTestRows, 1)}
+	bc.client = c
+	bc.nearCache.Put(0, "resident")
+	proc := processors.ConditionalRemove(filters.Always())
+	for _, keys := range [][]int{nil, {}} {
+		ctx, cancel := context.WithCancel(t.Context())
+		ch := InvokeAllKeys[int, string, string](ctx, m, keys, proc)
+		select {
+		case req := <-c.bulk:
+			close(req.rows)
+			cancel()
+			t.Fatal("empty invocation reached the proxy")
+		case row, ok := <-ch:
+			if ok {
+				cancel()
+				t.Fatalf("unexpected row: %+v", row)
+			}
+		}
+		cancel()
+		if err := InvokeAllKeysBlind(t.Context(), m, keys, proc); err != nil {
+			t.Fatal(err)
+		}
+		if err := InvokeAllKeysBlind(ctx, m, keys, proc); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancellation lost: %v", err)
+		}
+		if bc.nearCache.Get(0) == nil {
+			t.Fatal("empty invocation evicted a resident key")
+		}
 	}
 }

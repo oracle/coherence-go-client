@@ -27,6 +27,15 @@ comparable struct for object keys. The dynamic `any` decoder supports
 scalar keys. A key mapping that drops an identifying field, even through
 a custom marshaler, can fail before dispatch.
 
+An explicit nil or empty key slice selects no entries. `InvokeAllKeys`
+and `InvokeAllKeysBlind` complete locally without invalidating the near
+cache. `AggregateKeys` uses a never-matching filter so the server computes
+the empty result for each aggregator. For example, Count returns zero
+and Sum returns nil. On v2.3.1, passing zero keys to these three APIs
+can select **every entry**, including for mutations. Check the slice length
+before calling that release. Use `InvokeAll`, `InvokeAllBlind` or `Aggregate`
+for an intentional whole-cache operation.
+
 `PutAll`, `InvokeAllKeys`, `AggregateKeys`, `InKeySet` and embedded
 processor maps reject duplicate JSON targets. Check for collisions before
 building a Go map if Go equality might already have combined two inputs.

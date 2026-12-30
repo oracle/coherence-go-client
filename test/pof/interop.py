@@ -274,7 +274,7 @@ def main():
                 required.add("TestLiveQueryPager")
             if not args.ce.startswith("14.1.2-"):
                 required.add("TestLiveVectors")
-            required.update({"TestLiveBundledWrites", "TestLiveJSONAggregates", "TestLiveAggregateIdentity"})
+            required.update({"TestLiveEmptySelection", "TestLiveBundledWrites", "TestLiveJSONAggregates", "TestLiveAggregateIdentity"})
             pattern = "^(" + "|".join(sorted(required)) + ")$" if args.driver else (
                 "^Test(Live|JavaKeyExchange|JavaSnapshotBarrier|JavaAccountExample)"
             )
