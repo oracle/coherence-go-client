@@ -7,7 +7,6 @@
 package aggregators
 
 import (
-	"math"
 	"reflect"
 
 	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
@@ -44,7 +43,7 @@ func (a *projection[K, V]) POFControl() ctl.Object {
 }
 
 func (a *topNAggregator[E, R]) POFControl() ctl.Object {
-	if a.Results <= 0 || a.Results > math.MaxInt32 {
+	if !a.valid() {
 		return ctl.Object{}
 	}
 	return ctl.New(252, false, ctl.Nested(*a.Extractor), ctl.Nested(a.Comparator), ctl.PrimitiveInt(a.Results))

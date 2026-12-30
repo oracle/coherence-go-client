@@ -281,7 +281,13 @@ type abstractTopNAggregatorWithExtractor[E, R any] struct {
 // TopValues returns the highest n extracted values in natural descending order.
 // Use TopN to return the original objects ranked by a property.
 func TopValues[E any](extractor extractors.ValueExtractor[any, E], n int) Aggregator[[]E] {
-	t := &topNAggregator[E, E]{Results: n, Comparator: extractors.Safe[E](true),
+	return TopValuesBy(extractor, extractors.Safe[E](true), n)
+}
+
+// TopValuesBy returns up to n extracted values, greatest first according
+// to order. Use Inverse to select the smallest values. Ties occupy slots.
+func TopValuesBy[E any](extractor extractors.ValueExtractor[any, E], order extractors.Comparator[E], n int) Aggregator[[]E] {
+	t := &topNAggregator[E, E]{Results: n, Comparator: order,
 		abstractTopNAggregatorWithExtractor: &abstractTopNAggregatorWithExtractor[E, []E]{Extractor: &extractor}}
 	t.abstractAggregator = newAbstractAggregator[[]E](topAggregatorType, t)
 	return t
