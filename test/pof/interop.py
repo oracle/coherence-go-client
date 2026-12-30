@@ -170,7 +170,7 @@ def main():
             recovery / "InteropReferenceCache.java", recovery / "RecoveryCommands.java",
             JAVA / "SnapshotBarrier.java", HERE / "KeyPeer.java", HERE / "AssociationFixtures.java",
             HERE / "HierarchyFixtures.java", HERE / "ExtendFixtures.java", HERE / "NestedEditFixtures.java",
-            HERE / "AggregateResultFixtures.java", HERE / "NumericFixtures.java", HERE / "DoubleMaxChecks.java", HERE / "OpaqueFixtures.java", HERE / "QueryOptionFixtures.java",
+            HERE / "AggregateResultFixtures.java", HERE / "NumericFixtures.java", HERE / "DecimalFixtures.java", HERE / "DoubleMaxChecks.java", HERE / "OpaqueFixtures.java", HERE / "QueryOptionFixtures.java",
         ])
         if args.protocol == "1":
             from messaging import run_messaging
@@ -184,6 +184,10 @@ def main():
             raise ValueError("Java JSON/POF result fixtures changed")
         print("Verified Java aggregate result pairs", file=sys.stderr)
         subprocess.run(["java", "-cp", cp, "grpc.client.interop.DoubleMaxChecks", double_max], check=True, stdout=sys.stderr)
+        decimal = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.DecimalFixtures"])
+        if decimal != (HERE / "testdata/decimal.hex").read_bytes():
+            raise ValueError("Java decimal aggregation fixtures changed")
+        print("Verified Java decimal aggregation fixtures", file=sys.stderr)
         numeric = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.NumericFixtures"])
         if numeric != (HERE / "testdata/numeric.hex").read_bytes():
             raise ValueError("Java numeric aggregation fixtures changed")
@@ -277,7 +281,7 @@ def main():
                         "TestLiveScopedMutations", "TestLiveViewBulk", "TestLiveWritableViews", "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLivePathControls",
                         "TestLiveKeyIdentity", "TestLiveReducerKeys", "TestLiveReducerSelection", "TestLiveLike", "TestLivePrimitiveTypes", "TestLiveTaggedContainers",
                         "TestLiveCQC", "TestLiveLocalSelections", "TestLiveViewPredicates", "TestLiveRepairKeys", "TestLiveAssociatedQueries", "TestLiveEventMetadata",
-                        "TestLiveExtractedViews", "TestLiveQueryParity", "TestLiveContinuousAggregation", "TestLiveOrderedIndexes", "TestLiveAggregators", "TestLiveNumericAggregators", "TestLiveQueryOptions",
+                        "TestLiveExtractedViews", "TestLiveQueryParity", "TestLiveContinuousAggregation", "TestLiveOrderedIndexes", "TestLiveAggregators", "TestLiveNumericAggregators", "TestLiveDecimalAggregators", "TestLiveQueryOptions",
                         "TestLiveProcessors", "TestLiveNearRefresh", "TestLiveNearPOF", "TestLiveValueTypes",
                         "TestLiveExtendControls", "TestLiveNearPresent", "TestLiveNearReaders", "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
             if limit_pages:
