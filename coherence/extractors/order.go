@@ -79,7 +79,7 @@ func Safe[E any](nullFirst bool) Comparator[E] {
 
 // SafeWith orders null values explicitly and delegates other comparisons.
 func SafeWith[E any](delegate Comparator[E], nullFirst bool) Comparator[E] {
-	if !validOrder(delegate) {
+	if !IsValueComparator(delegate) {
 		return invalidOrder[E]{"missing or unsupported SafeWith comparator"}
 	}
 	return &delegatedOrder[E]{Type: safeComparatorType, Comparator: delegate, NullFirst: nullFirst}
@@ -91,7 +91,7 @@ func Inverse[E any](delegate ...Comparator[E]) Comparator[E] {
 	if len(delegate) == 0 {
 		return order
 	}
-	if len(delegate) != 1 || !validOrder(delegate[0]) {
+	if len(delegate) != 1 || !IsValueComparator(delegate[0]) {
 		return invalidOrder[E]{"Inverse expects at most one supported comparator"}
 	}
 	order.Comparator = delegate[0]
@@ -113,14 +113,16 @@ func ChainedComparator[E any](orders ...Comparator[E]) Comparator[E] {
 		return invalidOrder[E]{"empty comparator chain"}
 	}
 	for _, order := range orders {
-		if !validOrder(order) {
+		if !IsValueComparator(order) {
 			return invalidOrder[E]{"missing or unsupported comparator in chain"}
 		}
 	}
 	return &chainedOrder[E]{comparatorsBasePackage + "ChainedComparator", slices.Clone(orders)}
 }
 
-func validOrder[E any](order Comparator[E]) bool {
+// IsValueComparator reports whether order is a built-in comparator for
+// materialized values. Entry-dependent extractors cannot compare projections.
+func IsValueComparator[E any](order Comparator[E]) bool {
 	switch o := order.(type) {
 	case *SafeComparator[E]:
 		return o != nil && o.Comparator != nil && o.Comparator.Extractor != nil && materialized(*o.Comparator.Extractor)

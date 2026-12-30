@@ -27,6 +27,7 @@ stock image and receives startup coverage only.
 | [External frames](binary_test.go) | Yes | Yes | Use `pof.RawValue` for values with typed keys. CRUD and bulk operations preserve POF frames on compatible storage. |
 | [Portable values](evolution_test.go) | Yes | Yes | Use a fixed or evolvable schema. Use only [stable keys](#cache-keys). |
 | [Queries, indexes and extraction](controls_live_test.go) | Subset | Subset | See [POF controls](#pof-controls). The result type must match Java's boxed width. |
+| [Numeric aggregation](#pof-aggregations) | Yes | Yes | Choose signed Long, floating-point Double, decimal or comparator-based operations. |
 | [Entry processors](#pof-entry-processors) | Subset | Subset | Use registered Versionable types for optimistic updates. |
 | [Vectors and similarity search](#pof-vector-search) | Subset | Subset | Requires CE AI classes. Use a single property path or identity extractor. |
 | [Ordered entry and value queries](#streaming-queries-and-server-side-ordering) | Yes | Yes | For both stores use a proxy with the [sorting fix](https://github.com/oracle/coherence/issues/228), verified on published build 69. |
@@ -693,6 +694,23 @@ highest, err := coherence.Aggregate(ctx, cache, aggregators.TopValues(balance, 2
   1.66666667 for 5/3 and convert Long operands through double for decimal
   sums. Adding 2^60+1 and 2^60 therefore returns 2^61. `Max` returns the
   original Long exactly. Empty numeric aggregations return nil.
+* For the integer sum in this example, use
+  `coherence.Aggregate(ctx, cache, aggregators.LongSum(balance))`. Its
+  result is a `*int64` and retains the unit above 2^61. `LongSum`,
+  `LongMin` and `LongMax` use Java `Number.longValue()`. Fractions
+  truncate toward zero. A sum outside the signed 64-bit range wraps.
+  `DoubleSum`, `DoubleAverage`, `DoubleMin` and `DoubleMax` return
+  `*float64` and can round large integers. All seven skip null inputs.
+  The supported extractor types are int, int16, int32, int64, float32
+  and float64. The stock JSON serializer has no aliases for these
+  controls. JSON sessions return `pof.ErrUnsupported` before dispatch,
+  including when the control is nested in a group or composite.
+* `ComparableMin` and `ComparableMax` compare extracted values in both
+  JSON and POF. For example,
+  `aggregators.ComparableMin(extractors.Identity[string](), extractors.Inverse[string]())`
+  selects the last string in natural order. Use a built-in comparator
+  on the extracted result. These and the seven Long and Double controls
+  are for one-shot aggregation only.
 * `TopN` returns original objects ranked by the extracted property.
   Register the object type in the session. `TopValues` returns extracted
   values in descending order. `Distinct` has no ordering guarantee.
@@ -715,6 +733,10 @@ highest, err := coherence.Aggregate(ctx, cache, aggregators.TopValues(balance, 2
   this map preserves integer counts and signed 64-bit partition words.
   POF supports standalone recording only. Explicit key sets, nested
   recorders and unknown modes are rejected before dispatch.
+
+[NumericFixtures.java](NumericFixtures.java) generates the nine controls
+and three results checked by [the Go codec tests](numeric_test.go).
+[Live tests](numeric_live_test.go) cover both protocols and both stores.
 
 [RecorderFixtures.java](RecorderFixtures.java) regenerates the two request
 frames and five example plans in [recorder.hex](testdata/recorder.hex).
