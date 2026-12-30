@@ -80,7 +80,7 @@ func (r *reader) array(depth int) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if UniformType(id).objectArray() {
+	if UniformType(id).objectArray() || r.opaqueDeclaration(id) {
 		return r.sequence(tUniformArray, UniformType(id), depth)
 	}
 	switch id {

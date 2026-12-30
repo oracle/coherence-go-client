@@ -68,12 +68,23 @@ func (w *writer) declaration(u UniformType) error {
 	return nil
 }
 
+// Opaque validation also accepts declarations whose individual payloads
+// we can bound but do not expose as typed uniform containers. Application
+// records begin at their version. Reference-enabled graphs have a different
+// element grammar and must stay on the existing graph path.
+func (r *reader) opaqueDeclaration(id int32) bool {
+	if !r.validateOnly || r.identities != nil {
+		return false
+	}
+	return id >= 1000 || id == tDecimal32 || id == tDecimal64 || id == tDecimal128 || id == tFloat128
+}
+
 func (r *reader) declaration() (UniformType, error) {
 	id, err := r.int32()
 	if err != nil {
 		return 0, err
 	}
-	if !UniformType(id).valid() {
+	if !UniformType(id).valid() && !r.opaqueDeclaration(id) {
 		return 0, &UnsupportedTypeError{id}
 	}
 	return UniformType(id), nil

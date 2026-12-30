@@ -136,6 +136,14 @@ func (r *reader) element(depth int, declared UniformType) (any, error) {
 		return r.constant(math.Inf(-1)), nil
 	case vNaN:
 		return r.constant(math.NaN()), nil
+	case tFloat128:
+		// A Java RawQuad is exactly 16 IEEE bytes. Preserve every bit,
+		// without inventing a typed Go representation or rounding it.
+		if !r.validateOnly || r.identities != nil {
+			return nil, &UnsupportedTypeError{id}
+		}
+		_, err := r.take(16)
+		return nil, err
 	case tDecimal32, tDecimal64, tDecimal128:
 		return r.decimal(id)
 	case tBoolean:

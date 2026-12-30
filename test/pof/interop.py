@@ -167,7 +167,7 @@ def main():
             recovery / "InteropReferenceCache.java", recovery / "RecoveryCommands.java",
             JAVA / "SnapshotBarrier.java", HERE / "KeyPeer.java", HERE / "AssociationFixtures.java",
             HERE / "HierarchyFixtures.java", HERE / "ExtendFixtures.java", HERE / "NestedEditFixtures.java",
-            HERE / "NumericFixtures.java",
+            HERE / "NumericFixtures.java", HERE / "OpaqueFixtures.java",
         ])
         if args.protocol == "1":
             from messaging import run_messaging
@@ -180,6 +180,12 @@ def main():
         if numeric != (HERE / "testdata/numeric.hex").read_bytes():
             raise ValueError("Java numeric aggregation fixtures changed")
         print("Verified Java numeric aggregation fixtures", file=sys.stderr)
+        opaque = ["java", "-cp", cp, "grpc.client.interop.OpaqueFixtures"]
+        output = subprocess.check_output([test, "-test.v", "-test.run=^TestOpaqueJavaEdits$"], text=True)
+        edited, = [line.split()[1:] for line in output.splitlines() if line.startswith("OPAQUE ")]
+        if len(edited) != 10 or subprocess.check_output(opaque + edited) != (HERE / "testdata/opaque.hex").read_bytes():
+            raise ValueError("Java opaque field fixtures changed")
+        print("Java verified ten opaque field edits", file=sys.stderr)
         edits = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.NestedEditFixtures"])
         if edits != (HERE / "testdata/nested-edit.hex").read_bytes():
             raise ValueError("Java nested edit fixtures changed")
