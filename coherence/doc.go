@@ -205,8 +205,11 @@ for integer identifiers. With an any key type, JSON numbers normally decode
 to float64. If that would change an integer or its JSON encoding, the key
 decodes to int64, or uint64 outside the signed range. This applies to keys
 returned by queries, listeners and local views. A negative floating-point
-zero or a number that cannot be reproduced fails key decoding. Decoding
-of JSON values is unchanged.
+zero or a number that cannot be reproduced fails key decoding. A typed
+key must also preserve the original fields, order and numeric tokens.
+Use [errors.Is] with [ErrInvalidJSONKey] to detect a lossy mapping.
+These checks apply only to keys. If different POF key widths would
+produce the same JSON key, use POF for every reader and writer.
 
 For a native POF map or cache, pass
 [WithFormat] with "pof" and [WithPOFRegistry] with your application

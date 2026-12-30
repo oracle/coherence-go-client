@@ -9,6 +9,7 @@ package coherence
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"testing"
 )
@@ -22,7 +23,7 @@ func TestJSONKeyNumbers(t *testing.T) {
 		raw  string
 		want any
 	}{
-		{"0", float64(0)}, {"1.25", 1.25}, {"9007199254740992", float64(high - 1)},
+		{"true", true}, {"1", float64(1)}, {"0", float64(0)}, {"1.25", 1.25}, {"9007199254740992", float64(high - 1)},
 		{"9007199254740993", high}, {"-9007199254740993", -high},
 		{"9223372036854775807", int64(math.MaxInt64)}, {"-9223372036854775808", int64(math.MinInt64)},
 		{"18446744073709551615", uint64(math.MaxUint64)},
@@ -112,5 +113,68 @@ func TestJSONDynamicKeyListener(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestJSONTypedKeyIdentity(t *testing.T) {
+	s := &Session{sessOpts: &SessionOptions{Format: "json"}}
+	type idKey struct {
+		ID int64 `json:"id"`
+	}
+	type otherKey struct {
+		ID     int64  `json:"id"`
+		Tenant string `json:"tenant,omitempty"`
+	}
+	frame := func(s string) []byte { return []byte("\x15" + s) }
+	strings := sessionKeySerializer[string](s)
+	for _, name := range []string{"BigInt", "BigDec"} {
+		raw := frame(`{"@class":"math.` + name + `","value":"1"}`)
+		if key, err := strings.Deserialize(raw); !errors.Is(err, ErrInvalidJSONKey) || key != nil {
+			t.Errorf("decoded %s as string key %v", name, key)
+		}
+		if value, err := sessionSerializer[string](s).Deserialize(raw); err != nil || value == nil || *value != "1" {
+			t.Fatalf("value decoding changed: %v, %v", value, err)
+		}
+	}
+	keys := sessionKeySerializer[idKey](s)
+	for _, raw := range []string{`{"id":1,"tenant":"east"}`, `{"id":1,"extra":null}`, `{"ID":1}`, `{"id":2,"id":1}`, `{}`} {
+		if key, err := keys.Deserialize(frame(raw)); err == nil || key != nil {
+			t.Errorf("lossy key %s accepted as %v", raw, key)
+		}
+	}
+	rich := frame(`{"id":9007199254740993,"tenant":"\u0065ast"}`)
+	if key, err := sessionKeySerializer[otherKey](s).Deserialize(rich); err != nil || key == nil || *key != (otherKey{1<<53 + 1, "east"}) {
+		t.Fatalf("compatible key %v: %v", key, err)
+	}
+	if key, err := sessionKeySerializer[otherKey](s).Deserialize(frame(`{"tenant":"east","id":1}`)); !errors.Is(err, ErrInvalidJSONKey) || key != nil {
+		t.Fatal("reordered key fields accepted")
+	}
+	if value, err := sessionSerializer[idKey](s).Deserialize(rich); err != nil || value == nil || value.ID != 1<<53+1 {
+		t.Fatalf("ordinary value %v: %v", value, err)
+	}
+	if key, err := strings.Deserialize(frame(`"a\u003cb"`)); err != nil || key == nil || *key != "a<b" {
+		t.Fatalf("escaped string: %v, %v", key, err)
+	}
+	if key, err := sessionKeySerializer[[1]int](s).Deserialize(frame("[1,2]")); err == nil || key != nil {
+		t.Fatal("extra array element discarded")
+	}
+	if key, err := sessionKeySerializer[[1]int](s).Deserialize(frame("[1]")); err != nil || key == nil || *key != [1]int{1} {
+		t.Fatalf("compatible array %v: %v", key, err)
+	}
+}
+
+func TestJSONKeyUTF16(t *testing.T) {
+	keys := sessionKeySerializer[string](&Session{sessOpts: &SessionOptions{Format: "json"}})
+	for raw, want := range map[string]string{
+		`"\ud83d\ude00"`: "😀", `"\\ud800"`: `\ud800`, `"\ufffd"`: "�",
+	} {
+		if key, err := keys.Deserialize([]byte("\x15" + raw)); err != nil || key == nil || *key != want {
+			t.Errorf("valid string key %s: %v, %v", raw, key, err)
+		}
+	}
+	for _, raw := range []string{`"\ud800"`, `"\udc00"`, `"\ud800\u0031"`, `"\ud800\ud800"`, "\"\xff\""} {
+		if key, err := keys.Deserialize([]byte("\x15" + raw)); !errors.Is(err, ErrInvalidJSONKey) || key != nil {
+			t.Errorf("lossy string key %q: %v, %v", raw, key, err)
+		}
 	}
 }

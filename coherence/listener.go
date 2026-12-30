@@ -127,7 +127,7 @@ func (bc *baseClient[K, V]) changeListener(ctx context.Context, listener MapList
 			return err
 		}
 		if key == nil || !reflect.ValueOf(*key).Comparable() {
-			return errJSONKey
+			return ErrInvalidJSONKey
 		}
 	}
 	// Serialize changes for this wire subscription set, independently of dispatch.

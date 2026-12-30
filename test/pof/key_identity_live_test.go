@@ -27,6 +27,19 @@ func TestLiveKeyIdentity(t *testing.T) {
 	}
 	for _, store := range []string{"pof", "java"} {
 		t.Run("json/"+store, func(t *testing.T) { liveJSONKeyIdentity(t, address, store) })
+		t.Run("json-wrapper/"+store, func(t *testing.T) {
+			checkJSONKeyMapping[string, any](t, address, store, "pof", "1", "1", pof.BigIntegerOf(1))
+		})
+		t.Run("json-schema/"+store, func(t *testing.T) {
+			type oldKey struct {
+				ID int32 `json:"id"`
+			}
+			type newKey struct {
+				ID     int32  `json:"id"`
+				Tenant string `json:"tenant,omitempty"`
+			}
+			checkJSONKeyMapping(t, address, store, "json", oldKey{1}, newKey{1, ""}, newKey{1, "east"})
+		})
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -53,8 +66,8 @@ func TestLiveKeyIdentity(t *testing.T) {
 		_, err = boxed.Put(ctx, key, "boxed")
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		checkSingleKey(t, ctx, boxed, key)
-		checkForeignKey(t, ctx, primitive)
-		checkForeignKey(t, ctx, raw)
+		checkForeignKey(t, ctx, primitive, pof.ErrUnsupported)
+		checkForeignKey(t, ctx, raw, pof.ErrUnsupported)
 		old, err := boxed.Remove(ctx, key)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		g.Expect(old).To(gomega.HaveValue(gomega.Equal("boxed")))
@@ -86,11 +99,11 @@ func checkSingleKey[V any](t *testing.T, ctx context.Context, m coherence.NamedM
 	}
 }
 
-func checkForeignKey[V any](t *testing.T, ctx context.Context, m coherence.NamedMap[compositeKey, V]) {
+func checkForeignKey[K comparable, V any](t *testing.T, ctx context.Context, m coherence.NamedMap[K, V], want error) {
 	t.Helper()
 	check := func(path string, err error) {
 		t.Helper()
-		if !errors.Is(err, pof.ErrUnsupported) {
+		if !errors.Is(err, want) {
 			t.Fatalf("%s: expected incompatible key error, got %v", path, err)
 		}
 	}
@@ -107,11 +120,11 @@ func checkForeignKey[V any](t *testing.T, ctx context.Context, m coherence.Named
 		t.Fatal("stream omitted incompatible key")
 	}
 	keys := m.KeySet(ctx)
-	if row := <-keys; row == nil || !errors.Is(row.Err, pof.ErrUnsupported) || <-keys != nil {
+	if row := <-keys; row == nil || !errors.Is(row.Err, want) || <-keys != nil {
 		t.Fatalf("paged keys: %+v", row)
 	}
 	entries := m.EntrySet(ctx)
-	if row := <-entries; row == nil || !errors.Is(row.Err, pof.ErrUnsupported) || <-entries != nil {
+	if row := <-entries; row == nil || !errors.Is(row.Err, want) || <-entries != nil {
 		t.Fatalf("paged entries: %+v", row)
 	}
 }
@@ -187,4 +200,87 @@ func liveJSONKeyIdentity(t *testing.T, address, store string) {
 		rows[row.Key] = row.Value
 	}
 	g.Expect(rows).To(gomega.Equal(map[any]int32{high: 56, low: 7}))
+}
+
+// The two writer keys address distinct rows. The reader must reject the
+// incompatible one even if its own key is absent during the initial scan.
+func checkJSONKeyMapping[K, W comparable](t *testing.T, address, store, format string, key K, compatible, foreign W) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	g := gomega.NewWithT(t)
+	open := func(format string) *coherence.Session {
+		s, err := coherence.NewSession(ctx, coherence.WithAddress(address), coherence.WithPlainText(), coherence.WithFormat(format))
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		t.Cleanup(s.Close)
+		checkNegotiated(t, s, format)
+		return s
+	}
+	name := store + "-key-schema-" + uuid.NewString()
+	writer, err := coherence.GetNamedMap[W, int32](open(format), name)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	defer writer.Destroy(ctx)
+	reader, err := coherence.GetNamedMap[K, int32](open("json"), name, coherence.WithNearCache(&coherence.NearCacheOptions{HighUnits: 10}))
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	put := func(k W, value int32) {
+		_, err := writer.Put(ctx, k, value)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+	}
+	put(foreign, 42)
+	g.Expect(reader.Get(ctx, key)).To(gomega.BeNil())
+	checkForeignKey(t, ctx, reader, coherence.ErrInvalidJSONKey)
+	bad, err := coherence.NewContinuousQueryCache(ctx, reader, filters.Always())
+	if bad != nil {
+		bad.Close()
+	}
+	g.Expect(bad).To(gomega.BeNil())
+	g.Expect(errors.Is(err, coherence.ErrInvalidJSONKey)).To(gomega.BeTrue(), "view error: %v", err)
+
+	// ListenAll must discard a resident value on an unreadable event.
+	// The all-keys listener sees the key error. Only the compatible update
+	// may reach the listener registered for the reader's key.
+	inserted := make(chan struct{}, 1)
+	updates := make(chan string, 8)
+	listener := func(tag string) coherence.MapListener[K, int32] {
+		return coherence.NewMapListener[K, int32]().OnUpdated(func(e coherence.MapEvent[K, int32]) {
+			k, err := e.Key()
+			switch {
+			case errors.Is(err, coherence.ErrInvalidJSONKey) && k == nil:
+				updates <- tag + "-invalid"
+			case err == nil && k != nil && *k == key:
+				updates <- tag
+			default:
+				updates <- tag + "-unexpected"
+			}
+		})
+	}
+	g.Expect(reader.AddKeyListener(ctx, listener("key"), key)).To(gomega.Succeed())
+	all := listener("all").OnInserted(func(e coherence.MapEvent[K, int32]) {
+		if k, err := e.Key(); err == nil && k != nil && *k == key {
+			inserted <- struct{}{}
+		}
+	})
+	g.Expect(reader.AddListener(ctx, all)).To(gomega.Succeed())
+	put(compatible, 7)
+	g.Eventually(inserted, 8*time.Second).Should(gomega.Receive())
+	for range 2 {
+		g.Expect(reader.Get(ctx, key)).To(gomega.HaveValue(gomega.Equal(int32(7))))
+	}
+	g.Expect(reader.GetNearCacheStats().GetCacheHits()).To(gomega.Equal(int64(1)))
+	put(foreign, 52)
+	g.Eventually(updates, 8*time.Second).Should(gomega.Receive(gomega.Equal("all-invalid")))
+	g.Eventually(reader.GetNearCacheStats().Size, 8*time.Second).Should(gomega.BeZero())
+	g.Expect(reader.Get(ctx, key)).To(gomega.HaveValue(gomega.Equal(int32(7))))
+	g.Expect(writer.Get(ctx, foreign)).To(gomega.HaveValue(gomega.Equal(int32(52))))
+	_, err = writer.Remove(ctx, foreign)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	put(compatible, 8)
+	var a, b string
+	g.Eventually(updates, 8*time.Second).Should(gomega.Receive(&a))
+	g.Eventually(updates, 8*time.Second).Should(gomega.Receive(&b))
+	g.Expect([]string{a, b}).To(gomega.ConsistOf("key", "all"))
+	view, err := coherence.NewContinuousQueryCache(ctx, reader, filters.Always())
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	defer view.Close()
+	g.Expect(view.Snapshot()).To(gomega.Equal(map[K]int32{key: 8}))
+	g.Expect(reader.Get(ctx, key)).To(gomega.HaveValue(gomega.Equal(int32(8))))
 }

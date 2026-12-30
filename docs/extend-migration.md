@@ -4,6 +4,31 @@ Choose the guarantee your application needs before replacing an Extend
 handle. Go connects over gRPC. A familiar method name alone does not
 establish the same event, consistency or lifetime guarantees.
 
+## Choosing a key format
+
+Use one key schema across writers, direct reads, queries, listeners and
+local views. For a JSON object, keep every field in the same order, with
+the same names and numeric representations. Equivalent string escapes
+are accepted. For example, decoding `{"id":1,"tenant":"east"}` into a
+struct containing only `id` would direct a subsequent read to another key.
+Similarly, a `math.BigInt` object with value `"1"` cannot be a string key.
+
+Check `errors.Is(err, coherence.ErrInvalidJSONKey)` on keyed results and
+on `event.Key()` in an all-entries listener. A key that fails validation
+cannot match a key listener or enter a continuous view. The near cache
+discards resident data when it cannot identify the key to invalidate.
+Use a matching key type to read the cache again. Ordinary JSON values
+retain their existing conversions.
+
+**Mixed serializers can erase key identity before Go sees it.** A POF
+Integer(1) and Long(1) can both reach a JSON client as the same bytes
+(`15 31` in hex). With only the Long present, a JSON lookup for 1 can
+miss while a query sees the row. With both present, a listener or local
+cache can attribute an update to the wrong row. Both incoming keys pass
+a JSON round trip. If these keys must stay distinct, use POF end to end
+and preserve the widths (`int32` and `int64` in Go), or choose distinct
+application keys before storing them.
+
 ## Reading and observing data
 
 | Workload | Go API | What the caller must handle |
