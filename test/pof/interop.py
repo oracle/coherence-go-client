@@ -100,7 +100,7 @@ def main():
                 sorted_results = helper in archive.namelist()
             break
     # Both protocols and unordered key pages require a proxy with #248.
-    # Keep the opt-in live test pinned to the verified build 82 class.
+    # Builds 82 and 86 have the same verified Netty class.
     netty = "com/oracle/coherence/grpc/proxy/NettyNamedCacheService.class"
     limit_pages = False
     for jar in deps.split(os.pathsep):

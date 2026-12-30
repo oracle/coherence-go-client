@@ -1,0 +1,68 @@
+# Migrating filtered pages from Extend
+
+Choose the operation from the desired navigation behavior.
+
+| Goal | Go API | State between calls |
+| --- | --- | --- |
+| Visit the whole cache | Unfiltered key, entry or value iteration | Opaque page cookie for that traversal |
+| Consume filtered rows in bounded batches | `StreamEntryPages` and the key and value variants | One query stream, split by the client |
+| Jump to page N, go forward or back | `NewEntryPager`, `NewKeyPager`, `NewValuePager` | Frozen query, page number and whether the last page was short |
+
+For a single filtered traversal, prefer the stream. Treat a terminal error as
+an incomplete result even after receiving earlier batches. Numbered paging
+requires a proxy with the [sorted query](https://github.com/oracle/coherence/issues/228)
+and [LimitFilter](https://github.com/oracle/coherence/issues/248) fixes. The
+Go integration test checks the helper and the verified Netty implementation
+before exercising those calls. Check the actual deployment on every route.
+
+## What the proxy returns
+
+The Extend [C++ query loop](https://github.com/oracle/coherence-cpp-extend-client/blob/7e496a1f9b077fd79966e16470776262f3fd12f8/src/coherence/component/net/extend/RemoteNamedCache.cpp#L1425-L1474)
+and [.NET query loop](https://github.com/oracle/coherence-dotnet-extend-client/blob/4fc55aab3a87d8834cd73310e4d26e258a1ded8e/src/Coherence/Net/Impl/RemoteNamedCache.cs#L2056-L2112)
+send the filter cookie and copy top anchor, bottom anchor and filter cookie
+from the partial response. An ordinary partial-result cookie has a separate
+role.
+
+* On gRPC v0, `NextEntrySetPage` and `NextKeySetPage` take a `PageRequest`
+  with a cookie. The first streamed item carries the next cookie. Filtered
+  `EntrySet`, `KeySet` and `Values` stream the requested rows without
+  returning a modified filter. See the [messages](../proto/messages.pb.go)
+  and [RPC definitions](../proto/services_grpc.pb.go).
+* On v1, `PageOfEntries` and `PageOfKeys` use a cookie for unfiltered
+  iteration. Filtered queries use [QueryRequest](../proto/v1/cache_service_messages_v1.pb.go)
+  with filter and optional comparator. Neither the result rows nor the
+  matching terminal response return anchors or a filter cookie.
+
+[QueryPager](../coherence/query_pager.go) sends a fresh LimitFilter with
+zero-based page and size. POF type 78 carries null anchors. JSON omits
+them. Only a successful page updates the local position. A short page
+ends forward iteration until an explicit `Page` or `Previous` call.
+
+With page size two and ranks 10, 20, 30, 40, the first call returns 10
+and 20. Inserting 5 before the next call moves 20 onto the second page.
+Deleting preceding rows can skip a rank. Equal ranks can also change order.
+The [live test](../test/pof/query_pager_live_test.go) checks these shifts
+separately from ties, exact key/value associations and terminal behavior.
+Applications needing repeatable navigation must control concurrent writes
+and ordering or use a service providing an explicit snapshot contract.
+
+## What the comparator compares
+
+Use `OrderBy` on entry or value queries to order by values, including
+properties extracted from the value. Key pages have no comparator. A key
+predicate restricts membership and does not define sort order.
+
+On published CE 27.01 build 86, a Go probe supplied Java EntryComparator
+in value, key and entry modes, each with an inverse delegate. All 24
+requests failed across v0/v1, JSON/POF and both stores. V0 returned
+Internal and v1 returned a correlated error. Neither error identified the
+underlying exception. In the published Java sources both sorted proxy paths
+call `cache.entrySet(filter, comparator)`. QueryMap specifies a value
+comparator. EntryComparator casts its arguments to Map.Entry even in
+value mode. Feeding it into a value-comparator slot is unsafe.
+
+Entry-aware ordering needs a server contract that explicitly targets keys
+or entries. Anchored navigation needs a response carrying the updated filter
+state, defined tie handling and a rule for invalid or expired state. Inferring
+anchors from the last value loses information for ties. Sorting each page
+locally would not order the complete result.

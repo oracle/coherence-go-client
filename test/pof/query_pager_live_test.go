@@ -95,7 +95,46 @@ func TestLiveQueryPager(t *testing.T) {
 				_, err = m.Put(ctx, "new", 1)
 				g.Expect(err).NotTo(gomega.HaveOccurred())
 				g.Expect(values.Page(ctx, 0)).To(gomega.ConsistOf(gomega.HaveValue(gomega.Equal(int32(1))), gomega.HaveValue(gomega.Equal(int32(1)))))
+				t.Run("moving-offset", func(t *testing.T) { checkMovingOffset(t, ctx, m, order) })
 			})
 		}
 	}
+}
+
+// Use unique ranks so a moving offset cannot be confused with tie order.
+func checkMovingOffset(t *testing.T, ctx context.Context, m coherence.NamedCache[string, int32], order coherence.QueryOrder) {
+	g := gomega.NewWithT(t)
+	g.Expect(m.Clear(ctx)).To(gomega.Succeed())
+	g.Expect(m.PutAll(ctx, map[string]int32{"a": 10, "b": 20, "c": 30, "d": 40, "excluded": -1})).To(gomega.Succeed())
+	p, err := coherence.NewEntryPager(m, filters.Greater(extractors.Identity[int32](), int32(0)), 2, order)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	page := func(fetch func(context.Context) ([]coherence.Entry[string, *int32], error), want ...string) {
+		t.Helper()
+		rows, err := fetch(ctx)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(rows).To(gomega.HaveLen(len(want)))
+		for i, row := range rows {
+			g.Expect(row.Key).To(gomega.Equal(want[i]))
+			g.Expect(m.Get(ctx, row.Key)).To(gomega.Equal(row.Value))
+		}
+	}
+	page(p.Next, "a", "b")
+	_, err = m.Put(ctx, "early", 5)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	// b now falls on both sides of the page boundary.
+	page(p.Next, "b", "c")
+	page(p.Previous, "early", "a")
+	for _, key := range []string{"early", "a"} {
+		_, err = m.Remove(ctx, key)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+	}
+	// b and c moved to page zero. The short page ends forward navigation.
+	page(p.Next, "d")
+	_, err = m.Put(ctx, "late", 50)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	page(p.Next)
+	page(p.Previous, "b", "c")
+	page(p.Next, "d", "late")
+	page(p.Next)
+	page(p.Previous, "d", "late")
 }
