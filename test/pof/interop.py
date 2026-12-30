@@ -118,6 +118,8 @@ def main():
                     continuous = True
                     break
     args.ce = args.ce or cores[0].stem[len("coherence-"):]
+    with zipfile.ZipFile(cores[0]) as archive:
+        double_max = hashlib.sha256(archive.read("com/tangosol/util/aggregator/DoubleMax.class")).hexdigest()
     core_sha = hashlib.sha256(cores[0].read_bytes()).hexdigest()
     print(json.dumps(dict(fixture=pin, ce=args.ce, scope="", protocol="v" + args.protocol,
                           git=os.getenv("GITHUB_SHA"), image=os.getenv("GO_CE_IMAGE"),
@@ -168,7 +170,7 @@ def main():
             recovery / "InteropReferenceCache.java", recovery / "RecoveryCommands.java",
             JAVA / "SnapshotBarrier.java", HERE / "KeyPeer.java", HERE / "AssociationFixtures.java",
             HERE / "HierarchyFixtures.java", HERE / "ExtendFixtures.java", HERE / "NestedEditFixtures.java",
-            HERE / "AggregateResultFixtures.java", HERE / "NumericFixtures.java", HERE / "OpaqueFixtures.java", HERE / "QueryOptionFixtures.java",
+            HERE / "AggregateResultFixtures.java", HERE / "NumericFixtures.java", HERE / "DoubleMaxChecks.java", HERE / "OpaqueFixtures.java", HERE / "QueryOptionFixtures.java",
         ])
         if args.protocol == "1":
             from messaging import run_messaging
@@ -181,6 +183,7 @@ def main():
         if frames != (HERE.parents[1] / "coherence/testdata/aggregate-results.tsv").read_bytes():
             raise ValueError("Java JSON/POF result fixtures changed")
         print("Verified Java aggregate result pairs", file=sys.stderr)
+        subprocess.run(["java", "-cp", cp, "grpc.client.interop.DoubleMaxChecks", double_max], check=True, stdout=sys.stderr)
         numeric = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.NumericFixtures"])
         if numeric != (HERE / "testdata/numeric.hex").read_bytes():
             raise ValueError("Java numeric aggregation fixtures changed")
@@ -244,7 +247,7 @@ def main():
                 measure(s2, members, cp, args)
             env = dict(os.environ, GO_POF_TEST_ADDRESS=f"{s2.HOST}:{port}",
                        GO_POF_TEST_PROTOCOL=args.protocol, GO_POF_TEST_PEER="1", GO_POF_TEST_CE=args.ce,
-                       GO_POF_TEST_CORE_SHA256=core_sha)
+                       GO_POF_TEST_CORE_SHA256=core_sha, GO_POF_TEST_DOUBLE_MAX=double_max)
             # Test-only qualification of the actual v1 implementation, independent
             # of version labels and the UUID seen by the client. Always run the
             # default refusal tests as well, even on a qualified build.

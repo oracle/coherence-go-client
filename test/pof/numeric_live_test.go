@@ -45,7 +45,7 @@ func TestLiveNumericAggregators(t *testing.T) {
 		g.Expect(coherence.Aggregate(ctx, m, a.DoubleAverage(id))).To(gomega.BeNil())
 		g.Expect(coherence.Aggregate(ctx, m, a.LongMax(id))).To(gomega.BeNil())
 		checkNumericResults(t, ctx, m)
-
+		checkDoubleMax(t, ctx, m)
 	})
 }
 
@@ -97,4 +97,45 @@ func checkNumericResults(t *testing.T, ctx context.Context, m coherence.NamedMap
 	g.Expect(coherence.Aggregate(ctx, m, a.DoubleSum(number))).To(gomega.HaveValue(gomega.Equal(-1.5)))
 	g.Expect(coherence.Aggregate(ctx, m, a.DoubleAverage(number))).To(gomega.HaveValue(gomega.Equal(-0.75)))
 	g.Expect(coherence.Aggregate(ctx, m, a.LongSum(number))).To(gomega.HaveValue(gomega.Equal(int64(-1))))
+}
+
+// Only this historical Java class starts at the smallest positive double.
+// Unknown builds must produce the mathematical result. See Coherence #256.
+func checkDoubleMax(t *testing.T, ctx context.Context, m coherence.NamedMap[string, any]) {
+	g := gomega.NewWithT(t)
+	digest := os.Getenv("GO_POF_TEST_DOUBLE_MAX")
+	historical := digest == "9f661802f44e00a690eeca49901399f2244e3ee7e21a38834408d423935a1d50"
+	t.Logf("DoubleMax class %s, historical positive initializer %t", digest, historical)
+	id := extractors.Identity[float64]()
+	op := a.DoubleMax(id)
+	g.Expect(m.Clear(ctx)).To(gomega.Succeed())
+	g.Expect(coherence.Aggregate(ctx, m, op)).To(gomega.BeNil())
+	negZero := math.Copysign(0, -1)
+	for _, tc := range []struct{ left, right, want float64 }{
+		{-7, -2.5, -2.5}, {0, 0, 0}, {negZero, negZero, negZero}, {negZero, 0, 0},
+		{math.Inf(-1), math.Inf(-1), math.Inf(-1)}, {math.Inf(-1), math.Inf(1), math.Inf(1)},
+		{math.NaN(), 1, math.NaN()},
+	} {
+		g.Expect(m.PutAll(ctx, map[string]any{"a": tc.left, "b": tc.right})).To(gomega.Succeed())
+		got, err := coherence.Aggregate(ctx, m, op)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(got).NotTo(gomega.BeNil())
+		want := tc.want
+		if historical && want <= 0 {
+			want = math.SmallestNonzeroFloat64
+		}
+		if math.IsNaN(want) {
+			g.Expect(math.IsNaN(*got)).To(gomega.BeTrue())
+		} else if math.Float64bits(*got) != math.Float64bits(want) {
+			t.Fatalf("DoubleMax(%v,%v) = %v, want %v", tc.left, tc.right, *got, want)
+		}
+	}
+	g.Expect(m.PutAll(ctx, map[string]any{"a": -2.5, "b": 1.0})).To(gomega.Succeed())
+	groups, err := coherence.Aggregate(ctx, m, a.GroupBy(id, op))
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	negative := -2.5
+	if historical {
+		negative = math.SmallestNonzeroFloat64
+	}
+	g.Expect(groups.Entries).To(gomega.ConsistOf(a.Entry[float64, float64]{Key: -2.5, Value: negative}, a.Entry[float64, float64]{Key: 1, Value: 1}))
 }
