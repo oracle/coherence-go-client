@@ -211,6 +211,13 @@ Use [errors.Is] with [ErrInvalidJSONKey] to detect a lossy mapping.
 These checks apply only to keys. If different POF key widths would
 produce the same JSON key, use POF for every reader and writer.
 
+JSON GetAll coalesces repeated keys by their encoded identity. PutAll,
+[InvokeAllKeys], [AggregateKeys], key restrictions and processor maps
+reject duplicate JSON targets before dispatch. A duplicate or unexpected
+response key ends the stream with [ErrInvalidJSONKey]. Check the error
+on every row, including after receiving successful results. Failed batches
+do not populate the near cache.
+
 For a native POF map or cache, pass
 [WithFormat] with "pof" and [WithPOFRegistry] with your application
 registry when calling [NewSession]. Each session takes a snapshot of its

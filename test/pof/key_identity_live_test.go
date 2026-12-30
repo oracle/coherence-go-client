@@ -16,8 +16,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/onsi/gomega"
 	"github.com/oracle/coherence-go-client/v2/coherence"
+	"github.com/oracle/coherence-go-client/v2/coherence/aggregators"
+	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
+	"github.com/oracle/coherence-go-client/v2/coherence/processors"
 )
 
 func TestLiveKeyIdentity(t *testing.T) {
@@ -26,6 +29,7 @@ func TestLiveKeyIdentity(t *testing.T) {
 		t.Skip("requires the split-member Java fixture")
 	}
 	for _, store := range []string{"pof", "java"} {
+		t.Run("json-bulk/"+store, func(t *testing.T) { liveJSONBulk(t, address, store) })
 		t.Run("json/"+store, func(t *testing.T) { liveJSONKeyIdentity(t, address, store) })
 		t.Run("json-wrapper/"+store, func(t *testing.T) {
 			checkJSONKeyMapping[string, any](t, address, store, "pof", "1", "1", pof.BigIntegerOf(1))
@@ -283,4 +287,74 @@ func checkJSONKeyMapping[K, W comparable](t *testing.T, address, store, format s
 	defer view.Close()
 	g.Expect(view.Snapshot()).To(gomega.Equal(map[K]int32{key: 8}))
 	g.Expect(reader.Get(ctx, key)).To(gomega.HaveValue(gomega.Equal(int32(8))))
+}
+
+func liveJSONBulk(t *testing.T, address, store string) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	g := gomega.NewWithT(t)
+	s, err := coherence.NewSession(ctx, coherence.WithAddress(address), coherence.WithPlainText())
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	defer s.Close()
+	checkNegotiated(t, s, "json")
+
+	const high = int64(1<<53 + 1)
+	scalars := map[any]int32{true: 1, false: 2, float64(1): 3, "1": 4, float64(0): 5, "": 6, float64(high - 1): 7, high: 8}
+	checkJSONBulk(t, ctx, s, store, scalars, []any{int64(1), int32(1), high, "absent"})
+	type compound struct {
+		ID     int64     `json:"id"`
+		Tenant string    `json:"tenant,omitempty"`
+		Tags   [2]string `json:"tags"`
+	}
+	tags := [2]string{"a<", "日本"}
+	checkJSONBulk(t, ctx, s, store, map[compound]int32{
+		{1, "", tags}: 9, {1, "east", tags}: 10, {1, "west", tags}: 11,
+		{high, "east", tags}: 12, {high - 1, "east", tags}: 13,
+	}, []compound{{1, "west", tags}, {2, "", tags}})
+}
+
+func checkJSONBulk[K comparable](t *testing.T, ctx context.Context, s *coherence.Session, store string, want map[K]int32, extra []K) {
+	t.Helper()
+	g := gomega.NewWithT(t)
+	m, err := coherence.GetNamedMap[K, int32](s, store+"-json-bulk-"+uuid.NewString())
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	defer m.Destroy(ctx)
+	g.Expect(m.PutAll(ctx, want)).To(gomega.Succeed())
+	keys := make([]K, 0, len(want))
+	for k := range want {
+		keys = append(keys, k)
+	}
+	reads := append(keys, extra...)
+	check := func(rows <-chan *coherence.StreamedEntry[K, int32]) {
+		t.Helper()
+		got := make(map[K]int32)
+		for row := range rows {
+			g.Expect(row.Err).NotTo(gomega.HaveOccurred())
+			g.Expect(got).NotTo(gomega.HaveKey(row.Key))
+			got[row.Key] = row.Value
+		}
+		g.Expect(got).To(gomega.Equal(want))
+	}
+	check(m.GetAll(ctx, reads))
+	r, err := coherence.NewNearReader(ctx, m)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	defer r.Close()
+	for range 2 {
+		rows, err := r.GetAll(ctx, reads)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(rows).To(gomega.HaveLen(len(want)))
+		got := make(map[K]int32)
+		for _, row := range rows {
+			g.Expect(row.Value).NotTo(gomega.BeNil())
+			got[row.Key] = *row.Value
+		}
+		g.Expect(got).To(gomega.Equal(want))
+	}
+	proc := processors.ExtractWith(extractors.Identity[int32]())
+	g.Expect(errors.Is(coherence.InvokeAllKeysBlind(ctx, m, reads, proc), coherence.ErrInvalidJSONKey)).To(gomega.BeTrue())
+	_, err = coherence.AggregateKeys(ctx, m, reads, aggregators.Count())
+	g.Expect(errors.Is(err, coherence.ErrInvalidJSONKey)).To(gomega.BeTrue())
+	check(coherence.InvokeAllKeys[K, int32, int32](ctx, m, keys, proc))
+	check(coherence.InvokeAll[K, int32, int32](ctx, m, proc))
+	check(m.GetAll(ctx, reads))
 }

@@ -695,13 +695,11 @@ func (bc *baseClient[K, V]) fetchNearBatch(ctx context.Context, binKeys [][]byte
 			}
 		}
 	}
+	rows := newBulkRows(bc.keySerializer, binKeys)
 	return bc.streamGetAll(ctx, binKeys, func(k, v []byte) error {
-		key, err := bc.keySerializer.Deserialize(k)
+		key, err := rows.decode(k)
 		if err != nil {
 			return err
-		}
-		if key == nil {
-			return errors.New("missing GetAll key")
 		}
 		if len(v) == 0 {
 			return errors.New("missing GetAll value")
@@ -949,13 +947,14 @@ func executeInvokeAllFilterOrKeys[K comparable, V any, R any](ctx context.Contex
 			defer cancel()
 		}
 		decode := processorDecoder[R](bc.session)
+		rows := newBulkRows(bc.keySerializer, binKeys)
 		err := bc.streamInvokeAll(ctx, binProcessor, binKeys, binFilter, func(k, v []byte) error {
-			// A row is observable before the terminal response.
-			targets.evict(k)
-			key, err := bc.keySerializer.Deserialize(k)
+			key, err := rows.decode(k)
 			if err != nil {
 				return err
 			}
+			// A validated row is observable before the terminal response.
+			targets.evict(k)
 			value, err := decode(v)
 			if err != nil {
 				return err
@@ -1062,14 +1061,14 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 	}
 	e := make([]*pb.Entry, len(entries))
 	counterPutAll := 0
-	seen := newKeySet(bc.keySerializer, len(entries))
+	seen := make(encodedKeySet, len(entries))
 	for k, v := range entries {
 		binKey, err = bc.keySerializer.Serialize(k)
 		if err != nil {
 			return err
 		}
 
-		if err = seen.add(binKey); err != nil {
+		if err = seen.add(binKey, bc.format); err != nil {
 			return err
 		}
 
@@ -1601,23 +1600,17 @@ func getBoolValueFromEnvVarOrDefault(envVar string, defaultValue bool) bool {
 	return defaultValue
 }
 
-// A bulk request must never collapse two input keys into one POF entry.
-// Track the actual frames, including the Java type tag, before dispatch.
+// Mutating and aggregating targets must be unique on the wire, including
+// when different Go types encode to the same key.
 type encodedKeySet map[string]struct{}
 
-func newKeySet[K comparable](serializer Serializer[K], n int) encodedKeySet {
-	if n > 1 && serializer.Format() == "pof" {
-		return make(encodedKeySet, n)
-	}
-	return nil
-}
-
-func (s encodedKeySet) add(data []byte) error {
-	if s == nil {
-		return nil
-	}
+func (s encodedKeySet) add(data []byte, format string) error {
 	if _, ok := s[string(data)]; ok {
-		return fmt.Errorf("%w: duplicate encoded key", pof.ErrUnsupported)
+		cause := ErrInvalidJSONKey
+		if format == "pof" {
+			cause = pof.ErrUnsupported
+		}
+		return fmt.Errorf("%w: duplicate encoded key", cause)
 	}
 	s[string(data)] = struct{}{}
 	return nil
@@ -1625,13 +1618,13 @@ func (s encodedKeySet) add(data []byte) error {
 
 func serializeKeys[K comparable](serializer Serializer[K], keys []K) ([][]byte, error) {
 	binKeys := make([][]byte, 0, len(keys))
-	seen := newKeySet(serializer, len(keys))
+	seen := make(encodedKeySet, len(keys))
 	for _, k := range keys {
 		data, err := serializer.Serialize(k)
 		if err != nil {
 			return nil, err
 		}
-		if err := seen.add(data); err != nil {
+		if err := seen.add(data, serializer.Format()); err != nil {
 			return nil, err
 		}
 		binKeys = append(binKeys, data)

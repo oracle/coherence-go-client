@@ -37,6 +37,7 @@ type listenerServer struct {
 }
 
 type listenerCall struct {
+	row                                   func([]byte, []byte) error
 	payload                               *anypb.Any
 	cacheID                               int32
 	request                               pb1.NamedCacheRequestType
@@ -162,6 +163,13 @@ func (s *listenerServer) SubChannel(stream pb1.ProxyService_SubChannelServer) er
 			}
 		}
 		call := listenerCall{payload: cacheReq.Message, cacheID: cacheReq.GetCacheId(), request: cacheReq.Type, subscribe: op.Subscribe, lite: op.Lite, priming: op.Priming, synchronous: op.Synchronous, filterID: op.FilterId}
+		call.row = func(key, value []byte) error {
+			entry, err := anypb.New(&pb1.BinaryKeyAndValue{Key: key, Value: value})
+			if err != nil {
+				return err
+			}
+			return message(req.Id, &pb1.NamedCacheResponse{CacheId: cacheReq.GetCacheId(), Message: entry})
+		}
 		call.reply = func(reply string) error {
 			switch reply {
 			case "reject":

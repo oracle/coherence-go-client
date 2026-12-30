@@ -13,6 +13,7 @@ import (
 
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
+	"github.com/oracle/coherence-go-client/v2/internal/jsonkey"
 	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
 
@@ -239,12 +240,33 @@ func (p *conditionalPutAllProcessor[K, V]) MarshalJSON() ([]byte, error) {
 }
 
 type putAllEntry[K comparable, V any] struct {
-	Key   K `json:"key,omitempty"`
+	Key   K `json:"key"`
 	Value V `json:"value"`
 }
 
 type putAllEntries[K comparable, V any] struct {
 	Entries []*putAllEntry[K, V] `json:"entries,omitempty"`
+}
+
+// ConditionalPutAll and VersionedPutAll both embed a map as entries.
+// Freeze validated keys even when this processor is nested in another.
+func (p putAllEntries[K, V]) MarshalJSON() ([]byte, error) {
+	type entry struct {
+		Key   json.RawMessage `json:"key"`
+		Value V               `json:"value"`
+	}
+	entries := make([]entry, len(p.Entries))
+	seen := make(jsonkey.Set, len(entries))
+	for i, e := range p.Entries {
+		raw, err := seen.Add(e.Key)
+		if err != nil {
+			return nil, err
+		}
+		entries[i] = entry{raw, e.Value}
+	}
+	return json.Marshal(struct {
+		Entries []entry `json:"entries,omitempty"`
+	}{entries})
 }
 
 func newConditionalPutAllProcessor[K comparable, V any](filter filters.Filter, entries map[K]V, returnCurrent ...bool) *conditionalPutAllProcessor[K, V] {
