@@ -106,6 +106,7 @@ func InvokeAllFilterBlind[K comparable, V any](ctx context.Context, nm NamedMap[
 }
 
 // InvokeAllKeys invokes the specified function against the entries matching the specified keys.
+// A nil or empty slice selects no entries. Use [InvokeAll] to select all entries.
 // Functions are invoked atomically against a specific entry as the function may mutate the entry.
 // The type parameter is R = type of the result of the invocation.
 //
@@ -129,10 +130,19 @@ func InvokeAllFilterBlind[K comparable, V any](ctx context.Context, nm NamedMap[
 //	    }
 //	}
 func InvokeAllKeys[K comparable, V any, R any](ctx context.Context, nm NamedMap[K, V], keys []K, proc processors.Processor) <-chan *StreamedEntry[K, R] {
+	if len(keys) == 0 {
+		out := make(chan *StreamedEntry[K, R], 1)
+		if err := context.Cause(ctx); err != nil {
+			out <- &StreamedEntry[K, R]{Err: err}
+		}
+		close(out)
+		return out
+	}
 	return executeInvokeAllFilterOrKeys[K, V, R](ctx, nm.getBaseClient(), nil, keys, proc)
 }
 
 // InvokeAllKeysBlind invokes the specified function against the entries matching the specified keys but does not return results via a channel.
+// A nil or empty slice selects no entries. Use [InvokeAllBlind] to select all entries.
 // This is a utility function that differs from [InvokeAllKeys] and is useful when you do not
 // care about the result of the [InvokeAllKeys], just if it succeeded or not. If error is nil then the operation was successful,
 // otherwise the first error encountered is returned. If you wish to know all the errors use the [InvokeAllKeys] function.
@@ -148,7 +158,7 @@ func InvokeAllKeys[K comparable, V any, R any](ctx context.Context, nm NamedMap[
 //	    log.Fatal(err)
 //	}
 func InvokeAllKeysBlind[K comparable, V any](ctx context.Context, nm NamedMap[K, V], keys []K, proc processors.Processor) error {
-	ch := executeInvokeAllFilterOrKeys[K, V, any](ctx, nm.getBaseClient(), nil, keys, proc)
+	ch := InvokeAllKeys[K, V, any](ctx, nm, keys, proc)
 	for e := range ch {
 		if e.Err != nil {
 			return e.Err
@@ -211,6 +221,7 @@ func InvokeAllBlind[K comparable, V any](ctx context.Context, nm NamedMap[K, V],
 
 // AggregateKeys performs an aggregating operation (identified by aggregator) against the
 // set of entries selected by the specified keys.
+// A nil or empty slice selects no entries. Use [Aggregate] to select all entries.
 // The type parameter is R = type of the result of the aggregation.
 //
 // The example below shows how to get the minimum age across the people with keys 3, 4, and 5.
@@ -229,6 +240,11 @@ func AggregateKeys[K comparable, V, R any](ctx context.Context, nm NamedMap[K, V
 	bc := nm.getBaseClient()
 	if bc.format == "pof" && aggregators.IsQueryRecorder(aggr) {
 		return nil, fmt.Errorf("%w: QueryRecorder does not support explicit keys", pof.ErrUnsupported)
+	}
+	// Zero repeated keys can mean the entire cache. Let the aggregator
+	// compute its own empty result, including for composite aggregations.
+	if len(keys) == 0 {
+		return executeAggregate[K, V, R](ctx, bc, nil, filters.Never(), aggr)
 	}
 	return executeAggregate[K, V, R](ctx, bc, keys, nil, aggr)
 }
