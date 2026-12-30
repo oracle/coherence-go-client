@@ -9,7 +9,6 @@ package coherence
 import (
 	"context"
 	"errors"
-	"reflect"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/aggregators"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
@@ -75,11 +74,9 @@ func sourceRead[K comparable, V, R any](ctx context.Context, c *ContinuousQueryC
 // This is a new server query and can differ from the local image. A withdrawn
 // generation cannot return an answer.
 func AggregateView[K comparable, V, R any](ctx context.Context, view SourceView[K, V], agg aggregators.Aggregator[R]) (*R, error) {
-	if view == nil || (reflect.ValueOf(view).Kind() == reflect.Pointer && reflect.ValueOf(view).IsNil()) || agg == nil {
-		return nil, errors.New("view aggregation requires a view and an aggregator")
-	}
-	c := view.sourceView()
-	return sourceRead(ctx, c, func(ctx context.Context) (*R, error) { return AggregateFilter(ctx, c.source, c.predicate, agg) })
+	return aggregateScope(ctx, view, agg, func(_ context.Context, c *ContinuousQueryCache[K, V]) (filters.Filter, error) {
+		return c.predicate, nil
+	})
 }
 
 // GetFromSource checks the key and the frozen predicate together on the
@@ -88,32 +85,11 @@ func AggregateView[K comparable, V, R any](ctx context.Context, view SourceView[
 // returns (nil,true,nil). As in repairs, keys that cannot be embedded in a
 // restriction require a filtered scan.
 func (s *ContinuousKeySet[K, V]) GetFromSource(ctx context.Context, key K) (*V, bool, error) {
-	c := s.view
-	type match struct {
-		value   *V
-		present bool
+	rows, err := s.GetAllFromSource(ctx, []K{key})
+	if err != nil || len(rows) == 0 {
+		return nil, false, err
 	}
-	m, err := sourceRead(ctx, c, func(ctx context.Context) (match, error) {
-		ctx, cancel := queryContext(ctx, c.bc.session)
-		defer cancel()
-		plan, err := c.bc.reconciliationKeys(ctx, []K{key})
-		if err != nil {
-			return match{}, err
-		}
-		if err = c.bc.ensureClientConnectionContext(ctx); err != nil {
-			return match{}, err
-		}
-		var result match
-		err = c.bc.readRepairs(ctx, c.predicate, plan, func(ctx context.Context, frame []byte, emit func([]byte, []byte) error) error {
-			return c.bc.queryEntries(ctx, frame, nil, emit)
-		}, func(_ string, data []byte) error {
-			value, err := c.bc.valueSerializer.Deserialize(data)
-			result = match{value, true}
-			return err
-		})
-		return result, err
-	})
-	return m.value, m.present, err
+	return rows[0].Value, true, nil
 }
 
 // InvokeView runs a processor on one existing entry in a writable key scope.
@@ -122,7 +98,7 @@ func (s *ContinuousKeySet[K, V]) GetFromSource(ctx context.Context, key K) (*V, 
 // A failed RPC may have changed the entry. The view reconciles without
 // replaying the operation. As with Put, closing does not cancel admitted writes.
 func InvokeView[K comparable, V, R any](ctx context.Context, w *WritableQueryCache[K, V], key K, p processors.Processor) (*R, error) {
-	if w == nil || p == nil || (reflect.ValueOf(p).Kind() == reflect.Pointer && reflect.ValueOf(p).IsNil()) {
+	if w == nil || missingViewArgument(p) {
 		return nil, errors.New("view invocation requires a writable view and a processor")
 	}
 	c := w.view

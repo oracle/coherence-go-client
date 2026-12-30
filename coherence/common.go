@@ -945,19 +945,7 @@ func executeInvokeAllFilterOrKeys[K comparable, V any, R any](ctx context.Contex
 		if cancel != nil {
 			defer cancel()
 		}
-		decode := processorDecoder[R](bc.session)
-		rows := newBulkRows(bc.keySerializer, binKeys)
-		err := bc.streamInvokeAll(ctx, binProcessor, binKeys, binFilter, func(k, v []byte) error {
-			key, err := rows.decode(k)
-			if err != nil {
-				return err
-			}
-			// A validated row is observable before the terminal response.
-			targets.evict(k)
-			value, err := decode(v)
-			if err != nil {
-				return err
-			}
+		err := invokeRows(ctx, bc, targets, binProcessor, binKeys, binFilter, func(key *K, value *R) error {
 			select {
 			case out <- makeStreamedEntry(key, value, nil):
 				return nil
@@ -973,6 +961,26 @@ func executeInvokeAllFilterOrKeys[K comparable, V any, R any](ctx context.Contex
 		}
 	}()
 	return out
+}
+
+// Both ordinary streams and writable views must validate identities and
+// invalidate near entries even when a later result or the terminal fails.
+func invokeRows[K comparable, V, R any](ctx context.Context, bc *baseClient[K, V], targets nearTargets, binProcessor []byte, binKeys [][]byte, binFilter []byte, emit func(*K, *R) error) error {
+	decode := processorDecoder[R](bc.session)
+	rows := newBulkRows(bc.keySerializer, binKeys)
+	return bc.streamInvokeAll(ctx, binProcessor, binKeys, binFilter, func(k, v []byte) error {
+		key, err := rows.decode(k)
+		if err != nil {
+			return err
+		}
+		// A validated row is observable before the terminal response.
+		targets.evict(k)
+		value, err := decode(v)
+		if err != nil {
+			return err
+		}
+		return emit(key, value)
+	})
 }
 
 func (bc *baseClient[K, V]) streamInvokeAll(ctx context.Context, agent []byte, keys [][]byte, filter []byte, emit func([]byte, []byte) error) error {
