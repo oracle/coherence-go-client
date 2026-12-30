@@ -10,6 +10,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 	v0 "github.com/oracle/coherence-go-client/v2/proto"
 	v1 "github.com/oracle/coherence-go-client/v2/proto/v1"
 )
@@ -35,6 +36,49 @@ func TestEventFlagsIndependentOfPayload(t *testing.T) {
 			v, err := e.IsExpired()
 			if version == 0 && (v || !errors.Is(err, ErrNotSupported)) || version == 1 && (v != expired || err != nil) {
 				t.Fatalf("v%d flags %d expired: %v %v", version, flags, v, err)
+			}
+		}
+	}
+}
+
+// A synthetic delete can be an expiry or an eviction. Neither the
+// synthetic bit nor the absence of v0 expiry metadata keeps a front hot.
+func TestNearDeleteMetadata(t *testing.T) {
+	formats := []string{"json", "pof"}
+	for _, format := range formats {
+		for _, strategy := range []InvalidationStrategyType{ListenAll, ListenAllInvalidate, ListenPresent, ListenAuto} {
+			bc := &baseClient[string, int32]{format: format, keySerializer: NewSerializer[string]("json"), valueSerializer: NewSerializer[int32]("json")}
+			if format == "pof" {
+				codec := pof.NewCodec(nil)
+				bc.keySerializer = pof.NewKeySerializer[string](codec)
+				bc.valueSerializer = pof.NewSerializer[int32](codec)
+			}
+			bc.initNearCache(&NearCacheOptions{HighUnits: 4, InvalidationStrategy: strategy})
+			m := &NamedMapClient[string, int32]{baseClient: bc}
+			key, err := bc.keySerializer.Serialize("resident")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, synthetic := range []bool{false, true} {
+				for i, event := range []*mapEvent[string, int32]{
+					newMapEvent(m, &v0.MapEventResponse{Id: 3, Key: key, Synthetic: synthetic}),
+					newMapEventV1(m, &v1.MapEventMessage{Id: 3, Key: key, Synthetic: synthetic}),
+					newMapEventV1(m, &v1.MapEventMessage{Id: 3, Key: key, Synthetic: synthetic, Expired: true}),
+				} {
+					front := bc.nearCache
+					front.Put("resident", 7)
+					front.Put("sibling", 9)
+					if front.Size() != 2 {
+						t.Fatalf("cold control: %s %v", format, strategy)
+					}
+					if err := processNearCacheEvent(front, event); err != nil {
+						t.Fatal(err)
+					}
+					sibling := front.Get("sibling")
+					if front.Get("resident") != nil || sibling == nil || *sibling != 9 || front.Size() != 1 {
+						t.Fatalf("wrong resident set: %s, strategy %v, synthetic=%v, case %d", format, strategy, synthetic, i)
+					}
+				}
 			}
 		}
 	}
