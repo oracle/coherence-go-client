@@ -8,6 +8,8 @@ package coherence
 
 import (
 	"cmp"
+	"errors"
+	"maps"
 	"slices"
 )
 
@@ -76,26 +78,67 @@ type viewRank[E cmp.Ordered] struct {
 // RangeKeys finds keys in a projected index in ascending Go value order.
 // A nil endpoint leaves that side open. The flags control inclusion of
 // non-nil lower and upper endpoints respectively. Null projections are
-// excluded and can be found with index.Keys(nil). Equal ranks preserve all
-// keys, in unspecified tie order. Floats follow cmp.Compare, including NaN.
+// excluded and can be found with index.Keys(nil). Equal ranks are ordered by encoded
+// field, then encoded key. Floats follow cmp.Compare, including NaN.
 //
 // The first range lookup after a change to the set of distinct projected
 // values builds a sorted directory. Later calls use binary search. RangeKeys
 // only reads the local generation and never runs application codecs under
 // the view lock.
 func RangeKeys[K comparable, V any, E cmp.Ordered](index *ViewIndex[K, V, E], lower, upper *E, includeLower, includeUpper bool) ([]K, error) {
+	frames, _, err := rangeFrames(index, lower, upper, includeLower, includeUpper, false)
+	if err != nil {
+		return nil, err
+	}
+	return index.decodeKeys(frames)
+}
+
+// SelectRange returns detached source entries from an IndexBy range,
+// with the same ordering and bounds as RangeKeys. match can be nil.
+// Both key selection and source values come from one committed image.
+func SelectRange[K comparable, V any, E cmp.Ordered](index *ViewIndex[K, V, E], lower, upper *E, includeLower, includeUpper bool, match func(K, *V) bool) ([]Entry[K, *V], error) {
+	if index == nil || index.index.property == nil {
+		return nil, errors.New("SelectRange requires an IndexBy index")
+	}
+	frames, values, err := rangeFrames(index, lower, upper, includeLower, includeUpper, true)
+	if err != nil {
+		return nil, err
+	}
+	c := index.source.view
+	rows := make([]Entry[K, *V], 0, len(frames))
+	for _, frame := range frames {
+		k, err := c.bc.valueKey(frame)
+		if err != nil {
+			return nil, err
+		}
+		v, err := c.bc.valueSerializer.Deserialize([]byte(values[frame]))
+		if err != nil {
+			return nil, err
+		}
+		if match == nil || match(k, v) {
+			rows = append(rows, Entry[K, *V]{Key: k, Value: v})
+		}
+	}
+	return rows, nil
+}
+
+func rangeFrames[K comparable, V any, E cmp.Ordered](index *ViewIndex[K, V, E], lower, upper *E, includeLower, includeUpper, withValues bool) ([]string, map[string]string, error) {
 	c, i := index.source.view, index.index
 	c.mu.Lock()
 	if i.err != nil {
 		c.mu.Unlock()
-		return nil, i.err
+		return nil, nil, i.err
 	}
 	order, ready := i.order.([]viewRank[E])
 	var snapshot map[string][]string
+	var values map[string]string
 	if !ready {
 		// Keep the complete snapshot for this call so a concurrent commit
 		// cannot force an unbounded retry or mix generations.
 		version := i.revision
+		if withValues {
+			values = maps.Clone(c.image.rows)
+		}
 		snapshot = make(map[string][]string, len(i.rows))
 		for value, keys := range i.rows {
 			bucket := make([]string, 0, len(keys))
@@ -107,25 +150,34 @@ func RangeKeys[K comparable, V any, E cmp.Ordered](index *ViewIndex[K, V, E], lo
 		c.mu.Unlock()
 		order = make([]viewRank[E], 0, len(snapshot))
 		for frame := range snapshot {
+			if frame == "" || frame == index.nullFrame {
+				continue
+			}
 			v, err := index.source.codec.Deserialize([]byte(frame))
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if v != nil {
 				order = append(order, viewRank[E]{value: *v, frame: frame})
 			}
 		}
-		slices.SortFunc(order, func(a, b viewRank[E]) int { return cmp.Compare(a.value, b.value) })
+		slices.SortFunc(order, func(a, b viewRank[E]) int {
+			return cmp.Or(cmp.Compare(a.value, b.value), cmp.Compare(a.frame, b.frame))
+		})
 		c.mu.Lock()
 		if i.err != nil {
 			c.mu.Unlock()
-			return nil, i.err
+			return nil, nil, i.err
 		}
 		if i.revision == version {
 			i.order = order
 		}
 	}
 	var frames []string
+	var offsets []int
+	if withValues && ready {
+		values = make(map[string]string)
+	}
 	start := 0
 	if lower != nil {
 		start, _ = slices.BinarySearchFunc(order, *lower, func(rank viewRank[E], bound E) int {
@@ -143,14 +195,22 @@ func RangeKeys[K comparable, V any, E cmp.Ordered](index *ViewIndex[K, V, E], lo
 				break
 			}
 		}
+		offsets = append(offsets, len(frames))
 		if snapshot != nil {
 			frames = append(frames, snapshot[rank.frame]...)
 		} else {
 			for key := range i.rows[rank.frame] {
 				frames = append(frames, key)
+				if withValues {
+					values[key] = c.image.rows[key]
+				}
 			}
 		}
 	}
 	c.mu.Unlock()
-	return index.decodeKeys(frames)
+	offsets = append(offsets, len(frames))
+	for n, end := range offsets[1:] {
+		slices.Sort(frames[offsets[n]:end])
+	}
+	return frames, values, nil
 }

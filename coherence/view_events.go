@@ -183,6 +183,10 @@ func (g *viewGeneration[K, V]) commit(ctx context.Context, stage viewImage, affe
 	if c.active != g || ctx.Err() != nil {
 		return ctx.Err()
 	}
+	properties := g.stagePropertiesLocked(ctx, stage, affected)
+	if c.active != g || ctx.Err() != nil {
+		return ctx.Err()
+	}
 	count, size := len(c.image.rows), c.image.bytes
 	for k, raw := range affected {
 		if _, again := g.dirty[raw]; again {
@@ -204,7 +208,7 @@ func (g *viewGeneration[K, V]) commit(ctx context.Context, stage viewImage, affe
 		g.retireLocked(errImageCapacity)
 		return errImageCapacity
 	}
-	c.updateIndexesLocked(size, stage, affected)
+	c.updateIndexesLocked(size, stage, affected, properties)
 	for k := range affected {
 		value, ok := stage.rows[k]
 		c.notifyLocked(k, value, ok)

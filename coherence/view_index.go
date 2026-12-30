@@ -22,6 +22,7 @@ type viewIndex struct {
 	err      error
 	order    any // []viewRank[E] while the distinct buckets are unchanged
 	revision uint64
+	property *propertyIndex
 }
 
 // Index attaches an equality index to the current committed image. maxBytes
@@ -116,6 +117,9 @@ func (c *ContinuousQueryCache[K, V]) dropIndexLocked(i *viewIndex, err error) {
 	if i.err == nil {
 		i.err = err
 		i.rows = nil
+		if i.property != nil {
+			i.property.values = nil
+		}
 		i.bucketsChanged()
 		delete(c.indexes, i)
 	}
@@ -129,8 +133,14 @@ func (c *ContinuousQueryCache[K, V]) dropIndexesLocked(err error) {
 
 // Called only for the final, clean subset of the staged batch. Check the
 // final size once, independent of insertion/deletion iteration order.
-func (c *ContinuousQueryCache[K, V]) updateIndexesLocked(size int, stage viewImage, affected map[string]string) {
+func (c *ContinuousQueryCache[K, V]) updateIndexesLocked(size int, stage viewImage, affected map[string]string, prepared map[*viewIndex]map[string]extractedValue) {
 	for i := range c.indexes {
+		if i.property != nil {
+			if err := i.applyProperties(affected, prepared[i]); err != nil {
+				c.dropIndexLocked(i, err)
+			}
+			continue
+		}
 		if size > i.limit {
 			c.dropIndexLocked(i, ErrViewCapacity)
 			continue
@@ -142,12 +152,7 @@ func (c *ContinuousQueryCache[K, V]) updateIndexesLocked(size int, stage viewIma
 				continue
 			}
 			if had {
-				bucket := i.rows[old]
-				delete(bucket, key)
-				if len(bucket) == 0 {
-					delete(i.rows, old)
-					i.bucketsChanged()
-				}
+				i.remove(key, old)
 			}
 			if has {
 				i.insert(key, value)
@@ -157,3 +162,12 @@ func (c *ContinuousQueryCache[K, V]) updateIndexesLocked(size int, stage viewIma
 }
 
 func (i *viewIndex) bucketsChanged() { i.revision++; i.order = nil }
+
+func (i *viewIndex) remove(key, old string) {
+	bucket := i.rows[old]
+	delete(bucket, key)
+	if len(bucket) == 0 {
+		delete(i.rows, old)
+		i.bucketsChanged()
+	}
+}
