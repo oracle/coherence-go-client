@@ -24,3 +24,16 @@ decoding rules.
 POF preserves boxed numeric types. When a proxy has converted a Java
 Integer and Long to the same JSON token, the original width is unavailable.
 Use POF throughout for width-sensitive data.
+
+## Reusing POF reducer keys
+
+Use `pof.BinaryKey` for a Binary key and `pof.FloatKey` for a boxed Float
+or Double negative zero or NaN. Mixed reductions with an `any` key return
+the same comparable types as key streams. This applies to Reduce and
+Reducer, including children of Priority, Composite and GroupBy. Binary
+values and group labels retain their ordinary result types.
+
+Go verifies the embedded key against the session binding. A reducer
+materializes a new result map on the server. If a Java writer has already
+normalized a key, the original storage bytes are unavailable in that map.
+Use an entry stream when the stored representation matters.

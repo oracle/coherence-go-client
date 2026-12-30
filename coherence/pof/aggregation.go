@@ -9,6 +9,8 @@ package pof
 import (
 	"math/big"
 	"reflect"
+
+	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
 
 // Decimal preserves the coefficient and scale of a Java BigDecimal result.
@@ -41,7 +43,13 @@ type ResultMap []struct{ Key, Value any }
 // DecodeAggregation accepts the extra wire forms returned by Java aggregators.
 // This does not change the supported cache key or value encodings.
 func (c *Codec) DecodeAggregation(data []byte) (any, error) {
-	v, err := c.decodeResult(data)
+	return c.DecodeReduction(data, nil)
+}
+
+// DecodeReduction uses the aggregate binding to distinguish cache keys from
+// group labels and maps returned as ordinary values.
+func (c *Codec) DecodeReduction(data []byte, plan *ctl.Reduction) (any, error) {
+	v, err := c.decodePlanned(data, plan)
 	if err != nil {
 		return nil, err
 	}
@@ -51,13 +59,17 @@ func (c *Codec) DecodeAggregation(data []byte) (any, error) {
 // Aggregators and entry processors share the same result shapes, including
 // Java Object[] with heterogeneous elements and nested portable records.
 func (c *Codec) decodeResult(data []byte) (any, error) {
+	return c.decodePlanned(data, nil)
+}
+
+func (c *Codec) decodePlanned(data []byte, plan *ctl.Reduction) (any, error) {
 	if len(data) == 0 {
 		return nil, nil
 	}
 	if data[0] != fmtExt {
 		return nil, errFraming
 	}
-	r := reader{data: data[1:], codec: c, operationResult: true}
+	r := reader{data: data[1:], codec: c, operationResult: true, reduction: plan}
 	v, err := r.root()
 	if err != nil {
 		return nil, err
@@ -143,4 +155,52 @@ func (c *Codec) resultItems(items []any) error {
 		items[i] = item
 	}
 	return nil
+}
+
+// These readers descend only through aggregate containers on a path to
+// a reducer. Other children use ordinary operation-result decoding.
+func (r *reader) resultSequence(depth int, parts []*ctl.Reduction) (any, error) {
+	n, err := r.count(1)
+	if err != nil {
+		return nil, err
+	}
+	if n != len(parts) {
+		return nil, errInvalid
+	}
+	items := make([]any, n)
+	for i, part := range parts {
+		r.reduction = part
+		items[i], err = r.value(depth + 1)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return items, nil
+}
+
+func (r *reader) resultMapping(depth int, plan *ctl.Reduction) (any, error) {
+	n, err := r.count(2)
+	if err != nil {
+		return nil, err
+	}
+	entries := make(Map, n)
+	for i := range entries {
+		if plan.Key != nil {
+			entries[i].Key, err = r.entryKey(depth + 1)
+			if err == nil {
+				err = plan.Key(entries[i].Key)
+			}
+		} else {
+			entries[i].Key, err = r.value(depth + 1)
+		}
+		if err != nil {
+			return nil, err
+		}
+		r.reduction = plan.Group
+		entries[i].Value, err = r.value(depth + 1)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return entries, nil
 }

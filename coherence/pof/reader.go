@@ -13,6 +13,8 @@ import (
 	"math"
 	"reflect"
 	"unicode/utf8"
+
+	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
 
 type reader struct {
@@ -22,6 +24,7 @@ type reader struct {
 	validateOnly    bool
 	deepest         int // deepest validated value in the current opaque suffix
 	operationResult bool
+	reduction       *ctl.Reduction
 	unbound         bool
 	budget
 }
@@ -118,6 +121,21 @@ func (r *reader) element(depth int, declared UniformType) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+	}
+	if plan := r.reduction; plan != nil {
+		r.reduction = nil
+		if plan.Parts != nil {
+			if id != tCollection {
+				return nil, errInvalid
+			}
+			return r.resultSequence(depth, plan.Parts)
+		}
+		if id == tMap {
+			return r.resultMapping(depth, plan)
+		}
+		if id != 17 {
+			return nil, errInvalid
+		} // NullImplementation.NullMap
 	}
 	switch id {
 	case tIdentity, tReference:
@@ -346,7 +364,7 @@ func (r *reader) properties(obj *object, depth int) error {
 		}
 		var v any
 		if obj.typeID == queryResultID && index == 0 && r.operationResult && !r.validateOnly {
-			v, err = r.queryResultKey(depth + 1)
+			v, err = r.entryKey(depth + 1)
 		} else {
 			v, err = r.value(depth + 1)
 		}
