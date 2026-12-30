@@ -40,7 +40,11 @@ for an intentional whole-cache operation.
 processor maps reject duplicate JSON targets. Check for collisions before
 building a Go map if Go equality might already have combined two inputs.
 A server may omit a result. A repeated or unrequested result key ends a
-keyed stream with `ErrInvalidJSONKey`. Filtered `InvokeAll` also rejects
+keyed stream with `ErrInvalidJSONKey` for JSON or `pof.ErrUnsupported`
+for POF. POF compares the complete canonical frame, including numeric
+width and the distinction between Binary and string keys. For example,
+a response for Long(1) cannot satisfy a request for Integer(1).
+Filtered `InvokeAll` also rejects
 repeated keys. Rows already delivered remain visible. A failed `GetAll`
 does not warm the near cache, and `NearReader.GetAll` returns no partial
 batch. An error after dispatch does not imply a processor rolled back.
