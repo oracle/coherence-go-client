@@ -26,7 +26,7 @@ func (m *streamManagerV1) queryEntries(ctx context.Context, name string, filter,
 	return m.streamEntries(ctx, req, pb1.NamedCacheRequestType_QueryEntries, emit)
 }
 
-// Invoke returns a streamed key/value pair even for a single key. Wait for
+// Invoke can omit a row. Validate a returned pair before decoding. Wait for
 // the matching Complete before returning a provisional value and canceling
 // the request context. Late responses after cancellation use the same safe
 // route retirement as entry queries.
@@ -37,9 +37,12 @@ func (m *streamManagerV1) invokeOne(ctx context.Context, name string, key, proce
 	}
 	var result []byte
 	received := false
-	err = m.streamEntries(ctx, req, pb1.NamedCacheRequestType_Invoke, func(_, v []byte) error {
+	err = m.streamEntries(ctx, req, pb1.NamedCacheRequestType_Invoke, func(k, v []byte) error {
 		if received {
 			return errors.New("multiple results for single-key invocation")
+		}
+		if err := validateInvokeKey(m.session.sessOpts.Format, key, k); err != nil {
+			return err
 		}
 		result, received = v, true
 		return nil
