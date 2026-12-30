@@ -38,3 +38,11 @@ func (p Path) POFControl() ctl.Object {
 	}
 	return ctl.New(140, p.indexes)
 }
+
+// Property reports a direct, single-index property.
+func (p Path) Property() (int32, bool) {
+	if len(p.indexes) != 1 {
+		return 0, false
+	}
+	return p.indexes[0], true
+}

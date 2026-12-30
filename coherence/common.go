@@ -1208,13 +1208,11 @@ func executePutWithExpiry[K comparable, V any](ctx context.Context, bc *baseClie
 	}
 	generation := bc.nearGeneration()
 	var (
-		result      *wrapperspb.BytesValue
-		bytesResult *[]byte
-		binKey      []byte
-		binValue    []byte
-		err         = bc.ensureClientConnectionContext(newCtx)
-		zeroValue   *V
-		nearCache   = bc.nearCache
+		binKey    []byte
+		binValue  []byte
+		err       = bc.ensureClientConnectionContext(newCtx)
+		zeroValue *V
+		nearCache = bc.nearCache
 	)
 
 	ttl = singlePutExpiry(ttl)
@@ -1237,20 +1235,9 @@ func executePutWithExpiry[K comparable, V any](ctx context.Context, bc *baseClie
 	}
 
 	defer bc.session.fenceNear(bc.name, binKey)()
-	if bc.session.GetProtocolVersion() > 0 {
-		bytesResult, err = bc.session.v1StreamManagerCache.put(newCtx, bc.name, binKey, binValue, ttl)
-		if err != nil {
-			return zeroValue, err
-		}
-		result = ensureBytesValue(bytesResult)
-	} else {
-		putRequest := pb.PutRequest{Key: binKey, Value: binValue, Cache: bc.name,
-			Format: bc.format, Ttl: ttl.Milliseconds(), Scope: bc.sessionOpts.Scope}
-
-		result, err = bc.client.Put(newCtx, &putRequest)
-		if err != nil {
-			return zeroValue, err
-		}
+	result, err := bc.putFrame(newCtx, binKey, binValue, ttl)
+	if err != nil {
+		return nil, err
 	}
 
 	// Only JSON v0 applies the request payload on acknowledgement.
@@ -1259,6 +1246,18 @@ func executePutWithExpiry[K comparable, V any](ctx context.Context, bc *baseClie
 	}
 
 	return bc.valueSerializer.Deserialize(result.Value)
+}
+
+// putFrame dispatches one prepared Put. Callers own validation and near fences.
+func (bc *baseClient[K, V]) putFrame(ctx context.Context, key, value []byte, ttl time.Duration) (*wrapperspb.BytesValue, error) {
+	if bc.session.GetProtocolVersion() > 0 {
+		prev, err := bc.session.v1StreamManagerCache.put(ctx, bc.name, key, value, ttl)
+		if err != nil {
+			return nil, err
+		}
+		return ensureBytesValue(prev), nil
+	}
+	return bc.client.Put(ctx, &pb.PutRequest{Key: key, Value: value, Cache: bc.name, Format: bc.format, Ttl: ttl.Milliseconds(), Scope: bc.sessionOpts.Scope})
 }
 
 func ensureBytesValue(result *[]byte) *wrapperspb.BytesValue {

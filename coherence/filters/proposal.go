@@ -74,12 +74,20 @@ func SplitProposal[V int32 | string](predicate Filter) (Filter, func(V) bool, er
 	}, nil
 }
 
-func validProposal[V int32 | string](v V) bool {
+func validProposal[V int32 | int64 | string](v V) bool {
 	s, ok := any(v).(string)
 	return !ok || utf8.ValidString(s)
 }
 
 func proposalComparison[V int32 | string](f Filter) func(V) bool {
+	p, test := proposalOperand[V](f)
+	if p == nil || reflect.TypeOf(p.Extractor) != reflect.TypeOf(extractors.Identity[V]()) {
+		return nil
+	}
+	return test
+}
+
+func proposalOperand[V int32 | int64 | string](f Filter) (*comparisonFilter[V], func(V) bool) {
 	var p *comparisonFilter[V]
 	var accept func(int) bool
 	switch leaf := f.(type) {
@@ -96,16 +104,16 @@ func proposalComparison[V int32 | string](f Filter) func(V) bool {
 	case *greaterEqualsFilter[V]:
 		p, accept = leaf.comparisonFilter, func(n int) bool { return n >= 0 }
 	default:
-		return nil
+		return nil, nil
 	}
-	if reflect.TypeOf(p.Extractor) != reflect.TypeOf(extractors.Identity[V]()) || !validProposal(p.Value) {
-		return nil
+	if p == nil || !validProposal(p.Value) {
+		return nil, nil
 	}
 	bound := p.Value
 	if s, ok := any(bound).(string); ok {
 		// Java String.compareTo orders UTF-16 code units, including surrogate pairs.
 		units := utf16.Encode([]rune(s))
-		return func(v V) bool { return accept(slices.Compare(utf16.Encode([]rune(any(v).(string))), units)) }
+		return p, func(v V) bool { return accept(slices.Compare(utf16.Encode([]rune(any(v).(string))), units)) }
 	}
-	return func(v V) bool { return accept(cmp.Compare(v, bound)) }
+	return p, func(v V) bool { return accept(cmp.Compare(v, bound)) }
 }

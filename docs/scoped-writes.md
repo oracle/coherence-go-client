@@ -8,6 +8,7 @@ predicate. The storage member checks the key scope during the write.
 | `NewWritableQueryCache` | The predicate may only depend on the key. Put and PutAll can insert missing keys in that scope. |
 | `NewUpdatingQueryCache` | The current entry must exist and match the predicate. A new value can move an entry out of the view. Put and PutAll cannot create an entry or bring in an excluded entry. |
 | `NewProposedQueryCache` | The proposed int32 or string must satisfy the value comparisons. A matching key may enter the view or stay in it. |
+| `NewProposedRecordQueryCache` | Direct property comparisons check the exact serialized record. Optional key guards still run at the entry. |
 
 Local reads catch up asynchronously. The updating policy uses the current
 source entry even when a peer has just changed it.
@@ -80,6 +81,52 @@ predicate. The local view catches up asynchronously.
 Puts do not depend on the prior value. A racing writer may replace
 your accepted value. A lost reply can follow a successful mutation.
 Only the confirmed prefix is returned on failure, with no replay or
-rollback. This API offers no per-write expiry, arbitrary processors
-or transaction across keys. Do not issue a separate expiry change
-assuming it will still apply to the same value.
+rollback. The proposed-value API does not support arbitrary processors or
+transactions across keys.
+
+## Checking proposed records
+
+Use a homogeneous map of structs. For example, a JSON product with
+`rank` (int32) and `owner` (string) can be checked as follows.
+
+```go
+scope := filters.All(
+    filters.Equal(extractors.Extract[string]("owner"), "Ada"),
+    filters.Between(extractors.Extract[int32]("rank"), int32(10), int32(20)))
+products, err := coherence.NewProposedRecordQueryCache(ctx, source, scope)
+if err != nil {
+    return err
+}
+defer products.Close()
+accepted, err := products.PutWithExpiry(ctx, "sku", product, time.Minute)
+```
+
+JSON uses direct exported fields and their JSON names. Use string or
+int32 fields (optionally pointers). Custom record marshalers, type
+aliases in the JSON object, chains, methods and int64 comparisons are
+outside this contract. For a registered POF record on **POF storage**
+use a single binary index per extractor, for example
+`extractors.Pof[int64](1)`. Match the registered Java field type with
+string, int32 or int64. A compact integer takes the declared width.
+Keep the same schema on all participants.
+
+String comparisons use UTF-16 order. Missing, omitted, null and
+incompatible fields fail admission even for inequality. All compared
+fields must participate. The server checks optional key conditions at
+execution time. An eligible replacement can enter the image even when
+the previous value was null or outside the predicate.
+
+## Expiry on proposed writes
+
+`Put` and `PutAll` inherit the source cache's default expiry. Use
+`PutWithExpiry` to override it. Zero selects ordinary server expiry,
+`coherence.ExpiryNever` disables expiry, and positive durations follow
+single-put limits. A positive duration below one millisecond rounds up.
+
+For a nonzero expiry, the predicate must depend only on the proposed
+value. Go validates the frozen bytes and sends one Put per entry with
+that expiry. When the server must also test a key condition, the
+conditional processor cannot set a requested TTL in that same operation.
+An explicit or inherited nonzero TTL then returns
+`coherence.ErrGuardedExpiry` before dispatch. There is no separate expiry
+request that might affect a concurrent writer's replacement.
