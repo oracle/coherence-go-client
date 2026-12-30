@@ -266,7 +266,7 @@ def main():
                 env["GO_POF_TEST_SORTED"] = "1"
             required = {"TestLiveBinaryProcessors", "TestLiveBinaryPutAll", "TestLiveBundledReads", "TestLivePOF", "TestLiveRawValues", "TestJavaSnapshotBarrier", "TestJavaKeyExchange",
                         "TestJavaAccountExample", "TestLivePOFEvolution", "TestLivePortableHierarchy", "TestLivePOFExpiry", "TestLiveCacheExpiry",
-                        "TestLiveViewBulk", "TestLiveWritableViews", "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLivePathControls",
+                        "TestLiveScopedMutations", "TestLiveViewBulk", "TestLiveWritableViews", "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLivePathControls",
                         "TestLiveKeyIdentity", "TestLiveLike", "TestLivePrimitiveTypes", "TestLiveTaggedContainers",
                         "TestLiveCQC", "TestLiveLocalSelections", "TestLiveViewPredicates", "TestLiveRepairKeys", "TestLiveAssociatedQueries", "TestLiveEventMetadata",
                         "TestLiveExtractedViews", "TestLiveQueryParity", "TestLiveContinuousAggregation", "TestLiveOrderedIndexes", "TestLiveAggregators", "TestLiveNumericAggregators", "TestLiveQueryOptions",
