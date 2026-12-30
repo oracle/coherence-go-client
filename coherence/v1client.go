@@ -109,6 +109,7 @@ type streamManagerV1 struct {
 }
 
 type eventStreamV1 struct {
+	info   CacheServiceInfo
 	writer requestGate
 	listenerStream
 	grpcStream v1.ProxyService_SubChannelClient
@@ -155,6 +156,9 @@ func (m *streamManagerV1) openStream(ctx context.Context) error {
 	}
 
 	stream := &eventStreamV1{grpcStream: client, cancel: cancel, listenerStream: newListenerStream()}
+	if m.proxyProtocol == cacheServiceProtocol && !m.continuous {
+		stream.info = m.session.sessOpts.cacheInfo(init)
+	}
 	m.mutex.Lock()
 	old := m.eventStream
 	if old == nil {
@@ -775,8 +779,8 @@ func (m *streamManagerV1) index(ctx context.Context, cache string, add bool, bin
 	return err
 }
 
-func (m *streamManagerV1) putIfAbsent(ctx context.Context, cache string, key []byte, value []byte) (*[]byte, error) {
-	return m.putGenericRequest(ctx, pb1.NamedCacheRequestType_PutIfAbsent, cache, key, value, 0)
+func (m *streamManagerV1) putIfAbsent(ctx context.Context, cache string, key []byte, value []byte, ttl time.Duration) (*[]byte, error) {
+	return m.putGenericRequest(ctx, pb1.NamedCacheRequestType_PutIfAbsent, cache, key, value, ttl)
 }
 
 // putGenericRequest created a generic put requests, used by put and putIfAbsent.

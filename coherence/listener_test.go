@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 // Exercise the real send and receive loops without a cluster. Only the test
@@ -31,10 +32,12 @@ type listenerServer struct {
 	pb.UnimplementedNamedCacheServiceServer
 	pb1.UnimplementedProxyServiceServer
 	calls chan listenerCall
+	init  func() *pb1.InitResponse
 	eof   bool
 }
 
 type listenerCall struct {
+	payload                               *anypb.Any
 	cacheID                               int32
 	request                               pb1.NamedCacheRequestType
 	subscribe, lite, priming, synchronous bool
@@ -115,7 +118,11 @@ func (s *listenerServer) SubChannel(stream pb1.ProxyService_SubChannelServer) er
 			return err
 		}
 		if req.GetInit() != nil {
-			err = stream.Send(&pb1.ProxyResponse{Id: req.Id, Response: &pb1.ProxyResponse_Init{Init: &pb1.InitResponse{ProtocolVersion: 1}}})
+			init := &pb1.InitResponse{ProtocolVersion: 1}
+			if s.init != nil {
+				init = s.init()
+			}
+			err = stream.Send(&pb1.ProxyResponse{Id: req.Id, Response: &pb1.ProxyResponse_Init{Init: init}})
 			if err != nil {
 				return err
 			}
@@ -154,13 +161,19 @@ func (s *listenerServer) SubChannel(stream pb1.ProxyService_SubChannelServer) er
 				return err
 			}
 		}
-		call := listenerCall{cacheID: cacheReq.GetCacheId(), request: cacheReq.Type, subscribe: op.Subscribe, lite: op.Lite, priming: op.Priming, synchronous: op.Synchronous, filterID: op.FilterId}
+		call := listenerCall{payload: cacheReq.Message, cacheID: cacheReq.GetCacheId(), request: cacheReq.Type, subscribe: op.Subscribe, lite: op.Lite, priming: op.Priming, synchronous: op.Synchronous, filterID: op.FilterId}
 		call.reply = func(reply string) error {
 			switch reply {
 			case "reject":
 				return stream.Send(&pb1.ProxyResponse{Id: req.Id, Response: &pb1.ProxyResponse_Error{Error: &pb1.ErrorMessage{Message: "rejected"}}})
 			case "unrelated":
 				return complete(-1)
+			case "prior-value":
+				value, err := anypb.New(wrapperspb.Bytes([]byte("\x15\"prior\"")))
+				if err != nil {
+					return err
+				}
+				return message(req.Id, &pb1.NamedCacheResponse{CacheId: cacheReq.GetCacheId(), Message: value})
 			case "destroyed":
 				return message(0, &pb1.NamedCacheResponse{CacheId: cacheReq.GetCacheId(), Type: pb1.ResponseType_Destroyed})
 			case "intermediate":
@@ -185,9 +198,14 @@ func (s *listenerServer) SubChannel(stream pb1.ProxyService_SubChannelServer) er
 
 func newListenerSession(t testing.TB, protocol string, eof bool) (*Session, <-chan listenerCall) {
 	t.Helper()
+	return scriptedSession(t, protocol, eof, nil)
+}
+
+func scriptedSession(t testing.TB, protocol string, eof bool, init func() *pb1.InitResponse, options ...func(*SessionOptions)) (*Session, <-chan listenerCall) {
+	t.Helper()
 	listener := bufconn.Listen(1024 * 1024)
 	server := grpc.NewServer()
-	proxy := &listenerServer{calls: make(chan listenerCall), eof: eof}
+	proxy := &listenerServer{calls: make(chan listenerCall), eof: eof, init: init}
 	pb.RegisterNamedCacheServiceServer(server, proxy)
 	pb1.RegisterProxyServiceServer(server, proxy)
 	go func() { _ = server.Serve(listener) }()
@@ -204,6 +222,9 @@ func newListenerSession(t testing.TB, protocol string, eof bool) (*Session, <-ch
 		sessOpts: &SessionOptions{Format: defaultFormat, RequestTimeout: 5 * time.Second},
 		maps:     make(map[string]any), caches: make(map[string]any), cacheIDMap: newSafeIDMap(),
 		genericSerializer: NewSerializer[any](defaultFormat),
+	}
+	for _, opt := range options {
+		opt(session.sessOpts)
 	}
 	if protocol == "v1" {
 		session.v1StreamManagerCache, err = newStreamManagerV1(session, cacheServiceProtocol)

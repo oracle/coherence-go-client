@@ -110,18 +110,45 @@ func TestLiveCacheExpiry(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
 	t.Cleanup(cancel)
-	typed := accountSession(t, ctx, address, 2)
-	json, err := coherence.NewSession(ctx, coherence.WithAddress(address), coherence.WithPlainText())
-	if err != nil {
-		t.Fatal(err)
+	runExpiryCases(t, ctx, address, "")
+	if member := os.Getenv("GO_POF_VERIFIED_EXPIRY"); member != "" {
+		runExpiryCases(t, ctx, address, member)
 	}
-	t.Cleanup(json.Close)
-	checkNegotiated(t, json, "json")
+}
+
+func runExpiryCases(t *testing.T, ctx context.Context, address, member string) {
+	t.Helper()
+	open := func(format string) *coherence.Session {
+		opts := []func(*coherence.SessionOptions){coherence.WithAddress(address), coherence.WithPlainText(), coherence.WithFormat(format)}
+		if format == "pof" {
+			opts = append(opts, coherence.WithPOFRegistry(accountRegistry(t, 2)))
+		}
+		if member != "" {
+			opts = append(opts, coherence.WithVerifiedV1Expiry(coherence.VerifiedV1Expiry{
+				ProxyMemberUUID: member, Bulk: true, Conditional: true,
+			}))
+		}
+		s, err := coherence.NewSession(ctx, opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.Close)
+		checkNegotiated(t, s, format)
+		info, err := s.GetCacheServiceInfo()
+		want := s.GetProtocolVersion() == 0 || member != ""
+		if err != nil || info.ProtocolVersion != s.GetProtocolVersion() || info.BulkExpiry != want || info.ConditionalExpiry != want ||
+			(member != "" && (info.ProtocolVersion != 1 || info.ProxyMemberUUID != member)) {
+			t.Fatalf("unexpected cache service: %+v, %v", info, err)
+		}
+		return s
+	}
+	json, typed := open("json"), open("pof")
+	enabled := member != "" || json.GetProtocolVersion() == 0
 	currency := "EUR"
 	var late []func()
 	for _, store := range []string{"pof", "java"} {
-		late = append(late, checkExpiry[any](t, ctx, json, store, "json", 42, 43, nil))
-		late = append(late, checkExpiry[any](t, ctx, typed, store, "typed",
+		late = append(late, checkExpiry[any](t, ctx, json, enabled, store, "json", 42, 43, nil))
+		late = append(late, checkExpiry[any](t, ctx, typed, enabled, store, "typed",
 			account{Owner: "Ada", Balance: 42, Currency: &currency}, account{Owner: "Ada", Balance: 43, Currency: &currency}, nil))
 		frame, err := pof.NewSerializer[account](pof.NewCodec(accountRegistry(t, 2))).Serialize(account{Owner: "Ada", Balance: 43, Currency: &currency})
 		if err != nil {
@@ -131,14 +158,14 @@ func TestLiveCacheExpiry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		late = append(late, checkExpiry(t, ctx, typed, store, "encoded", rawFixture(t, "account-v2"), other, rawFixture(t, "null")))
+		late = append(late, checkExpiry(t, ctx, typed, enabled, store, "encoded", rawFixture(t, "account-v2"), other, rawFixture(t, "null")))
 	}
 	for _, verify := range late {
 		verify()
 	}
 }
 
-func checkExpiry[V any](t *testing.T, ctx context.Context, s *coherence.Session, store, mode string, a, b, null V) func() {
+func checkExpiry[V any](t *testing.T, ctx context.Context, s *coherence.Session, enabled bool, store, mode string, a, b, null V) func() {
 	t.Helper()
 	name := store + "-ttl-" + uuid.NewString()
 	cache, err := coherence.GetNamedCache[string, V](s, name)
@@ -152,7 +179,7 @@ func checkExpiry[V any](t *testing.T, ctx context.Context, s *coherence.Session,
 			t.Error(err)
 		}
 	})
-	label := fmt.Sprintf("v%d/%s/%s", s.GetProtocolVersion(), mode, store)
+	label := fmt.Sprintf("v%d/%s/%s enabled=%t", s.GetProtocolVersion(), mode, store, enabled)
 	fmt.Println("PEER expiry", name)
 	var empty, scalar42, scalar43, account42, account43 string
 	if _, err := fmt.Fscanln(os.Stdin, &empty, &scalar42, &scalar43, &account42, &account43); err != nil {
@@ -177,6 +204,15 @@ func checkExpiry[V any](t *testing.T, ctx context.Context, s *coherence.Session,
 			t.Fatalf("%s %s present %v, %v", label, key, exists, err)
 		}
 	}
+	lifetime := func(key string) int64 {
+		t.Helper()
+		fmt.Println("PEER lifetime", name, key)
+		var expiry int64
+		if _, err := fmt.Fscanln(os.Stdin, &expiry); err != nil {
+			t.Fatal(err)
+		}
+		return expiry
+	}
 	const ttl = 3 * time.Second
 	if _, err := cache.Put(ctx, "overwrite", b); err != nil {
 		t.Fatal(err)
@@ -194,7 +230,11 @@ func checkExpiry[V any](t *testing.T, ctx context.Context, s *coherence.Session,
 	keep := map[string]string{"default": one, "conditional-default": two}
 	expire := map[string]string{"existing": two}
 	batch := map[string]V{"overwrite": a, "new": b, "null": null}
-	if s.GetProtocolVersion() == 0 {
+	if enabled {
+		before := lifetime("existing")
+		if before <= 0 {
+			t.Fatalf("%s missing original expiry %d", label, before)
+		}
 		if err := cache.PutAllWithExpiry(ctx, batch, ttl); err != nil {
 			t.Fatal(err)
 		}
@@ -205,6 +245,9 @@ func checkExpiry[V any](t *testing.T, ctx context.Context, s *coherence.Session,
 		previous, err := cache.PutIfAbsentWithExpiry(ctx, "existing", a, coherence.ExpiryNever)
 		if err != nil || previous == nil {
 			t.Fatalf("%s previous %v, %v", label, previous, err)
+		}
+		if after := lifetime("existing"); before != after {
+			t.Fatalf("%s existing expiry changed from %d to %d", label, before, after)
 		}
 		switch v := any(*previous).(type) {
 		case account:
@@ -225,6 +268,21 @@ func checkExpiry[V any](t *testing.T, ctx context.Context, s *coherence.Session,
 		}
 		if _, err := cache.PutIfAbsentWithExpiry(ctx, "conditional-never", b, coherence.ExpiryNever); err != nil {
 			t.Fatal(err)
+		}
+		for _, key := range []string{"never", "conditional-never"} {
+			if expiry := lifetime(key); expiry != 0 {
+				t.Fatalf("%s %s expiry %d", label, key, expiry)
+			}
+		}
+		if s.GetProtocolVersion() == 1 {
+			if _, err := cache.Put(ctx, "mapped-null", null); err != nil {
+				t.Fatal(err)
+			}
+			read("mapped-null", empty)
+			if _, err := cache.PutIfAbsentWithExpiry(ctx, "mapped-null", a, ttl); err != nil {
+				t.Fatal(err)
+			}
+			expire["mapped-null"] = one
 		}
 		keep["never"], keep["conditional-never"] = one, two
 		expire["overwrite"], expire["new"], expire["null"], expire["conditional"] = one, two, empty, one

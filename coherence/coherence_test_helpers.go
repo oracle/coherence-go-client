@@ -128,7 +128,7 @@ func TestRemove(ctx context.Context, session *Session, cache string, key []byte)
 
 // TestPutIfAbsent is only exported for integration tests, not for general use.
 func TestPutIfAbsent(ctx context.Context, session *Session, cache string, key []byte, value []byte) (*[]byte, error) {
-	return session.v1StreamManagerCache.putIfAbsent(ctx, cache, key, value)
+	return session.v1StreamManagerCache.putIfAbsent(ctx, cache, key, value, 0)
 }
 
 // TestAggregate is only exported for integration tests, not for general use.

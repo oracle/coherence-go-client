@@ -241,7 +241,7 @@ func (m *streamManagerV1) newPutRequest(reqType pb1.NamedCacheRequestType, cache
 		return nil, err
 	}
 
-	return m.newWrapperProxyRequest(cache, reqType, anyReq)
+	return m.wrapCacheRequest(cache, reqType, anyReq, ttl)
 }
 
 func (m *streamManagerV1) newMapListenerRequest(cache string, subscribe bool, keyOrFilter *pb1.KeyOrFilter, filterID int64,
@@ -306,7 +306,7 @@ func (m *streamManagerV1) newPutAllRequest(cache string, entries []*pb1.BinaryKe
 		return nil, err
 	}
 
-	return m.newWrapperProxyRequest(cache, pb1.NamedCacheRequestType_PutAll, anyReq)
+	return m.wrapCacheRequest(cache, pb1.NamedCacheRequestType_PutAll, anyReq, ttl)
 }
 
 func (m *streamManagerV1) newGetAllRequest(cache string, keys [][]byte) (*cacheRequest, error) {
@@ -437,11 +437,23 @@ func newNamedQueueRequest(queueID *int32, reqType pb1.NamedQueueRequestType, mes
 }
 
 func (m *streamManagerV1) newWrapperProxyRequest(cache string, requestType pb1.NamedCacheRequestType, message *anypb.Any) (*cacheRequest, error) {
+	return m.wrapCacheRequest(cache, requestType, message, 0)
+}
+
+func (m *streamManagerV1) wrapCacheRequest(cache string, requestType pb1.NamedCacheRequestType, message *anypb.Any, ttl time.Duration) (*cacheRequest, error) {
 	var cacheID *int32
 
 	// Keep lookup and request ID allocation in the same generation.
 	m.mutex.RLock()
 	defer m.mutex.RUnlock()
+	// Serialization may have crossed a reconnect. Check the actual stream
+	// under the same lock as ID allocation. submitRequest fences this ID
+	// if the stream changes again before dispatch.
+	if ttl != 0 {
+		if err := m.eventStream.info.checkExpiry(requestType); err != nil {
+			return nil, err
+		}
+	}
 	// validate the cache ID if it is not an ensure cache request
 	if cache != "" {
 		if m.view != nil {

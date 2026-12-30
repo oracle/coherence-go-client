@@ -187,11 +187,23 @@ def main():
         config.chmod(0o600)  # The temporary copy can inherit a read-only checkout mode.
         mapping.write(config, encoding="utf-8")
         with s2.cluster(cp, "grpc.client.interop.KeyPeer") as members:
-            storage, _, port = members
+            storage, proxy, port = members
             if args.driver:
                 measure(s2, members, cp, args)
             env = dict(os.environ, GO_POF_TEST_ADDRESS=f"{s2.HOST}:{port}",
                        GO_POF_TEST_PROTOCOL=args.protocol, GO_POF_TEST_PEER="1", GO_POF_TEST_CE=args.ce)
+            # Test-only qualification of the actual v1 implementation, independent
+            # of version labels and the UUID seen by the client. Always run the
+            # default refusal tests as well, even on a qualified build.
+            env.pop("GO_POF_VERIFIED_EXPIRY", None)
+            if args.protocol == "1":
+                member, digest = proxy.request("expiry-peer", "EXPIRY-PEER").split()
+                print(f"expiry proxy {member} NamedCacheProxyProtocol SHA256 {digest}", file=sys.stderr)
+                if digest in {
+                    "fcae94be5a7e2ac14b00432b4df4ba3af0ef54c97e4975adead4f91648948b29",  # published 68
+                    "950fbb199e28988059bf3fa1fdf4e88bb5d47fd09b3b5f84cbbc19e91de869a0",  # published 78, 82
+                }:
+                    env["GO_POF_VERIFIED_EXPIRY"] = member
             env["GO_CONTINUOUS"] = "1" if continuous else "0"
             if sorted_results:
                 env["GO_POF_TEST_SORTED"] = "1"
@@ -228,7 +240,7 @@ def main():
                             command = line.split()[1]
                             kind = {"route": "PLAN" if line.rstrip().endswith(" plan") else "ROUTE",
                                     "exchange": "KEY", "snapshot": "SNAPSHOT", "recovery": "RECOVERY",
-                                    "expiry": "EXPIRY", "observe": "VALUE",
+                                    "expiry": "EXPIRY", "observe": "VALUE", "lifetime": "LIFETIME",
                                     "account": "ACCOUNT", "arrays": "ARRAYS", "scores": "SCORES"}[command]
                             reply = storage.request(line[5:].strip(), kind)
                             print(reply, file=process.stdin, flush=True)

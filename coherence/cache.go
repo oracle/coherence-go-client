@@ -142,9 +142,8 @@ type NamedMap[K comparable, V any] interface {
 	// PutAll copies all the mappings from the specified map to the NamedMap.
 	PutAll(ctx context.Context, entries map[K]V) error
 
-	// PutAllWithExpiry sets one expiry for all entries on v0. Zero uses
-	// PutAll semantics. On v1 a nonzero ttl returns [ErrBulkExpiryUnsupported]
-	// or an error wrapping it before writing. See [NamedCacheClient.PutAllWithExpiry].
+	// PutAllWithExpiry sets one expiry for all entries. Zero uses PutAll semantics.
+	// See [NamedCacheClient.PutAllWithExpiry] for v1 safeguards.
 	PutAllWithExpiry(ctx context.Context, entries map[K]V, ttl time.Duration) error
 
 	// PutIfAbsent adds the specified mapping if the key is not already associated with a value in the NamedMap.
@@ -222,10 +221,9 @@ type NamedCache[K comparable, V any] interface {
 
 	// PutWithExpiry associates the specified value with the specified key. If the cache
 	// previously contained a value for this key, the old value is replaced.
-	// This variation of the Put(ctx context.Context, key K, value V)
-	// function allows the caller to specify an expiry (or "time to live")
-	// for the cache entry.  If coherence.ExpiryNever < ttl < 1 millisecond,
-	// ttl is set to 1 millisecond.
+	// Use whole milliseconds up to 2147483647, [ExpiryNever] for no expiry,
+	// or zero for the server default. Positive durations below one millisecond
+	// are rounded up to one millisecond.
 	// V will be nil if there was no previous value.
 	PutWithExpiry(ctx context.Context, key K, value V, ttl time.Duration) (*V, error)
 }

@@ -29,6 +29,69 @@ a JSON round trip. If these keys must stay distinct, use POF end to end
 and preserve the widths (`int32` and `int64` in Go), or choose distinct
 application keys before storing them.
 
+## Server compatibility and expiry
+
+A proxy's reported version identifies a release family. Two snapshots with
+the same label can have different behavior. The examples below identify
+verified Coherence CE artifacts, without implying a minimum supported version.
+Build numbers refer to published 27.01 snapshots unless otherwise stated.
+
+| Operation | Deployment evidence | Go behavior |
+| --- | --- | --- |
+| Bulk TTL and insert-only TTL | [Bulk fix](https://github.com/oracle/coherence/issues/234) and [conditional fix](https://github.com/oracle/coherence/issues/235) verified on builds 68 and 82. Affected v1 proxies can store nulls for a whole batch or ignore a conditional TTL. | v0 accepts both. v1 requires independent opt-in per operation and proxy for nonzero TTLs. |
+| Sorted queries and numbered pages | [Equal ranks](https://github.com/oracle/coherence/issues/228) and [LimitFilter](https://github.com/oracle/coherence/issues/248) verified together on build 82. | Qualify the deployed proxy before using QueryPager. Single-query streaming still depends on the server for sort order and completeness. |
+| Expiry events and reconnect | v0 lacks the expiry flag. [Listener recovery after graceful proxy stop](https://github.com/oracle/coherence/issues/236) verified on build 69. | Check flag availability. Treat a listener gap as a reason to reload local state. |
+| Server-maintained aggregates | CacheService protocol 2 on the proxy plus compatible storage owners. An older owner can veto registration. | Handle registration errors separately from ordinary cache access. |
+| Byte vectors with squared L2 | [Incorrect distances on CE 15.1.1-0-6](https://github.com/oracle/coherence/issues/239) depend on storage code. | This combination stays disabled. A verified proxy alone cannot establish storage support. |
+
+### Enabling verified v1 expiry
+
+Leave the defaults in place unless you control and have verified the deployment.
+Confirm the deployed fixes on a disposable cache with the same format and
+storage configuration. Check stored values, including nulls and overwrites,
+and verify that a failed conditional insert preserves both the value and the
+absolute expiry. A successful RPC or key presence alone can hide data loss.
+See the [independent storage checks](../test/pof/expiry_test.go).
+
+Obtain the live proxy member UUID from trusted deployment inventory. On the
+proxy JVM, use `HexFormat.of().formatHex(CacheFactory.getCluster().getLocalMember().getUuid().toByteArray())`.
+This is a 64-character hex string. Use one entry per verified proxy, enabling
+only the operations you tested. For example, given the usual connection
+options and a UUID from that inventory, permit only bulk TTLs.
+
+```go
+func openCacheSession(ctx context.Context, verifiedUUID string,
+    options ...func(*coherence.SessionOptions)) (*coherence.Session, error) {
+    options = append(options, coherence.WithVerifiedV1Expiry(coherence.VerifiedV1Expiry{
+        ProxyMemberUUID: verifiedUUID,
+        Bulk:            true,
+        // Set Conditional to true only after verifying insert-only expiry.
+    }))
+    return coherence.NewSession(ctx, options...)
+}
+```
+
+`session.GetCacheServiceInfo()` reports the current UUID, protocol, server
+version and local permissions. Never copy an observed ID into the list
+automatically. A UUID identifies a running member. It neither authenticates
+the endpoint nor attests to its software. Use a trusted connection, verify
+each failover target and replace the session with updated configuration
+after a restart or deployment change. The client checks the stream again
+when building a write and fences requests from older streams. Missing or
+unlisted v1 identities keep the default refusals.
+
+* Check `errors.Is` for `coherence.ErrBulkExpiryUnsupported` and
+  `coherence.ErrConditionalExpiryUnsupported`. These local refusals send
+  no mutation. Do not drop the TTL or replay an uncertain write.
+* `WithExpiry` affects `NamedCache.Put` only. `PutWithExpiry` overrides it.
+  `PutAll` and `PutIfAbsent` use the server default, as do their explicit
+  expiry variants with zero. `coherence.ExpiryNever` is −1 ms and counts
+  as nonzero.
+* Use positive whole milliseconds up to 2,147,483,647. Single puts round
+  a positive duration below 1 ms up to 1 ms. Other fractional durations
+  and unsupported negative durations fail locally. This prevents silent
+  truncation to a different TTL or to the server default.
+
 ## Reading and observing data
 
 | Workload | Go API | What the caller must handle |
@@ -155,11 +218,6 @@ Keep projections read-only because there is no general inverse.
   the installing session closes. Ordinary listener cleanup cannot
   guarantee removal. Managed installation would need explicit rule
   identity, ownership and verified removal by an authorized operator.
-* **Expiry.** Nonzero bulk and conditional expiry remain guarded on
-  v1. Confirm actual server capabilities before relying on fixes for
-  [bulk writes](https://github.com/oracle/coherence/issues/234) and
-  [conditional writes](https://github.com/oracle/coherence/issues/235).
-  Never drop an expiry parameter to make an operation succeed.
 * **Serialization and messaging.** [POF paths](../test/pof/README.md#key-extraction-and-pof-paths)
   operate on server-side binary entries. For local application records,
   [Property and WithProperty](../coherence/pof/edit.go) preserve unknown
