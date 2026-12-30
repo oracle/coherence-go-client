@@ -264,11 +264,12 @@ returns a detached value without storing it. A matching mapped null has
 be embedded safely requires a filtered scan. Both read operations abandon
 their answers on close or loss of the admitting generation.
 
-For indexed local lookups, use a projected view and create an index over
-the search field. An additional index on the source cache has a different
-lifetime and affects server queries. Each local index retains its own byte
-limit and must be rebuilt on a new generation. Use Select for scans that
-need another field or ordering.
+For [local selection](local-view-selection.md), index complete source
+values or project a search field and index the projection. Each local
+index has its own byte limit and must be rebuilt on a new generation.
+Use SelectOrdered for deterministic local ordering. Use ChangesForKey
+or ChangesWhere to follow a subset of the local image. An index on
+the backing cache has a different lifetime and affects server queries.
 
 ## Writing safely
 
@@ -290,11 +291,13 @@ invocation. A nil result can mean a failed condition or a null processor
 result. Use Put or Remove when you need their explicit decision. The
 predicate limits the targeted entry and does not sandbox application code.
 
-A source PutAll or expiry request has no per-entry membership guard. A
-prior snapshot or client-side check can race a write. For this reason
-writable views do not delegate bulk writes or expiry changes to those
-operations. Use separate single-key calls and handle each outcome when
-no cross-key transaction is needed.
+For [scoped writes](scoped-writes.md), use the view's PutAll to receive
+a decision for each guarded put. InvokeViewFilter and Clear recheck
+membership on each entry. NewUpdatingQueryCache allows updates to
+current matches of a value predicate, even if the new value will leave
+the view. It cannot insert an absent key. A source PutAll or expiry
+request has no such membership guard. A prior snapshot or client-side
+check can race a write.
 
 For a single existing counter, use one entry processor to increment
 the value on the server. In this example the key is a string and the
@@ -346,7 +349,10 @@ Keep projections read-only because there is no general inverse.
   [Property and WithProperty](../coherence/pof/edit.go) preserve unknown
   fields without a registered reader. Paths cross records, collections
   and arrays, including sparse slots. Dense positions allow replacement
-  only. Map traversal and reference graphs are unsupported.
+  only. Property paths stop at maps. Use [direct map edits](local-pof-deltas.md)
+  on the map frame, then put that frame back into its parent. ExtractDelta
+  and ApplyDelta operate locally on complete frames. Edit paths and
+  deltas exclude reference graphs. Use the separate graph API below.
   [Messaging capabilities](../README.md#messaging-capabilities) are
   tested against Java peers. Their scope is independent of Extend cache
   compatibility.

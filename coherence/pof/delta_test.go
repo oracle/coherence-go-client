@@ -130,3 +130,34 @@ func TestApplyBinaryChanges(t *testing.T) {
 		}
 	}
 }
+
+func TestUniformRecordMapMembership(t *testing.T) {
+	const id = 10012
+	key := UserType{TypeID: id, Fields: []Field{{0, "A"}}}
+	value := BigDecimal{Unscaled: BigIntegerOf(77), Scale: 1, Bits: 128}
+	empty := editFrame(t, UniformMap{id, UniformDecimal128, Map{}})
+	added, err := empty.InsertMapValue(editFrame(t, key), editFrame(t, value))
+	want := editFrame(t, UniformMap{id, UniformDecimal128, Map{{key, value}}})
+	if err != nil || !bytes.Equal(added.frame, want.frame) {
+		t.Fatalf("insert: %x %v", added.frame, err)
+	}
+	back, err := added.WithoutMapKey(editFrame(t, key))
+	if err != nil || !bytes.Equal(back.frame, empty.frame) {
+		t.Fatalf("remove: %x %v", back.frame, err)
+	}
+}
+
+func TestDeltaResourceLimits(t *testing.T) {
+	base := editFrame(t, strings.Repeat("a", 1024))
+	// A tiny patch can copy many references to the same base. Check
+	// growth incrementally without having to allocate a huge input.
+	blocks := extractBlock(nil, 0, len(base.frame))
+	repeated := append([]byte{deltaDiff}, bytes.Repeat(blocks, (maxBytes+1)/len(base.frame)+1)...)
+	if _, err := base.ApplyDelta(append(repeated, deltaEnd)); !errors.Is(err, errLimit) {
+		t.Fatal(err)
+	}
+	repeated = append([]byte{deltaDiff}, bytes.Repeat(extractBlock(nil, 0, 1), maxItems+1)...)
+	if _, err := base.ApplyDelta(append(repeated, deltaEnd)); !errors.Is(err, errLimit) {
+		t.Fatal(err)
+	}
+}
