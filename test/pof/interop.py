@@ -118,9 +118,10 @@ def main():
                     continuous = True
                     break
     args.ce = args.ce or cores[0].stem[len("coherence-"):]
+    core_sha = hashlib.sha256(cores[0].read_bytes()).hexdigest()
     print(json.dumps(dict(fixture=pin, ce=args.ce, scope="", protocol="v" + args.protocol,
                           git=os.getenv("GITHUB_SHA"), image=os.getenv("GO_CE_IMAGE"),
-                          sortedResults=sorted_results, coreSha256=hashlib.sha256(cores[0].read_bytes()).hexdigest())), flush=True)
+                          sortedResults=sorted_results, coreSha256=core_sha)), flush=True)
     sys.path.insert(0, str(args.fixture.resolve()))
     import run as s2
 
@@ -167,7 +168,7 @@ def main():
             recovery / "InteropReferenceCache.java", recovery / "RecoveryCommands.java",
             JAVA / "SnapshotBarrier.java", HERE / "KeyPeer.java", HERE / "AssociationFixtures.java",
             HERE / "HierarchyFixtures.java", HERE / "ExtendFixtures.java", HERE / "NestedEditFixtures.java",
-            HERE / "NumericFixtures.java", HERE / "OpaqueFixtures.java",
+            HERE / "NumericFixtures.java", HERE / "OpaqueFixtures.java", HERE / "QueryOptionFixtures.java",
         ])
         if args.protocol == "1":
             from messaging import run_messaging
@@ -180,6 +181,10 @@ def main():
         if numeric != (HERE / "testdata/numeric.hex").read_bytes():
             raise ValueError("Java numeric aggregation fixtures changed")
         print("Verified Java numeric aggregation fixtures", file=sys.stderr)
+        options = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.QueryOptionFixtures"])
+        if options != (HERE / "testdata/query-options.hex").read_bytes():
+            raise ValueError("Java query option fixtures changed")
+        print("Verified Java query option fixtures", file=sys.stderr)
         opaque = ["java", "-cp", cp, "grpc.client.interop.OpaqueFixtures"]
         output = subprocess.check_output([test, "-test.v", "-test.run=^TestOpaqueJavaEdits$"], text=True)
         edited, = [line.split()[1:] for line in output.splitlines() if line.startswith("OPAQUE ")]
@@ -234,7 +239,8 @@ def main():
             if args.driver:
                 measure(s2, members, cp, args)
             env = dict(os.environ, GO_POF_TEST_ADDRESS=f"{s2.HOST}:{port}",
-                       GO_POF_TEST_PROTOCOL=args.protocol, GO_POF_TEST_PEER="1", GO_POF_TEST_CE=args.ce)
+                       GO_POF_TEST_PROTOCOL=args.protocol, GO_POF_TEST_PEER="1", GO_POF_TEST_CE=args.ce,
+                       GO_POF_TEST_CORE_SHA256=core_sha)
             # Test-only qualification of the actual v1 implementation, independent
             # of version labels and the UUID seen by the client. Always run the
             # default refusal tests as well, even on a qualified build.
@@ -256,7 +262,7 @@ def main():
                         "TestLiveWritableViews", "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLivePathControls",
                         "TestLiveKeyIdentity", "TestLiveLike", "TestLivePrimitiveTypes", "TestLiveTaggedContainers",
                         "TestLiveCQC", "TestLiveViewPredicates", "TestLiveRepairKeys", "TestLiveAssociatedQueries", "TestLiveEventMetadata",
-                        "TestLiveExtractedViews", "TestLiveQueryParity", "TestLiveContinuousAggregation", "TestLiveOrderedIndexes", "TestLiveAggregators", "TestLiveNumericAggregators",
+                        "TestLiveExtractedViews", "TestLiveQueryParity", "TestLiveContinuousAggregation", "TestLiveOrderedIndexes", "TestLiveAggregators", "TestLiveNumericAggregators", "TestLiveQueryOptions",
                         "TestLiveProcessors", "TestLiveNearRefresh", "TestLiveNearPOF", "TestLiveValueTypes",
                         "TestLiveExtendControls", "TestLiveNearPresent", "TestLiveNearReaders", "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
             if limit_pages:

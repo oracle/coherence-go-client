@@ -131,7 +131,7 @@ func checkPartitionQuery(t *testing.T, ctx context.Context, s *coherence.Session
 	m, err := coherence.GetNamedCache[any, int32](s, name)
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	defer m.Release()
-	_, a, b, c, outside := routePlan(t, name, kind)
+	part, a, b, c, outside := routePlan(t, name, kind)
 	g.Expect(m.PutAll(ctx, map[any]int32{a: 11, b: 11, c: 3, outside: 13})).To(gomega.Succeed())
 	g.Expect(m.ContainsKey(ctx, anchor)).To(gomega.BeFalse())
 	predicate := filters.Greater(extractors.Identity[int32](), 10).AssociatedWith(anchor)
@@ -147,32 +147,42 @@ func checkPartitionQuery(t *testing.T, ctx context.Context, s *coherence.Session
 				want[anchor] = 14
 			}
 		}
-		var keys, expectedKeys []any
-		var values, expectedValues []int32
-		for k, v := range want {
-			expectedKeys = append(expectedKeys, k)
-			expectedValues = append(expectedValues, v)
+		checkScope(t, ctx, m, predicate, want)
+		if kind == "string" {
+			checkScope(t, ctx, m, filters.InPartitions(aboveTen(), 257, part), want)
+			checkScope(t, ctx, m, filters.InPartitions(nil, 257), map[any]int32{})
 		}
-		for k, err := range coherence.StreamKeys(ctx, m, predicate) {
-			g.Expect(err).NotTo(gomega.HaveOccurred())
-			keys = append(keys, k)
-		}
-		g.Expect(keys).To(gomega.ConsistOf(expectedKeys))
-		for v, err := range coherence.StreamValues(ctx, m, predicate) {
-			g.Expect(err).NotTo(gomega.HaveOccurred())
-			g.Expect(v).NotTo(gomega.BeNil())
-			values = append(values, *v)
-		}
-		g.Expect(values).To(gomega.ConsistOf(expectedValues))
-		got := map[any]int32{}
-		for e, err := range coherence.StreamEntries(ctx, m, predicate) {
-			g.Expect(err).NotTo(gomega.HaveOccurred())
-			g.Expect(got).NotTo(gomega.HaveKey(e.Key))
-			g.Expect(e.Value).NotTo(gomega.BeNil())
-			got[e.Key] = *e.Value
-		}
-		g.Expect(got).To(gomega.Equal(want))
 	}
+}
+
+func checkScope(t *testing.T, ctx context.Context, m coherence.NamedMap[any, int32], predicate filters.Filter, want map[any]int32) {
+	t.Helper()
+	g := gomega.NewWithT(t)
+	var keys, expectedKeys []any
+	var values, expectedValues []int32
+	for k, v := range want {
+		expectedKeys = append(expectedKeys, k)
+		expectedValues = append(expectedValues, v)
+	}
+	for k, err := range coherence.StreamKeys(ctx, m, predicate) {
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		keys = append(keys, k)
+	}
+	g.Expect(keys).To(gomega.ConsistOf(expectedKeys))
+	for v, err := range coherence.StreamValues(ctx, m, predicate) {
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(v).NotTo(gomega.BeNil())
+		values = append(values, *v)
+	}
+	g.Expect(values).To(gomega.ConsistOf(expectedValues))
+	got := map[any]int32{}
+	for e, err := range coherence.StreamEntries(ctx, m, predicate) {
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(got).NotTo(gomega.HaveKey(e.Key))
+		g.Expect(e.Value).NotTo(gomega.BeNil())
+		got[e.Key] = *e.Value
+	}
+	g.Expect(got).To(gomega.Equal(want))
 }
 
 func checkRoutedKeys(t *testing.T, ctx context.Context, s *coherence.Session, codec *pof.Codec) {

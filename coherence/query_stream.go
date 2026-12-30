@@ -150,7 +150,7 @@ func filteredQuery[K comparable, V, R any](ctx context.Context, bc *baseClient[K
 	if predicate == nil {
 		predicate = filters.Always()
 	}
-	associated, err := filters.QueryScope(predicate)
+	partitionScoped, err := filters.QueryScope(predicate)
 	if err != nil {
 		return failedStream(row(nil, nil, err))
 	}
@@ -175,12 +175,12 @@ func filteredQuery[K comparable, V, R any](ctx context.Context, bc *baseClient[K
 			sendQueryError(ctx, out, err, func(e error) R { return row(nil, nil, e) })
 			return
 		}
-		// v0 may send the same entry repeatedly for an associated query.
+		// v0 may send the same entry repeatedly for a partition-scoped query.
 		// Keep the key until after de-duplication, including for values:
 		// distinct keys can have identical (or null) values.
 		wireKind := kind
 		var seen map[string]struct{}
-		if associated && bc.getProtocolVersion() == 0 {
+		if partitionScoped && bc.getProtocolVersion() == 0 {
 			seen = make(map[string]struct{})
 			if kind == pb1.NamedCacheRequestType_QueryValues {
 				wireKind = pb1.NamedCacheRequestType_QueryEntries
@@ -189,7 +189,7 @@ func filteredQuery[K comparable, V, R any](ctx context.Context, bc *baseClient[K
 		emit := func(k, v []byte) error {
 			if seen != nil {
 				if len(k) == 0 {
-					return errors.New("missing associated query key")
+					return errors.New("missing partition-scoped query key")
 				}
 				if _, ok := seen[string(k)]; ok {
 					return context.Cause(ctx)

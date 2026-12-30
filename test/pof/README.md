@@ -156,11 +156,11 @@ class alias cannot register a POF control. Use `errors.Is` to check the error.
 
 | Package | Supported constructors | Remaining constructors and compositions |
 | --- | --- | --- |
-| Filters | `Always`, `Never`, `Present`, `Equal`, `NotEqual`, `Greater`, `GreaterEqual`, `Less`, `LessEqual`, `Between` (inclusive), `BetweenExclusive`, `BetweenWithBounds`, `IsNil`, `IsNotNil`, `In`, `Contains`, `ContainsAll`, `ContainsAny`, `Like`, `LikeWithEscape`, `Regex`, `All`, `Any`, `And`, `Or`, `Xor`, `Not`, `InKeySet` and `AssociatedWith` (outermost query only), `NewEventFilter`, `NewEventFilterFromFilter`, `NewEventFilterFromMask` | — |
-| Extractors | `Identity`, `Universal`, `Chained`, `Extract`, `Multi`, [`Key`, `Pof`, `MultiOf`, `Chain`](#key-extraction-and-pof-paths), `BinaryQuantIndex` (indexes only) | Parameterized extractors, HNSW |
+| Filters | `Always`, `Never`, `Present`, `Equal`, `NotEqual`, `Greater`, `GreaterEqual`, `Less`, `LessEqual`, `Between` (inclusive), `BetweenExclusive`, `BetweenWithBounds`, `IsNil`, `IsNotNil`, `In`, `Contains`, `ContainsAll`, `ContainsAny`, `Like`, `LikeWithEscape`, `Regex`, `All`, `Any`, `And`, `Or`, `Xor`, `Not`, `InKeySet`, `AssociatedWith` and `InPartitions` (outermost query only), `NewEventFilter`, `NewEventFilterFromFilter`, `NewEventFilterFromMask` | — |
+| Extractors | `Identity`, `Universal`, `Chained`, `Extract`, `Multi`, `Compare`, [`Key`, `Pof`, `MultiOf`, `Chain`](#key-extraction-and-pof-paths), `BinaryQuantIndex` (indexes only) | Parameterized extractors, HNSW |
 | Comparators | `Safe` (natural order), `By`, `SafeWith`, `Inverse`, `ChainedComparator`, `ExtractorComparator`, `NewSafeComparator` | Custom comparators |
 | Processors | `Extractor`, `ExtractWith`, `ConditionalPut`, `ConditionalPutReturning`, `ConditionalPutAll`, `ConditionalRemove`, `Increment`, `IncrementWith`, `Multiply`, `MultiplyWith`, `Nop`, `Preload`, `Touch`, `Update`, [`NewPofUpdater`](#key-extraction-and-pof-paths), `VersionedPut`, `VersionedPutAll`, `When`, `AndThen` | `InvokeAccessor`, `InvokeMutator`, scripts |
-| Aggregators | `Count`, `Average`, `Sum`, `Min`, `Max`, `Distinct`, `TopN`, `TopValues`, `GroupBy`, `GroupByWhen`, `Priority`, `Reduce`, `Reducer`, `Composite`, `SimilaritySearch`, `QueryRecorder`, `Record` | `AndThen`, multi-property grouping keys, scripts |
+| Aggregators | `Count`, `Average`, `Sum`, `Min`, `Max`, `Distinct`, `TopN`, `TopValues`, `TopValuesBy`, `GroupBy`, `GroupByWhen`, `GroupByMulti`, `Priority`, `Reduce`, `Reducer`, `Composite`, `SimilaritySearch`, `QueryRecorder`, `Record` | `AndThen`, scripts |
 
 Use built-in values for comparison operands. Match the Java numeric width,
 including for zero. Only `Count` widens its Java Integer result to the Go
@@ -378,6 +378,13 @@ Use a single streamed query for sequential processing. Neither form limits
 the work needed for a server sort.
 
 ### Queries scoped to a partition
+
+When the service partition count and the target partition IDs are known,
+use `filters.InPartitions(aboveTen, 257, 0, 63, 126)` as the outermost
+selector for keys, entries or values. The count must match the service.
+An empty selection matches nothing. Duplicate and out-of-range IDs fail
+locally. On v0, partition-scoped queries retain one row per returned key
+and project values from those entries to preserve equal values.
 
 Call `AssociatedWith` last on the filter passed to a keys, entries or values
 query. The server selects the anchor's partition even when the anchor has no
@@ -662,6 +669,41 @@ The generated cache protobuf uses the published 27.01 build 78
 `cache_service_messages_v1.proto` with the Go package option from the
 Makefile. This adds operation 29. No service stub or messaging schema
 changed.
+
+### Comparison, ranking and compound groups
+
+```go
+owner := extractors.Extract[string]("owner")
+currency := extractors.Extract[string]("currency")
+order := extractors.Compare[int32](owner, currency)
+before := filters.Less(order, 0)
+lowest := aggregators.TopValuesBy(owner, extractors.Inverse[string](), 3)
+names, err := coherence.AggregateFilter(ctx, accounts, before, lowest)
+groups, err := coherence.Aggregate(ctx, accounts,
+    aggregators.GroupByMulti(aggregators.Count(), owner, currency))
+```
+
+* `Compare` runs two extractors on the materialized value. With no
+  comparator, Java subtracts numeric operands and the result type must
+  match the promoted Java number. For other values, or with an explicit
+  comparator, use `int32` and compare the result against zero.
+* `TopValuesBy` orders the extracted values with a built-in comparator.
+  Equal values occupy separate slots. A positive signed 32-bit limit is
+  required. The order of equal-ranked objects is unspecified.
+* Each element of `groups.Entries` pairs an ordered `[]any` key with the
+  result for that group. A null component keeps its position. POF preserves
+  numeric widths and JSON uses `json.Number` for untyped numbers.
+  The result has no guaranteed group order. JSON clients querying POF
+  storage received serialization or internal errors on CE 14.1.2-0-10,
+  15.1.1-0-6, 26.1.0-0-0 and 26.10. This combination passed on 27.01
+  build 86. Use POF end to end for these groups on the older deployments.
+  Go surfaces server errors without replay.
+* The remote query comparator operates on values. The three
+  `EntryComparator` vectors in [QueryOptionFixtures](QueryOptionFixtures.java)
+  document the Java wire forms. Entry queries with each of those controls
+  failed on build 86 for both protocols, formats and stores. Go exposes
+  value ordering through `OrderBy` and leaves explicit entry and key
+  comparison out of the remote API.
 
 ### POF aggregations
 

@@ -584,9 +584,13 @@ func IsQueryOnly(f Filter) bool {
 }
 
 // QueryScope checks the position of key restrictions and reports whether
-// the query is scoped to an anchor's partition.
+// the query is partition-scoped.
 func QueryScope(f Filter) (associated bool, err error) {
 	switch v := f.(type) {
+	case *partitionedFilter:
+		if v.valid() {
+			return true, nil
+		}
 	case *keyAssociatedFilter:
 		// The wire encoder also validates the anchor for the selected format.
 		if v.valid() {
@@ -613,7 +617,7 @@ func restricted(f Filter, event bool, depth int) bool {
 	switch v := f.(type) {
 	case eventSelector:
 		return event || depth > 0 || !v.validEvent()
-	case *inKeySetFilter, *keyAssociatedFilter:
+	case *inKeySetFilter, *keyAssociatedFilter, *partitionedFilter:
 		return true
 	case *MapEventFilter:
 		return event || (v != nil && v.singleFilterHolder != nil && restricted(v.Filter, false, depth+1))
