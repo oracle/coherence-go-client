@@ -56,13 +56,13 @@ stream successfully. Use a proxy with the
 [terminal error fix](https://github.com/oracle/coherence/issues/253) for
 reliable failure reporting. The fix provides no rollback.
 
-## Other Extend operations
+## Related operations
 
-A value-based write needs an atomic rule for entries moving into or out
-of scope. Clearing a backing cache would also remove excluded keys. Expiring
-a write requires an entry processor or server operation that checks the
-guard and sets expiry on that same entry. These calls provide none of those
-additional contracts. For filtered local changes a subscriber must classify
-both old and new membership and handle resets. Existing local indexes track
-exact or ordered projected values for one generation. Adding arbitrary
-extractors would need a separate budget and rebuild policy.
+Use [scoped writes](scoped-writes.md) to update existing matches, apply
+guarded puts in bulk or clear a selection. Value-dependent admission
+uses the current stored value. Setting a specific expiry still requires
+a processor that checks the predicate and sets expiry in one operation.
+
+[Local selection](local-view-selection.md) covers subscription filters,
+source and projection indexes, ordered reads and their reset behavior.
+These operations use the committed image. They do not query the server.
