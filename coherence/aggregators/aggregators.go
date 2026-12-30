@@ -361,7 +361,9 @@ func Min[E processors.Number](extractor extractors.ValueExtractor[any, E]) Aggre
 // Sum calculates a sum of numeric values of any numeric type extracted from a set
 // of entries in a NamedMap or NamedCache. If the set of entries is empty, a nil value is returned.
 // The return type of the aggregator is a big.Rat and must be converted to the required type
-// before use. The type parameter is E = type to extract.
+// before use. Java may convert Long operands through double before summing.
+// For signed 64-bit integer arithmetic in POF use [LongSum].
+// The type parameter is E = type to extract.
 func Sum[E processors.Number](extractor extractors.ValueExtractor[any, E]) Aggregator[big.Rat] {
 	aa := &sumAggregator[E, big.Rat]{}
 	aa.abstractAggregatorWithExtractor = newAbstractAggregatorWithExtractor[E, big.Rat](sumAggregatorType, extractor, aa)

@@ -30,6 +30,7 @@ to a Coherence Cluster using gRPC for the network transport.
 * [POF value types and indexed records](test/pof/README.md#pof-value-types) with primitive arrays, signed 128-bit integers, [exact decimals and uniform containers](test/pof/README.md#tagged-and-uniform-values), calendar values, owned frames and optional [near-cache refresh or invalidation](test/pof/README.md#pof-near-cache-configuration).
 * [Key extraction and POF paths](test/pof/README.md#key-extraction-and-pof-paths) for projections, filters, indexes, aggregation and updates to individual binary fields.
 * [POF vector search](test/pof/README.md#pof-vector-search) with float, signed-byte and bit vectors, document chunks and binary quantization indexes on Coherence AI servers.
+* [Numeric aggregation](test/pof/README.md#pof-aggregations) with explicit Long and Double operations in POF and comparator-based extrema in JSON and POF.
 * [Server-maintained aggregates](test/pof/README.md#continuous-aggregation) with explicit registration, query and removal on CacheService protocol 2 and compatible storage members.
 * [Independent near-cache readers](test/pof/README.md#independent-near-cache-readers) for typed values and encoded POF frames, each with its own capacity, expiry, statistics and lifetime.
 * FIFO, paged and double-ended queues, and topics with publishers and durable subscriber groups. See [messaging support](#messaging-transport).
