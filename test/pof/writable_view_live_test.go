@@ -156,5 +156,19 @@ func checkSourceNull(t *testing.T, ctx context.Context, format, store string) {
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	g.Expect(ok).To(gomega.BeFalse())
 	g.Expect(value).To(gomega.BeNil())
+	rows, err := v.GetAllFromSource(ctx, []any{key, null, key, "absent"})
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(rows).To(gomega.HaveLen(2))
+	g.Expect(rows[0].Key).To(gomega.Equal(key))
+	g.Expect(rows[0].Value).To(gomega.HaveValue(gomega.Equal("value")))
+	g.Expect(rows[1]).To(gomega.Equal(coherence.Entry[any, *any]{Key: null}))
+	count, err := coherence.AggregateViewKeys(ctx, v, []any{key}, aggregators.Count())
+	if format == "pof" {
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(count).To(gomega.HaveValue(gomega.Equal(int64(1))))
+	} else {
+		g.Expect(err).To(gomega.HaveOccurred())
+		g.Expect(count).To(gomega.BeNil())
+	}
 	g.Expect(v.Status().Bytes).To(gomega.Equal(initial.Bytes))
 }
