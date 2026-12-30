@@ -49,7 +49,7 @@ func (s *ContinuousKeySet[K, V]) ChangesWhere(ctx context.Context, match func(K)
 
 // Decode separately from delivery. A callback may mutate its arguments,
 // and it must never run under the view's publication lock.
-func selectNotice[K comparable, E any](n viewNotice, decode func(string) (K, error), codec Serializer[E], match func(K, *E) bool) (viewNotice, bool, error) {
+func selectNotice[K comparable, E any](n viewNotice, decode func(string) (K, error), codec Serializer[E], match func(K, *E) (bool, error)) (viewNotice, bool, error) {
 	test := func(frame string) (bool, error) {
 		k, err := decode(n.key)
 		if err != nil {
@@ -62,7 +62,7 @@ func selectNotice[K comparable, E any](n viewNotice, decode func(string) (K, err
 				return false, err
 			}
 		}
-		return match(k, v), nil
+		return match(k, v)
 	}
 	var before, after bool
 	var err error

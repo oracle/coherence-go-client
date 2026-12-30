@@ -258,9 +258,8 @@ func (g *viewGeneration[K, V]) retireLocked(err error) {
 	c.dropIndexesLocked(ErrViewUnavailable)
 	if c.status.State == ViewReady {
 		for w := range c.watchers {
-			w.queue = nil
-			w.bytes = 0
-			w.push(viewNotice{kind: ViewReset, generation: c.status.Generation})
+			w.clear()
+			w.delivery().push(viewNotice{kind: ViewReset, generation: c.status.Generation})
 		}
 	}
 	c.status.State, c.status.LastError = ViewRecovering, err
