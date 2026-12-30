@@ -141,6 +141,10 @@ type NamedMap[K comparable, V any] interface {
 	Put(ctx context.Context, key K, value V) (*V, error)
 
 	// PutAll copies all the mappings from the specified map to the NamedMap.
+	// On affected v1 servers, a multi-entry POF write containing a
+	// pof.BinaryKey can change keys and store nulls on Java storage even
+	// when PutAll succeeds. Verify the server fix for oracle/coherence#255
+	// before using that combination.
 	PutAll(ctx context.Context, entries map[K]V) error
 
 	// PutAllWithExpiry sets one expiry for all entries. Zero uses PutAll semantics.

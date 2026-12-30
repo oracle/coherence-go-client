@@ -54,11 +54,32 @@ Build numbers refer to published 27.01 snapshots unless otherwise stated.
 
 | Operation | Deployment evidence | Go behavior |
 | --- | --- | --- |
+| Multi-entry POF `PutAll` with a `pof.BinaryKey` | [Coherence #255](https://github.com/oracle/coherence/issues/255) can change keys and store nulls on v1 with Java storage. | Verify the server fix before using this combination. See [Binary key checks](#binary-key-checks). |
 | Bulk TTL and insert-only TTL | [Bulk fix](https://github.com/oracle/coherence/issues/234) and [conditional fix](https://github.com/oracle/coherence/issues/235) verified on builds 68 and 82. Affected v1 proxies can store nulls for a whole batch or ignore a conditional TTL. | v0 accepts both. v1 requires independent opt-in per operation and proxy for nonzero TTLs. |
 | Sorted queries and numbered pages | [Equal ranks](https://github.com/oracle/coherence/issues/228) and [LimitFilter](https://github.com/oracle/coherence/issues/248) verified together on build 82. | Qualify the deployed proxy before using QueryPager. Single-query streaming still depends on the server for sort order and completeness. |
 | Expiry events and reconnect | v0 lacks the expiry flag. [Listener recovery after graceful proxy stop](https://github.com/oracle/coherence/issues/236) verified on build 69. | Check flag availability. Treat a listener gap as a reason to reload local state. |
 | Server-maintained aggregates | CacheService protocol 2 on the proxy plus compatible storage owners. An older owner can veto registration. | Handle registration errors separately from ordinary cache access. |
 | Byte vectors with squared L2 | [Incorrect distances on CE 15.1.1-0-6](https://github.com/oracle/coherence/issues/239) depend on storage code. | This combination stays disabled. A verified proxy alone cannot establish storage support. |
+
+### Binary key checks
+
+A successful `PutAll` and the expected cache size can both hide data loss.
+With a POF session and Java storage, writing `"one"` and
+`pof.BinaryKey("\x00\xff")` together through v1 left two different Binary
+keys, each mapped to null. Both original lookups missed. The same two-key
+case failed on CE 14.1.2-0-10, 15.1.1-0-6, 26.1.0-0-0, 26.10 and 27.01
+snapshot build 82. The v0 and POF-storage controls preserved both rows.
+
+The defect depends on which key the server encounters first. Even a
+successful 32-entry mixed batch cannot establish compatibility. Check
+the [two-key regression](../test/pof/README.md#qualifying-binary-key-bulk-writes)
+against the deployed server build before relying on this combination.
+Go sends the batch as supplied. It cannot detect the changed rows from
+the acknowledgement. Do not blindly retry an acknowledged batch.
+
+`PutAllWithExpiry` with zero uses the same path. Nonzero TTLs have
+different expiry semantics and separate verification requirements.
+`WithVerifiedV1Expiry` does not certify the default bulk-write path.
 
 ### Enabling verified v1 expiry
 

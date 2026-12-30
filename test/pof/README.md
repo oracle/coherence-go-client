@@ -1736,6 +1736,34 @@ releasing the query. Its detached result must still contain 11 and a new
 query must return 12. This checkpoint controls the Java reference query.
 It makes no claim about when a client publishes a view.
 
+## Qualifying Binary key bulk writes
+
+Use the pinned fixture and classpath setup in
+[Reproducing the split-member checks](#reproducing-the-split-member-checks).
+Run both protocols on an isolated cluster with the candidate or published
+server artifacts. This test creates and destroys fresh randomly named caches.
+
+```sh
+for protocol in 0 1; do
+  python3 -B test/pof/interop.py "$live" "$work/cp" "$protocol" --binary-put-all-only || exit 1
+done
+```
+
+The [wire test](../../coherence/binary_putall_test.go) checks the public v1
+request with default expiry and explicit zero. The [live test](binary_putall_live_test.go)
+checks a string and a Binary key, two Binary keys, and an empty Binary key
+paired with a string. Single-entry, ordinary string and individual writes
+provide controls. A separate v0 connection compares every returned key and
+value frame, including multiplicity, before direct reads by the original keys.
+
+The standalone run requires every check to pass. It fails on servers
+affected by [Coherence #255](https://github.com/oracle/coherence/issues/255).
+In the ordinary split-member matrix only, three recorded `ConverterMap`
+class hashes exclude the three affected v1 Java-storage batches. All
+other checks run, including the same batches on POF storage and v0.
+Unknown class hashes run the strict checks. The exception is confined
+to the test launcher and has no effect on application traffic.
+
 ## Reproducing the split-member checks
 
 Use JDK 21, Python 3, Maven and a checkout of the [shared Java TCK at the
