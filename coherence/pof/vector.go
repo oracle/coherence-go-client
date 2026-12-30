@@ -270,9 +270,9 @@ func (r *reader) document(obj object) (DocumentChunk, error) {
 	return d, nil
 }
 
-// SimpleQueryResult property 0 identifies a cache entry. Decode it with the
-// ordinary key bindings, preserving the enclosing reader's depth and budget.
-func (r *reader) queryResultKey(depth int) (any, error) {
+// SimpleQueryResult property 0 and reducer map keys use the ordinary key
+// bindings while sharing the enclosing reader's depth and budget.
+func (r *reader) entryKey(depth int) (any, error) {
 	start := r.data
 	r.operationResult = false
 	key, err := r.value(depth)

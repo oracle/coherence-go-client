@@ -20,7 +20,7 @@ func DecodePOFResult[R any](a Aggregator[R], codec *pof.Codec, data []byte) (*R,
 	if recorder, ok := a.(*queryRecorderAggregator[R]); ok {
 		return recorder.decodeRecord(data)
 	}
-	v, err := codec.DecodeAggregation(data)
+	v, err := codec.DecodeReduction(data, reductionPlan(a))
 	if err != nil || v == nil {
 		return nil, err
 	}
