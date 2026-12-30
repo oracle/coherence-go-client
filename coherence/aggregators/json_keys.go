@@ -18,13 +18,35 @@ import (
 // Group keys are labels and can be null. A composite's children are dynamic,
 // so the result type alone cannot distinguish these two wire-identical maps.
 func ValidateJSONResult(a any, raw []byte, result any) error {
+	return ValidateSelectedJSONResult(a, raw, result, nil)
+}
+
+// ValidateSelectedJSONResult restricts reducer keys to canonical JSON tokens.
+// A nil set allows any key. Omitted rows are valid.
+func ValidateSelectedJSONResult(a any, raw []byte, result any, allowed map[string]struct{}) error {
 	if check := keyCheck(a); check != nil {
-		return check(raw, result)
+		return check(raw, result, allowed)
 	}
 	return nil
 }
 
-type resultCheck func([]byte, any) error
+type resultCheck func([]byte, any, map[string]struct{}) error
+
+// One set per reducer, shared across its groups. Independent composite
+// children may legitimately return the same key.
+type returnedKeys map[string]struct{}
+
+func (seen returnedKeys) add(wire []byte, allowed map[string]struct{}, cause error) error {
+	id := string(wire)
+	if _, ok := allowed[id]; allowed != nil && !ok {
+		return fmt.Errorf("%w: unexpected reducer key", cause)
+	}
+	if _, ok := seen[id]; ok {
+		return fmt.Errorf("%w: duplicate reducer key", cause)
+	}
+	seen[id] = struct{}{}
+	return nil
+}
 
 func keyCheck(a any) resultCheck {
 	if part, ok := a.(interface{ keyCheck() resultCheck }); ok {
@@ -33,8 +55,8 @@ func keyCheck(a any) resultCheck {
 	return nil
 }
 
-func (*projection[K, V]) keyCheck() resultCheck              { return checkReduction[K] }
-func (*reducerAggregator[K]) keyCheck() resultCheck          { return checkReduction[K] }
+func (*projection[K, V]) keyCheck() resultCheck              { return checkReduction[K]() }
+func (*reducerAggregator[K]) keyCheck() resultCheck          { return checkReduction[K]() }
 func (p *priorityAggregator[R]) keyCheck() resultCheck       { return keyCheck(p.Aggregator) }
 func (g *groupByAggregatorImpl[G, T]) keyCheck() resultCheck { return checkGroups(g.Agg) }
 func (g *tupleAggregator[T]) keyCheck() resultCheck          { return checkGroups(g.Aggregator) }
@@ -52,14 +74,14 @@ func (c *orderedComposite) keyCheck() resultCheck {
 	if len(checks) == 0 {
 		return nil
 	}
-	return func(data []byte, result any) error {
+	return func(data []byte, result any, allowed map[string]struct{}) error {
 		var raw []json.RawMessage
 		values, ok := result.([]any)
 		if !ok || json.Unmarshal(data, &raw) != nil || len(raw) != len(c.Aggregators) || len(values) != len(raw) {
 			return jsonkey.ErrInvalid
 		}
 		for i, check := range checks {
-			if err := check(raw[i], values[i]); err != nil {
+			if err := check(raw[i], values[i], allowed); err != nil {
 				return err
 			}
 		}
@@ -72,38 +94,39 @@ func checkGroups(child any) resultCheck {
 	if check == nil {
 		return nil
 	}
-	return func(data []byte, result any) error {
+	return func(data []byte, result any, allowed map[string]struct{}) error {
 		return visitRows(data, result, func(row jsonEntry, _, value any) error {
-			return check(row.Value, value)
+			return check(row.Value, value, allowed)
 		})
 	}
 }
 
-func checkReduction[K comparable](data []byte, result any) error {
-	seen := make(map[string]bool)
-	return visitRows(data, result, func(row jsonEntry, key, _ any) error {
-		wire, err := jsonkey.Normalize(row.Key)
-		if err != nil {
-			return err
-		}
-		if seen[string(wire)] {
-			return fmt.Errorf("%w: duplicate reducer key", jsonkey.ErrInvalid)
-		}
-		seen[string(wire)] = true
-		// Check the actual published key, including dynamic numeric conversions.
-		if err := sameKey(wire, key); err != nil {
-			return err
-		}
-		if _, ok := key.(K); !ok {
-			// Composite results erase K. Also check the declared reducer binding.
-			var bound K
-			if err := field("key", row.Key, &bound); err != nil {
-				return fmt.Errorf("%w: %w", jsonkey.ErrInvalid, err)
+func checkReduction[K comparable]() resultCheck {
+	seen := make(returnedKeys)
+	return func(data []byte, result any, allowed map[string]struct{}) error {
+		return visitRows(data, result, func(row jsonEntry, key, _ any) error {
+			wire, err := jsonkey.Normalize(row.Key)
+			if err != nil {
+				return err
 			}
-			return sameKey(wire, bound)
-		}
-		return nil
-	})
+			if err := seen.add(wire, allowed, jsonkey.ErrInvalid); err != nil {
+				return err
+			}
+			// Check the actual published key, including dynamic numeric conversions.
+			if err := sameKey(wire, key); err != nil {
+				return err
+			}
+			if _, ok := key.(K); !ok {
+				// Composite results erase K. Also check the declared reducer binding.
+				var bound K
+				if err := field("key", row.Key, &bound); err != nil {
+					return fmt.Errorf("%w: %w", jsonkey.ErrInvalid, err)
+				}
+				return sameKey(wire, bound)
+			}
+			return nil
+		})
+	}
 }
 
 func sameKey(wire []byte, key any) error {

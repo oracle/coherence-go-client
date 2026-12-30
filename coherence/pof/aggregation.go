@@ -186,9 +186,10 @@ func (r *reader) resultMapping(depth int, plan *ctl.Reduction) (any, error) {
 	entries := make(Map, n)
 	for i := range entries {
 		if plan.Key != nil {
+			start := r.data
 			entries[i].Key, err = r.entryKey(depth + 1)
 			if err == nil {
-				err = plan.Key(entries[i].Key)
+				err = plan.Key(entries[i].Key, start[:len(start)-len(r.data)])
 			}
 		} else {
 			entries[i].Key, err = r.value(depth + 1)

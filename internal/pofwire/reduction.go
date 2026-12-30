@@ -9,7 +9,7 @@ package pofwire
 // Reduction locates cache keys in an aggregate response. Group labels and
 // ordinary maps have the same wire type but are not cache keys.
 type Reduction struct {
-	Key   func(any) error
+	Key   func(any, []byte) error
 	Group *Reduction
 	Parts []*Reduction
 }

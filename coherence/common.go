@@ -820,14 +820,25 @@ func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClien
 		}
 	}
 
+	// nil means unrestricted. An explicit empty selection allows no rows,
+	// even when represented on the wire by a Never filter.
+	var allowed encodedKeySet
+	if keys != nil {
+		allowed = make(encodedKeySet, len(binKeys))
+		for _, key := range binKeys {
+			allowed[string(key[1:])] = struct{}{}
+		}
+	} else if scoped, ok := filter.(*viewPredicate); ok && scoped != nil {
+		allowed = scoped.selectedKeys
+	}
 	if bc.format == "pof" {
-		return aggregators.DecodePOFResult(aggr, bc.session.pofCodec, result.Value)
+		return aggregators.DecodeSelectedPOFResult(aggr, bc.session.pofCodec, result.Value, allowed)
 	}
 	decoded, err := decodeJSON[R](result.Value, true)
 	if err != nil || decoded == nil {
 		return nil, err
 	}
-	if err = aggregators.ValidateJSONResult(aggr, result.Value[1:], *decoded); err != nil {
+	if err = aggregators.ValidateSelectedJSONResult(aggr, result.Value[1:], *decoded, allowed); err != nil {
 		return nil, err
 	}
 	return decoded, nil
