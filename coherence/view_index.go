@@ -13,7 +13,8 @@ import "errors"
 type ViewIndex[K comparable, V, E any] struct {
 	source    *ProjectedQueryCache[K, V, E]
 	index     *viewIndex
-	nullFrame string // source nulls have serialized bytes, projected nulls do not
+	compare   func(E, E) int // optional built-in ordering for this handle
+	nullFrame string         // source nulls have serialized bytes, projected nulls do not
 }
 
 type viewIndex struct {

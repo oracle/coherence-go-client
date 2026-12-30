@@ -48,7 +48,28 @@ func TestLivePropertyIndexes(t *testing.T) {
 		}, 1024)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		defer prefix.Close()
+		labels, err := c.IndexByJavaString(ctx, v, func(_ context.Context, s *string) (*string, error) {
+			if s == nil {
+				return nil, nil
+			}
+			label := "\ue000"
+			if (*s)[0] == 'r' {
+				label = "\U00010000"
+			}
+			return &label, nil
+		}, 1024)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		defer labels.Close()
 		three, four := int32(3), int32(4)
+		cutoff := "\ue000"
+		byLength := c.IndexRange(length, &three, &four, true, true)
+		red := c.IndexRange(labels, nil, &cutoff, false, false)
+		checkCompound := func() {
+			expected, err := v.SelectOrdered(func(_ string, s *string) bool { return s != nil && (*s)[0] == 'r' && len(*s) >= 3 && len(*s) <= 4 }, func(a, b c.Entry[string, *string]) int { return len(*a.Value) - len(*b.Value) })
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			g.Expect(c.SelectIndexed(nil, byLength, red)).To(gomega.Equal(expected))
+		}
+		checkCompound()
 		g.Expect(length.Keys(nil)).To(gomega.Equal([]string{"null"}))
 		g.Expect(c.RangeKeys(length, &three, &four, true, false)).To(gomega.Equal([]string{"a", "b"}))
 		match := func(_ string, s *string) bool { return s != nil && *s != "tan" }
@@ -67,6 +88,7 @@ func TestLivePropertyIndexes(t *testing.T) {
 		g.Eventually(func() []string { keys, _ := prefix.Keys(&r); return keys }, "5s").Should(gomega.ConsistOf("a", "b"))
 		g.Eventually(func() []string { keys, _ := length.Keys(&four); return keys }, "5s").Should(gomega.Equal([]string{"b"}))
 		check()
+		checkCompound()
 		prefix.Close()
 		g.Expect(length.Keys(&three)).To(gomega.Equal([]string{"a"}))
 		v.Close()
