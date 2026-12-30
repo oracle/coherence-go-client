@@ -37,3 +37,9 @@ Go verifies the embedded key against the session binding. A reducer
 materializes a new result map on the server. If a Java writer has already
 normalized a key, the original storage bytes are unavailable in that map.
 Use an entry stream when the stored representation matters.
+
+For `AggregateKeys` and `AggregateViewKeys`, every decoded reducer key must
+belong to the explicit selection. A subset is valid, including no rows.
+Duplicate or unexpected rows fail the entire operation. The check follows
+the same reducer across groups, and independent composite children may
+each report a key. Filter-only aggregates still reject duplicate rows.

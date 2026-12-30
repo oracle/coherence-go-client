@@ -123,7 +123,8 @@ type ContinuousQueryCache[K comparable, V any] struct {
 type viewPredicate struct {
 	filters.Filter
 	ctl.Frozen
-	frame []byte
+	frame        []byte
+	selectedKeys encodedKeySet // only for AggregateViewKeys
 }
 
 func (p *viewPredicate) MarshalJSON() ([]byte, error) { return p.frame[1:], nil }

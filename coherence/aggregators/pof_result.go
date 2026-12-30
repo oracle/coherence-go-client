@@ -17,10 +17,16 @@ import (
 // DecodePOFResult adapts an aggregation reply to the result type declared by
 // its Go builder. Group and priority delegate to the wrapped aggregator.
 func DecodePOFResult[R any](a Aggregator[R], codec *pof.Codec, data []byte) (*R, error) {
+	return DecodeSelectedPOFResult(a, codec, data, nil)
+}
+
+// DecodeSelectedPOFResult checks embedded reducer keys against the requested
+// POF roots without the format prefix. A nil set allows any key.
+func DecodeSelectedPOFResult[R any](a Aggregator[R], codec *pof.Codec, data []byte, allowed map[string]struct{}) (*R, error) {
 	if recorder, ok := a.(*queryRecorderAggregator[R]); ok {
 		return recorder.decodeRecord(data)
 	}
-	v, err := codec.DecodeReduction(data, reductionPlan(a))
+	v, err := codec.DecodeReduction(data, reductionPlan(a, allowed))
 	if err != nil || v == nil {
 		return nil, err
 	}

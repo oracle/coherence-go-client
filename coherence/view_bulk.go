@@ -82,20 +82,23 @@ func AggregateViewKeys[K comparable, V, R any](ctx context.Context, view SourceV
 		if !plan.restrict {
 			return nil, errors.New("cannot express these keys in a source aggregation")
 		}
-		if len(plan.order) == 0 {
-			return filters.Never(), nil
-		}
+		allowed := make(encodedKeySet, len(plan.order))
 		unique := make([]K, len(plan.order))
 		for i, raw := range plan.order {
 			unique[i] = plan.want[raw]
+			allowed[raw[1:]] = struct{}{}
 		}
 		// Use the same boxed key operands as repairs, but never split a
 		// reduction into independently aggregated chunks.
-		frame, err := c.bc.session.encodeControl(filters.InKeySet(c.predicate, unique...))
+		var restriction filters.Filter = filters.Never()
+		if len(unique) > 0 {
+			restriction = filters.InKeySet(c.predicate, unique...)
+		}
+		frame, err := c.bc.session.encodeControl(restriction)
 		if err != nil {
 			return nil, err
 		}
-		return &viewPredicate{Frozen: ctl.Frozen(frame[1:]), frame: frame}, nil
+		return &viewPredicate{Frozen: ctl.Frozen(frame[1:]), frame: frame, selectedKeys: allowed}, nil
 	})
 }
 

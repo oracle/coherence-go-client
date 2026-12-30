@@ -244,7 +244,7 @@ func AggregateKeys[K comparable, V, R any](ctx context.Context, nm NamedMap[K, V
 	// Zero repeated keys can mean the entire cache. Let the aggregator
 	// compute its own empty result, including for composite aggregations.
 	if len(keys) == 0 {
-		return executeAggregate[K, V, R](ctx, bc, nil, filters.Never(), aggr)
+		return executeAggregate[K, V, R](ctx, bc, []K{}, filters.Never(), aggr)
 	}
 	return executeAggregate[K, V, R](ctx, bc, keys, nil, aggr)
 }
@@ -266,8 +266,7 @@ func AggregateKeys[K comparable, V, R any](ctx context.Context, nm NamedMap[K, V
 //	}
 //	fmt.Println("Number of people aged greater than 19 is", *count)
 func AggregateFilter[K comparable, V, R any](ctx context.Context, nm NamedMap[K, V], filter filters.Filter, aggr aggregators.Aggregator[R]) (*R, error) {
-	var noKeys = make([]K, 0)
-	return executeAggregate[K, V, R](ctx, nm.getBaseClient(), noKeys, filter, aggr)
+	return executeAggregate[K, V, R](ctx, nm.getBaseClient(), nil, filter, aggr)
 }
 
 // Aggregate performs an aggregating operation (identified by aggregator) against all the
@@ -289,7 +288,7 @@ func AggregateFilter[K comparable, V, R any](ctx context.Context, nm NamedMap[K,
 //	value, _ := bigRat.Float32()
 //	fmt.Printf("Average age of people is %.2f\n", value)
 func Aggregate[K comparable, V, R any](ctx context.Context, nm NamedMap[K, V], aggr aggregators.Aggregator[R]) (*R, error) {
-	return executeAggregate[K, V, R](ctx, nm.getBaseClient(), make([]K, 0), nil, aggr)
+	return executeAggregate[K, V, R](ctx, nm.getBaseClient(), nil, nil, aggr)
 }
 
 // AddIndex adds the index based upon the supplied [extractors.ValueExtractor].
