@@ -236,11 +236,6 @@ func checkUnsupportedMessaging(t *testing.T, ctx context.Context, native *cohere
 	check("transformer", err)
 	check("create group", coherence.CreateSubscriberGroup(ctx, native, "topic", "group"))
 	check("destroy group", coherence.DestroySubscriberGroup(ctx, native, 1, "group"))
-	near := coherence.WithNearCache(&coherence.NearCacheOptions{HighUnits: 10})
-	_, err = coherence.GetNamedCache[string, string](native, "near", near)
-	check("near cache", err)
-	_, err = coherence.GetNamedMap[string, string](native, "near", near)
-	check("near map", err)
 }
 
 // No control objects should reach the server until their POF forms are supported.

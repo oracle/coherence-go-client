@@ -62,7 +62,7 @@ type CacheStats interface {
 	GetCacheExpiresDuration() time.Duration // the duration of all expires
 	GetCacheEntriesExpired() int64          // the actual number of cache entries that were expired
 	Size() int                              // the number of entries in the near cache
-	SizeBytes() int64                       // resident framed bytes for invalidation, estimated entry bytes for ListenAll
+	SizeBytes() int64                       // estimated entry bytes for JSON ListenAll, framed bytes otherwise
 	ResetStats()                            // reset the stats for the near cache, not including Size() or SizeBytes()
 }
 
@@ -151,7 +151,7 @@ func (l *localCacheImpl[K, V]) Put(key K, value V) *V {
 func (l *localCacheImpl[K, V]) PutWithExpiry(key K, value V, ttl time.Duration) *V {
 	var keyBytes, frame []byte
 	var err error
-	if l.invalidates() {
+	if l.framedCharge() {
 		keyBytes, err = l.keySerializer.Serialize(key)
 	}
 	if err == nil && (!l.inline || l.invalidates()) {
@@ -179,7 +179,7 @@ func (l *localCacheImpl[K, V]) putLocked(key K, value *V, frame []byte, keySize 
 
 	// Retire the old mapping even when its replacement cannot fit. Check
 	// the incoming charge before allocating a copy or pruning other keys.
-	if (!l.inline && len(frame) == 0) || (l.valueSerializer.Format() == "json" && string(frame) == "\x15null") || (l.invalidates() && keySize == 0) {
+	if (!l.inline && len(frame) == 0) || (l.valueSerializer.Format() == "json" && string(frame) == "\x15null") || (l.framedCharge() && keySize == 0) {
 		return prev
 	}
 	entry := &localCacheEntry[K, V]{key: key}
@@ -207,11 +207,11 @@ func (l *localCacheImpl[K, V]) putLocked(key K, value *V, frame []byte, keySize 
 	return prev
 }
 
-// Invalidate mode charges the exact wire lengths, including format
+// POF and invalidating strategies charge exact wire lengths, including format
 // markers. Legacy memory units estimate the inline entry, string data
 // and owned frames without traversing arbitrary Go object graphs.
 func (l *localCacheImpl[K, V]) entryCharge(key K, value *V, frameSize, keySize int) int64 {
-	if l.invalidates() {
+	if l.framedCharge() {
 		return int64(keySize) + int64(frameSize)
 	}
 	size := int64(unsafe.Sizeof(localCacheEntry[K, V]{}))
@@ -319,7 +319,7 @@ func (l *localCacheImpl[K, V]) Size() int {
 	return len(l.data)
 }
 
-// SizeBytes returns resident framed bytes for invalidation, estimated entry bytes for ListenAll.
+// SizeBytes returns estimated entry bytes for JSON ListenAll, framed bytes otherwise.
 func (l *localCacheImpl[K, V]) SizeBytes() int64 {
 	l.Lock()
 	defer l.Unlock()

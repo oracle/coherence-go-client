@@ -63,7 +63,7 @@ const (
 	integerMaxValue = 2147483647
 
 	// ListenAll refreshes resident entries on updates and evicts them on deletion.
-	// This default strategy requires a JSON session.
+	// This is the default for JSON and POF map and cache handles.
 	ListenAll InvalidationStrategyType = 0
 	// ListenAllInvalidate evicts entries on any observed change in JSON
 	// or POF sessions. Set a positive HighUnits or HighUnitsMemory budget.
@@ -136,12 +136,11 @@ type NearCacheOptions struct {
 	// HighUnits is the maximum number of cache entries to keep in the near cache.
 	HighUnits int64
 
-	// HighUnitsMemory limits encoded key and value bytes for invalidating strategies.
-	// [ListenAll] uses an estimate of entry memory.
+	// HighUnitsMemory limits framed key and value bytes for POF and
+	// invalidating strategies. JSON [ListenAll] estimates entry memory.
 	HighUnitsMemory int64
 
-	// InvalidationStrategy defaults to [ListenAll]. POF sessions require
-	// [ListenAllInvalidate], [ListenPresent] or [ListenAuto].
+	// InvalidationStrategy defaults to [ListenAll] for both JSON and POF.
 	InvalidationStrategy InvalidationStrategyType
 
 	// PruneFactor indicates the percentage of the total number of units that will remain
@@ -1054,9 +1053,10 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 		return err
 	}
 
-	// Associate the actual request frames with their keys for v0 refresh.
+	// Keep legacy JSON v0 write-through. POF refresh uses only the
+	// original server event so a late write reply cannot replace it.
 	var refreshKeys []K
-	if generation != nil && bc.session.GetProtocolVersion() == 0 && !nearCache.invalidates() {
+	if bc.format == "json" && generation != nil && bc.session.GetProtocolVersion() == 0 && !nearCache.invalidates() {
 		refreshKeys = make([]K, 0, len(entries))
 	}
 	e := make([]*pb.Entry, len(entries))
@@ -1223,9 +1223,8 @@ func executePutWithExpiry[K comparable, V any](ctx context.Context, bc *baseClie
 		}
 	}
 
-	// if we have near cache and the entry exists then update this as well because we do
-	// not use synchronous listener in gRPC v0
-	if bc.session.GetProtocolVersion() == 0 && nearCache != nil && !nearCache.invalidates() {
+	// Only JSON v0 applies the request payload on acknowledgement.
+	if bc.format == "json" && bc.session.GetProtocolVersion() == 0 && nearCache != nil && !nearCache.invalidates() {
 		bc.withNearCache(generation, func() { nearCache.change(key, &value, binValue) })
 	}
 
@@ -1451,7 +1450,7 @@ func executeReplaceMapping[K comparable, V any](ctx context.Context, bc *baseCli
 		}
 	}
 
-	if bc.session.GetProtocolVersion() == 0 && nearCache != nil && !nearCache.invalidates() && result.Value {
+	if bc.format == "json" && bc.session.GetProtocolVersion() == 0 && nearCache != nil && !nearCache.invalidates() && result.Value {
 		bc.withNearCache(generation, func() { nearCache.change(key, &newValue, binNewValue) })
 	}
 	return result.Value, nil

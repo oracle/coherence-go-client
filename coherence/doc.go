@@ -1136,14 +1136,17 @@ Verification is disabled by default. Reads are not linearizable.
 # Using Near Caches
 
 A near cache serves repeated reads of a [NamedMap] or [NamedCache] from
-local memory. In JSON sessions the default strategy, [ListenAll], refreshes
+local memory. In JSON and POF sessions the default strategy, [ListenAll], refreshes
 resident entries on insert or update and removes them on delete or expiry.
-It accepts a TTL alone.
+It accepts a TTL alone. POF refresh relies on full original events and
+a read can observe the earlier value until the event arrives. Projected
+events never supply the stored value. A typed null evicts the entry.
+A POF RawValue handle retains an explicit null frame.
 
 Choose [ListenAllInvalidate] in JSON or POF sessions to evict on every
-observed change. POF requires an invalidating strategy. The next
-read fetches the value from the server. This strategy requests key-only
-events and ignores values even when another listener requires them.
+observed change. The next read fetches the value from the server.
+This strategy requests key-only events and ignores values even when
+another listener requires them.
 
 	customers, err := coherence.GetNamedCache[int, string](session, "customers",
 		coherence.WithNearCache(&coherence.NearCacheOptions{
@@ -1170,15 +1173,15 @@ positive value. TTL is optional. HighUnitsMemory counts the encoded key and
 value bytes, including format markers. It excludes Go object overhead.
 Oversized entries bypass admission.
 
-Local writes invalidate the affected keys before and after the request,
-even on a failed condition or timeout. This covers both handles of the same
-name in the session. A processor with no explicit key set clears the entire
+With invalidating strategies, local writes evict the affected keys before and
+after the request, even on a failed condition or timeout. This covers both handles
+of the same name in the session. A processor with no explicit key set clears the entire
 near cache. Drain the results or cancel the context to finish a streamed
 invocation. Changes from other sessions rely on event delivery.
 
 During listener recovery, reads bypass local state until the subscriptions
 are acknowledged again. Truncation clears the near cache. If an event key
-cannot be decoded, [ListenAllInvalidate] bypasses local storage until you
+cannot be decoded, POF and [ListenAllInvalidate] bypass local storage until you
 release and reacquire the handle. Notifications are not replayed and a
 silently lost event can leave a stale value until expiry or invalidation.
 
@@ -1214,14 +1217,13 @@ limit, the cache evicts the least recently used entries to the configured
 PruneFactor, allowing room for the incoming entry. An oversized replacement
 removes the previous entry and leaves unrelated residents alone.
 
-Both strategies return independent values on hits. Scalars are copied.
-For composite values the cache keeps an owned JSON frame and decodes a
-fresh value on each hit. Custom JSON decoders should return independent
-objects. Mutating a returned map, slice or pointer does not update the cache.
+Hits return independent values. POF refresh and composite values use
+owned frames decoded on each hit. Other scalars are copied. Custom
+decoders should return independent objects. Mutating a returned map, slice or pointer does not update the cache.
 
-SizeBytes reports the same charge used for admission. [ListenAll] estimates
+SizeBytes reports the same charge used for admission. JSON [ListenAll] estimates
 inline entry storage, string key and value data, and owned value frames.
-Invalidating strategies use the encoded key and value lengths. Neither budget
+POF and invalidating strategies use the encoded key and value lengths. Neither budget
 includes indexes, allocator overhead, in-flight work or caller-owned results.
 
 The above can be specified by passing [NearCacheOptions] within [WithNearCache] when creating a [NamedMap] or [NamedCache].

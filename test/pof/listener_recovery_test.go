@@ -26,7 +26,7 @@ func TestLiveListenerRecovery(t *testing.T) {
 	if address == "" {
 		t.Skip("requires an isolated conversion fixture")
 	}
-	for _, format := range []string{"json", "json-invalidate", "pof", "pof-invalidate"} {
+	for _, format := range []string{"json", "json-invalidate", "pof", "pof-invalidate", "pof-refresh"} {
 		for _, storage := range []string{"pof", "java"} {
 			t.Run(format+"/"+storage, func(t *testing.T) { testListeners(t, address, format, storage) })
 		}
@@ -35,6 +35,8 @@ func TestLiveListenerRecovery(t *testing.T) {
 
 func testListeners(t *testing.T, address, format, storage string) {
 	strategy := coherence.ListenAll
+	near := format != "pof"
+	format = strings.TrimSuffix(format, "-refresh")
 	if base, ok := strings.CutSuffix(format, "-invalidate"); ok {
 		format = base
 		strategy = coherence.ListenAllInvalidate
@@ -72,7 +74,7 @@ func testListeners(t *testing.T, address, format, storage string) {
 	defer reader.Close()
 	name := storage + "-listeners-" + uuid.NewString()
 	var options []func(*coherence.CacheOptions)
-	if format == "json" || strategy == coherence.ListenAllInvalidate {
+	if near {
 		options = append(options, coherence.WithNearCache(&coherence.NearCacheOptions{HighUnits: 10, InvalidationStrategy: strategy}))
 	}
 	cache, err := coherence.GetNamedCache[string, int32](reader, name, options...)

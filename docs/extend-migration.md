@@ -173,7 +173,7 @@ Closing a reader leaves the backing handle and siblings usable.
 
 | Extend strategy | Go choice and trade-off |
 | --- | --- |
-| All keys | Use ListenAllInvalidate with a positive entry or byte bound in JSON or POF. Each observed change evicts the affected entry. A subsequent miss reads the source. JSON cache handles also offer ListenAll to refresh resident values on updates. |
+| All keys | Use ListenAllInvalidate with a positive entry or byte bound in JSON or POF. Each observed change evicts the affected entry. A subsequent miss reads the source. JSON and POF handles also offer ListenAll to refresh residents from full events. Independent readers use invalidation. |
 | Present keys | Use ListenPresent for sparse access. Each first cacheable read waits for a lite key subscription. Concurrent readers share the wire route. Missing keys and evicted entries release unused subscriptions. Cold bulk reads can require many acknowledgements. |
 | Automatic | ListenAuto currently selects ListenPresent, as in [C++ Extend](https://github.com/oracle/coherence-cpp-extend-client/blob/8bd4a5287464a451ec1ca7d7a899d6e3f89d148d/src/coherence/net/cache/CachingMap.cpp#L1612-L1635). Neither mode switches strategies based on traffic. |
 | Logical | [Ignoring synthetic events](https://github.com/oracle/coherence-cpp-extend-client/blob/7e496a1f9b077fd79966e16470776262f3fd12f8/include/public/coherence/net/cache/CachingMap.hpp#L60-L82) can retain expired or evicted entries. Go invalidates these too. Synthetic alone does not distinguish expiry from other causes. |
