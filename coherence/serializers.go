@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"strings"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
@@ -93,12 +92,7 @@ func sessionKeySerializer[K comparable](s *Session) Serializer[K] {
 	if s.sessOpts.Format == "pof" {
 		return pof.NewKeySerializer[K](s.pofCodec)
 	}
-	switch reflect.TypeFor[K]().Kind() {
-	case reflect.Interface, reflect.Float32, reflect.Float64:
-		return jsonKeySerializer[K]{JSONSerializer[K]{format: defaultFormat}}
-	default:
-		return sessionSerializer[K](s)
-	}
+	return jsonKeySerializer[K]{JSONSerializer[K]{format: defaultFormat}}
 }
 
 // JSONSerializer serializes data using JSON.

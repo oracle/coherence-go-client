@@ -176,7 +176,8 @@ func TestNearFillBulkFailure(t *testing.T) {
 	m, rpc, _ := nearTestMap(t)
 	for name, bad := range map[string]*pb.Entry{
 		"stream": nil, "duplicate": nearRow(0, "bad"), "unrequested": nearRow(2, "bad"),
-		"decode": {Key: []byte("\x151"), Value: []byte("\x15{")},
+		"wrapper": {Key: []byte("\x15" + `{"@class":"math.BigInt","value":1}`), Value: []byte("\x15\"bad\"")},
+		"decode":  {Key: []byte("\x151"), Value: []byte("\x15{")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ch := m.GetAll(t.Context(), []int{0, 1, 0})
@@ -192,6 +193,8 @@ func TestNearFillBulkFailure(t *testing.T) {
 			close(call.rows)
 			if last := receiveListener(t, ch); last == nil || last.Err == nil {
 				t.Fatal("missing terminal error")
+			} else if name == "wrapper" && !errors.Is(last.Err, ErrInvalidJSONKey) {
+				t.Fatalf("wrong key error: %v", last.Err)
 			}
 			if receiveListener(t, ch) != nil || m.GetNearCacheStats().Size() != 0 {
 				t.Fatal("failed batch admitted")
