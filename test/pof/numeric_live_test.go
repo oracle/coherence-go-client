@@ -23,6 +23,35 @@ import (
 )
 
 func TestLiveNumericAggregators(t *testing.T) {
+	runAggregationCases(t, "numeric", func(t *testing.T, ctx context.Context, _ *coherence.Session, m coherence.NamedMap[string, any], format, _ string) {
+		g := gomega.NewWithT(t)
+		word := extractors.Identity[string]()
+		reverse := extractors.Inverse[string]()
+		g.Expect(coherence.Aggregate(ctx, m, a.ComparableMin(word, reverse))).To(gomega.BeNil())
+		g.Expect(m.PutAll(ctx, map[string]any{"a": "apple", "b": "pear"})).To(gomega.Succeed())
+		g.Expect(coherence.Aggregate(ctx, m, a.ComparableMin(word, reverse))).To(gomega.HaveValue(gomega.Equal("pear")))
+		g.Expect(coherence.Aggregate(ctx, m, a.ComparableMax(word, reverse))).To(gomega.HaveValue(gomega.Equal("apple")))
+		id := extractors.Identity[int64]()
+		if format == "json" {
+			_, err := coherence.Aggregate(ctx, m, a.LongSum(id))
+			g.Expect(err).To(gomega.MatchError(pof.ErrUnsupported))
+			g.Expect(m.Size(ctx)).To(gomega.Equal(2))
+			return
+		}
+		g.Expect(m.Clear(ctx)).To(gomega.Succeed())
+		g.Expect(coherence.Aggregate(ctx, m, a.LongSum(id))).To(gomega.BeNil())
+		_, err := m.Put(ctx, "null", nil)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(coherence.Aggregate(ctx, m, a.DoubleAverage(id))).To(gomega.BeNil())
+		g.Expect(coherence.Aggregate(ctx, m, a.LongMax(id))).To(gomega.BeNil())
+		checkNumericResults(t, ctx, m)
+
+	})
+}
+
+// Each case owns a fresh map and session so that failures and listener
+// cleanup cannot affect other formats or services.
+func runAggregationCases(t *testing.T, suite string, check func(*testing.T, context.Context, *coherence.Session, coherence.NamedMap[string, any], string, string)) {
 	address := os.Getenv("GO_POF_TEST_ADDRESS")
 	if address == "" {
 		t.Skip("requires the split-member Java fixture")
@@ -37,29 +66,10 @@ func TestLiveNumericAggregators(t *testing.T) {
 				g.Expect(err).NotTo(gomega.HaveOccurred())
 				defer s.Close()
 				checkNegotiated(t, s, format)
-				m, err := coherence.GetNamedMap[string, any](s, store+"-numeric-"+uuid.NewString())
+				m, err := coherence.GetNamedMap[string, any](s, store+"-"+suite+"-"+uuid.NewString())
 				g.Expect(err).NotTo(gomega.HaveOccurred())
 				defer func() { g.Expect(m.Destroy(ctx)).To(gomega.Succeed()) }()
-				word := extractors.Identity[string]()
-				reverse := extractors.Inverse[string]()
-				g.Expect(coherence.Aggregate(ctx, m, a.ComparableMin(word, reverse))).To(gomega.BeNil())
-				g.Expect(m.PutAll(ctx, map[string]any{"a": "apple", "b": "pear"})).To(gomega.Succeed())
-				g.Expect(coherence.Aggregate(ctx, m, a.ComparableMin(word, reverse))).To(gomega.HaveValue(gomega.Equal("pear")))
-				g.Expect(coherence.Aggregate(ctx, m, a.ComparableMax(word, reverse))).To(gomega.HaveValue(gomega.Equal("apple")))
-				id := extractors.Identity[int64]()
-				if format == "json" {
-					_, err = coherence.Aggregate(ctx, m, a.LongSum(id))
-					g.Expect(err).To(gomega.MatchError(pof.ErrUnsupported))
-					g.Expect(m.Size(ctx)).To(gomega.Equal(2))
-					return
-				}
-				g.Expect(m.Clear(ctx)).To(gomega.Succeed())
-				g.Expect(coherence.Aggregate(ctx, m, a.LongSum(id))).To(gomega.BeNil())
-				_, err = m.Put(ctx, "null", nil)
-				g.Expect(err).NotTo(gomega.HaveOccurred())
-				g.Expect(coherence.Aggregate(ctx, m, a.DoubleAverage(id))).To(gomega.BeNil())
-				g.Expect(coherence.Aggregate(ctx, m, a.LongMax(id))).To(gomega.BeNil())
-				checkNumericResults(t, ctx, m)
+				check(t, ctx, s, m, format, store)
 			})
 		}
 	}
