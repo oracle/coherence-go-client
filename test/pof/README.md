@@ -1066,7 +1066,7 @@ against independently serialized records. Nine have a typed equivalent.
 RawQuad stays opaque. The new declarations apply to values. Cache key
 eligibility and reference graph grammar are unchanged.
 
-### Editing an existing map value
+### Editing map entries
 
 Use `frame.MapValue(key)` with a standalone `pof.RawValue` key. Matching
 uses exact POF bytes, including numeric type, decimal scale and record
@@ -1074,12 +1074,13 @@ version. A mapped null is present. A second identical match is ambiguous
 and fails. To change a nested map, obtain its frame with `Property`, edit
 that frame with `WithMapValue(key, replacement)`, then put the updated
 frame back with `WithProperty`. Declared slots require their original
-tag and width. Insertions, removals and key changes are outside this API.
+tag and width. Use `InsertMapValue` to append a new pair and
+`WithoutMapKey` to remove one.
 
-Edits return complete, revalidated frames. Unlike the .NET PofValue
-change extraction API, Go does not produce a delta to apply to another
-binary value. No edit traverses reference identities or infers Java
-object equality. The enclosing depth, item and byte limits still apply.
+Edits return complete, revalidated frames. Use `ExtractDelta` and
+`ApplyDelta` to exchange [binary changes](../../docs/local-pof-deltas.md)
+locally. No edit traverses reference identities or infers Java object
+equality. The enclosing depth, item and byte limits still apply.
 
 ### Indexed records without a registry
 

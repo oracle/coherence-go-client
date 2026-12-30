@@ -46,20 +46,29 @@ func (v RawValue) WithProperty(replacement *RawValue, path ...int32) (RawValue, 
 	return v.replace(field, replacement, path[len(path)-1])
 }
 
+// Uniform containers store the declared tag once in the header.
+func slotBytes(value RawValue, typ UniformType) ([]byte, error) {
+	if len(value.frame) < 2 {
+		return nil, errFraming
+	}
+	if typ == 0 {
+		return value.frame[1:], nil
+	}
+	r := reader{data: value.frame[1:]}
+	id, err := r.int32()
+	if err != nil || id != int32(typ) {
+		return nil, fmt.Errorf("%w: expected uniform element type %d", errInvalid, typ)
+	}
+	return r.data, nil
+}
+
 func (v RawValue) replace(field propertySpan, replacement *RawValue, position int32) (RawValue, error) {
 	var data []byte
 	if replacement != nil {
-		if len(replacement.frame) < 2 {
-			return RawValue{}, errFraming
-		}
-		data = replacement.frame[1:]
-		if field.typ != 0 {
-			r := reader{data: data}
-			id, err := r.int32()
-			if err != nil || id != int32(field.typ) {
-				return RawValue{}, fmt.Errorf("%w: expected uniform element type %d", errInvalid, field.typ)
-			}
-			data = r.data
+		var err error
+		data, err = slotBytes(*replacement, field.typ)
+		if err != nil {
+			return RawValue{}, err
 		}
 	} else if !field.indexed {
 		return RawValue{}, fmt.Errorf("%w: cannot remove a dense element", ErrUnsupported)

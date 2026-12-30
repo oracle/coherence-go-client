@@ -163,7 +163,7 @@ def main():
         src = s2.MAIN / "java/grpc/client/interop"
         recovery = src / "recovery"
         cp = s2.compile_fixture(deps, temp, [
-            HERE / "ReferenceFixtures.java", HERE / "RecorderFixtures.java", HERE / "PortableMessagingPeer.java",
+            HERE / "MapDeltaFixtures.java", HERE / "ReferenceFixtures.java", HERE / "RecorderFixtures.java", HERE / "PortableMessagingPeer.java",
             src / "PortableFixtures.java", recovery / "InteropBarriers.java",
             recovery / "InteropReferenceCache.java", recovery / "RecoveryCommands.java",
             JAVA / "SnapshotBarrier.java", HERE / "KeyPeer.java", HERE / "AssociationFixtures.java",
@@ -199,6 +199,14 @@ def main():
         if edits != (HERE / "testdata/nested-edit.hex").read_bytes():
             raise ValueError("Java nested edit fixtures changed")
         print("Verified Java nested edit fixtures", file=sys.stderr)
+        changes = ["java", "-cp", cp, "grpc.client.interop.MapDeltaFixtures"]
+        controls = subprocess.check_output(changes, text=True)
+        if controls != (HERE / "testdata/map-deltas.hex").read_text():
+            raise ValueError("Java map edit or delta controls changed")
+        output = subprocess.check_output([test, "-test.v", "-test.run=^TestJavaMapDeltas$"], text=True)
+        edits, = [line.split()[1:] for line in output.splitlines() if line.startswith("MAP-DELTAS ")]
+        subprocess.run([*changes, *edits], check=True)
+        print("Verified Java and Go map deltas", file=sys.stderr)
         references = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.ReferenceFixtures"])
         if references != (HERE / "testdata/references.hex").read_bytes():
             raise ValueError("Java reference fixtures changed")
