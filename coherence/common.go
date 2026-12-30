@@ -862,8 +862,6 @@ func executeInvoke[K comparable, V any, R any](ctx context.Context, bc *baseClie
 		err          = bc.ensureClientConnectionContext(newCtx)
 		binKey       []byte
 		binProcessor []byte
-		result       *wrapperspb.BytesValue
-		decode       = processorDecoder[R](bc.session)
 		zeroValue    *R
 	)
 	if err != nil {
@@ -880,6 +878,14 @@ func executeInvoke[K comparable, V any, R any](ctx context.Context, bc *baseClie
 		return zeroValue, err
 	}
 
+	return invokePrepared[K, V, R](newCtx, bc, binKey, binProcessor)
+}
+
+// Prepared batches validate and freeze all keys and processors before the
+// first write. Dispatch exactly the validated frames, with the same fences
+// and result handling as an ordinary single-key invocation.
+func invokePrepared[K comparable, V, R any](newCtx context.Context, bc *baseClient[K, V], binKey, binProcessor []byte) (*R, error) {
+	decode := processorDecoder[R](bc.session)
 	defer bc.session.fenceNear(bc.name, binKey)()
 	if bc.session.GetProtocolVersion() > 0 {
 		value, err := bc.session.v1StreamManagerCache.invokeOne(newCtx, bc.name, binKey, binProcessor)
@@ -893,9 +899,9 @@ func executeInvoke[K comparable, V any, R any](ctx context.Context, bc *baseClie
 	request := pb.InvokeRequest{Key: binKey, Cache: bc.name,
 		Format: bc.format, Scope: bc.sessionOpts.Scope, Processor: binProcessor}
 
-	result, err = bc.client.Invoke(newCtx, &request)
+	result, err := bc.client.Invoke(newCtx, &request)
 	if err != nil {
-		return zeroValue, err
+		return nil, err
 	}
 
 	return decode(result.Value)

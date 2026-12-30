@@ -14,11 +14,12 @@ import (
 	"github.com/oracle/coherence-go-client/v2/coherence/processors"
 )
 
-// WritableQueryCache permits single-key writes through a continuous query
-// whose predicate is independent of the value. The server checks the key
-// atomically with the write. Local reads observe committed changes asynchronously.
+// WritableQueryCache permits guarded writes through a continuous query.
+// The constructor determines whether a put can insert a missing entry.
+// Local reads observe committed changes asynchronously.
 type WritableQueryCache[K comparable, V any] struct {
-	view *ContinuousQueryCache[K, V]
+	view         *ContinuousQueryCache[K, V]
+	existingOnly bool
 }
 
 // NewWritableQueryCache accepts key predicates such as filters.Equal with
@@ -42,11 +43,12 @@ func (w *WritableQueryCache[K, V]) View() *ContinuousQueryCache[K, V] { return w
 // and writes already admitted under their caller's context alone.
 func (w *WritableQueryCache[K, V]) Close() { w.view.Close() }
 
-// Put inserts or replaces an entry if its key matches. False with no error
+// Put writes a matching key. An updating view additionally requires a
+// present entry whose current value matches. False with no error
 // means the predicate rejected the write. A transport failure after dispatch
 // can leave the outcome unknown. The client never replays a write.
 func (w *WritableQueryCache[K, V]) Put(ctx context.Context, key K, value V) (bool, error) {
-	guard := w.view.predicate
+	guard := w.putGuard()
 	// An interface operand keeps false, zero and empty string in JSON.
 	return w.apply(ctx, key, guard, processors.ConditionalPut[any](guard, value))
 }
