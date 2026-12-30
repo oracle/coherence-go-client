@@ -39,6 +39,10 @@ func (w *WritableQueryCache[K, V]) putGuard() filters.Filter {
 // the returned prefix is complete, the failed request may have committed,
 // and subsequent requests have not been sent. There is no rollback or replay.
 func (w *WritableQueryCache[K, V]) PutAll(ctx context.Context, entries []Entry[K, V]) ([]bool, error) {
+	return w.putAll(ctx, entries, w.putGuard())
+}
+
+func (w *WritableQueryCache[K, V]) putAll(ctx context.Context, entries []Entry[K, V], guard filters.Filter) ([]bool, error) {
 	c := w.view
 	g, err := c.admitSource(ctx)
 	if err != nil || len(entries) == 0 {
@@ -55,7 +59,6 @@ func (w *WritableQueryCache[K, V]) PutAll(ctx context.Context, entries []Entry[K
 	if err != nil {
 		return nil, err
 	}
-	guard := w.putGuard()
 	agents := make([][]byte, len(entries))
 	for i, row := range entries {
 		if err = context.Cause(ctx); err != nil {
