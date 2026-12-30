@@ -88,3 +88,38 @@ Each limit covers the encoded key and extracted value per row. Pending
 updates have a separate staging allowance of the same size. An extraction
 error or overflow retires the affected index only. Losing the view
 generation retires every index. Recreate indexes explicitly after recovery.
+
+## Intersecting property ranges
+
+Use `IndexByJavaString` for a string field compared with Java
+`String.compareTo`. For example, U+10000 sorts before U+E000 in UTF-16
+and after it in Go. Both sorting and endpoint searches use the selected
+order. The default `IndexBy` still uses Go order.
+
+```go
+brands, err := coherence.IndexByJavaString(ctx, products,
+    func(_ context.Context, p *Product) (*string, error) {
+        if p == nil {
+            return nil, nil
+        }
+        return &p.Brand, nil
+    }, 1<<20)
+if err != nil {
+    return err
+}
+defer brands.Close()
+
+brand := "Acme"
+items, err := coherence.SelectIndexed(
+    func(_ string, p *Product) bool { return p.InStock },
+    coherence.IndexRange(prices, &lo, &hi, true, false),
+    coherence.IndexRange(brands, &brand, &brand, true, true))
+```
+
+Each condition copies its bounds. Selection intersects encoded keys from
+one committed image and returns detached source entries in the first
+range's order. A nil predicate keeps every match. All conditions must
+refer to live property indexes on that view. Ranges exclude nulls.
+For null equality use `index.Keys(nil)`. A cold directory can require
+a temporary copy of every bucket in that index. Later calls copy only
+buckets in the requested interval.
