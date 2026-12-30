@@ -271,3 +271,8 @@ For a reference-enabled POF peer, [EncodeGraph and DecodeGraph](../coherence/pof
 preserve shared and cyclic references between unbound application records.
 Use an independent identity table per frame. The default typed codecs still
 reject references. See [the Java examples](../test/pof/README.md#references-between-application-records).
+
+## Remote services
+
+See [Remote locks and InvocationService](extend-services.md) for the C++ and
+.NET behavior, available gRPC operations and migration choices.
