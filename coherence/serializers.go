@@ -7,28 +7,21 @@
 package coherence
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
+	"github.com/oracle/coherence-go-client/v2/internal/jsonresult"
 )
 
 const (
 	jsonSerializationPrefix = 21
 )
 
-var (
-	_           Serializer[string] = JSONSerializer[string]{"json"}
-	conversions                    = [2]string{"\"@class\":\"math.BigDec\",", "\"@class\":\"math.BigInt\","}
-)
-
-// mathValue is used to extract the value of math.BigDec or math.BigInt.
-type mathValue[T any] struct {
-	Value T `json:"value"`
-}
+var _ Serializer[string] = JSONSerializer[string]{"json"}
 
 // Serializer defines how to serialize/ de-serialize objects.
 type Serializer[T any] interface {
@@ -115,52 +108,37 @@ func (s JSONSerializer[T]) Serialize(object T) ([]byte, error) {
 
 // Deserialize deserialized an object and returns the correct type of T.
 func (s JSONSerializer[T]) Deserialize(data []byte) (*T, error) {
-	var (
-		finalData   []byte
-		finalResult T
-		err         error
-		zeroValue   T
-	)
+	return decodeJSON[T](data, false)
+}
+
+// Aggregate lists contain typed math envelopes at arbitrary nesting levels.
+// Keep ordinary JSON values on the caller's original decoding path.
+func decodeJSON[T any](data []byte, aggregate bool) (*T, error) {
 	if len(data) == 0 {
 		return nil, nil
 	}
-
-	if data[0] == jsonSerializationPrefix {
-		// ensure we return the correct type of instance based upon the generic type
-		finalResult = *new(T)
-		finalData = append(finalData, data[1:]...)
-		if string(finalData) == "null" {
-			return nil, nil
-		}
-
-		// check for deserialization of math.BigDec or math.BigInt
-		finalDataString := string(finalData)
-		converted := false
-		for _, v := range conversions {
-			// if the serialized data contains the conversions then just remove them as the
-			// serializer will sort them out
-			if strings.Contains(finalDataString, v) {
-				finalData = []byte(strings.Replace(finalDataString, v, "", 1))
-				converted = true
-			}
-		}
-
-		if converted {
-			// JSON is in format of "value":"19.50000000" rather than just the "19.50000000"
-			// so retrieve the string value
-			var result mathValue[T]
-			if err = json.Unmarshal(finalData, &result); err != nil {
-				return nil, err
-			}
-			finalResult = result.Value
-			return &finalResult, nil
-		}
-
-		err = json.Unmarshal(finalData, &finalResult)
-		return &finalResult, err
+	var v T
+	if data[0] != jsonSerializationPrefix {
+		return &v, fmt.Errorf("invalid serialization prefix %v", data[0])
 	}
-
-	return &zeroValue, fmt.Errorf("invalid serialization prefix %v", data[0])
+	raw := data[1:]
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, nil
+	}
+	if aggregate {
+		if err := jsonresult.Decode(raw, &v); err != nil {
+			return nil, err
+		}
+	} else {
+		scalar, err := jsonresult.Scalar(raw)
+		if err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal(scalar, &v); err != nil {
+			return nil, err
+		}
+	}
+	return &v, nil
 }
 
 // Format returns the format used for the serializer.

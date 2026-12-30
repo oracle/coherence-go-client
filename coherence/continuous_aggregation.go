@@ -75,7 +75,7 @@ func (c *ContinuousAggregation[K, V, R]) Query(ctx context.Context) (*R, error) 
 	if c.bc.format == "pof" {
 		return aggregators.DecodePOFResult(c.result, c.bc.session.pofCodec, data)
 	}
-	return sessionSerializer[R](c.bc.session).Deserialize(data)
+	return decodeJSON[R](data, true)
 }
 
 // A continuous definition is cache-scoped, not a stream subscription.

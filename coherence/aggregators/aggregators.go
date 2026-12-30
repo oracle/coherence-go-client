@@ -19,7 +19,7 @@ import (
 const (
 	aggregatorBasePackage = "aggregator."
 
-	compositeAggregatorType = aggregatorBasePackage + "compositeAggregator"
+	compositeAggregatorType = aggregatorBasePackage + "CompositeAggregator"
 	averageAggregatorType   = aggregatorBasePackage + "BigDecimalAverage"
 	maxAggregatorType       = aggregatorBasePackage + "ComparableMax"
 	minAggregatorType       = aggregatorBasePackage + "ComparableMin"
@@ -47,7 +47,7 @@ const (
 
 // Aggregator acts as a common interface for all Aggregators.
 type Aggregator[R any] interface {
-	// AndThen performs an additional aggregation step.
+	// AndThen cannot represent a list as a single R. Use Composite instead.
 	AndThen(next Aggregator[R]) Aggregator[R]
 }
 
@@ -107,6 +107,11 @@ type averageAggregator[E any] struct {
 type compositeAggregator[R any] struct {
 	*abstractAggregator[R]
 	Aggregators []Aggregator[R] `json:"aggregators,omitempty"`
+}
+
+// MarshalJSON rejects a list reply where the legacy method promises one R.
+func (*compositeAggregator[R]) MarshalJSON() ([]byte, error) {
+	return nil, fmt.Errorf("AndThen cannot represent a result list as one value: use aggregators.Composite")
 }
 
 // Composite collects heterogeneous results in constructor order. Each argument

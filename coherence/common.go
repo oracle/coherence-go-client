@@ -771,14 +771,14 @@ func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClien
 		defer cancel()
 	}
 	var (
-		err              = bc.ensureClientConnectionContext(newCtx)
-		binKeys          = make([][]byte, 0)
-		binFilter        = make([]byte, 0)
-		binAggregator    []byte
-		result           *wrapperspb.BytesValue
-		resultSerializer = sessionSerializer[R](bc.session)
-		zeroValue        *R
-		keysLen          = len(keys)
+		err           = bc.ensureClientConnectionContext(newCtx)
+		binKeys       = make([][]byte, 0)
+		binFilter     = make([]byte, 0)
+		binAggregator []byte
+		result        *wrapperspb.BytesValue
+
+		zeroValue *R
+		keysLen   = len(keys)
 	)
 	if err != nil {
 		return zeroValue, err
@@ -823,7 +823,7 @@ func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClien
 	if bc.format == "pof" {
 		return aggregators.DecodePOFResult(aggr, bc.session.pofCodec, result.Value)
 	}
-	return resultSerializer.Deserialize(result.Value)
+	return decodeJSON[R](result.Value, true)
 }
 
 func ensureKeysOrFilterGrpcV1(binKeys [][]byte, binFilter []byte) *pb1.KeysOrFilter {
