@@ -1,0 +1,219 @@
+/*
+ * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+package coherence
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	pb "github.com/oracle/coherence-go-client/v2/proto"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/types/known/emptypb"
+)
+
+type batchCall struct {
+	ctx    context.Context
+	req    *pb.PutAllRequest
+	result chan error
+}
+type writeProxy struct {
+	bulkClient
+	puts chan batchCall
+}
+
+func (p *writeProxy) PutAll(ctx context.Context, req *pb.PutAllRequest, _ ...grpc.CallOption) (*emptypb.Empty, error) {
+	call := batchCall{ctx, req, make(chan error, 1)}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case p.puts <- call:
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case err := <-call.result:
+		return &emptypb.Empty{}, err
+	}
+}
+
+func writeFixture(t *testing.T, size int, delay time.Duration) (*WriteBundler[string, int], *writeProxy) {
+	t.Helper()
+	s, _ := newListenerSession(t, "v0", false)
+	m, err := GetNamedMap[string, int](s, "writes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bc := m.getBaseClient()
+	proxy := &writeProxy{bulkClient{&nearTestClient{NamedCacheServiceClient: bc.client, bulk: make(chan *nearTestRows, 2)}}, make(chan batchCall, 2)}
+	bc.client = proxy
+	b, err := NewWriteBundler(m, size, delay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.Close)
+	return b, proxy
+}
+func asyncWrite(fn func() error) <-chan error {
+	done := make(chan error, 1)
+	go func() { done <- fn() }()
+	return done
+}
+
+func TestWriteBundleExpiryAndCancellation(t *testing.T) {
+	b, p := writeFixture(t, 2, time.Hour)
+	b.bc.cacheOpts.DefaultExpiry = 1500 * time.Millisecond
+	if err := b.PutWithExpiry(t.Context(), "a", 1, time.Nanosecond); err == nil {
+		t.Fatal("invalid expiry was sent")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	first := asyncWrite(func() error { return b.Put(ctx, "a", 1) })
+	second := asyncWrite(func() error { return b.Put(t.Context(), "b", 2) })
+	batch := receiveListener(t, p.puts)
+	if batch.req.GetTtl() != 1500 || len(batch.req.Entry) != 2 {
+		t.Fatal(batch.req)
+	}
+	cancel()
+	if !errors.Is(receiveListener(t, first), context.Canceled) || batch.ctx.Err() != nil {
+		t.Fatal("cancellation affected another write")
+	}
+	batch.result <- nil
+	if err := receiveListener(t, second); err != nil {
+		t.Fatal(err)
+	}
+	private := metadata.AppendToOutgoingContext(t.Context(), "x-test", "only")
+	single := asyncWrite(func() error { return b.PutWithExpiry(private, "c", 3, ExpiryNever) })
+	call := receiveListener(t, p.puts)
+	headers, _ := metadata.FromOutgoingContext(call.ctx)
+	if len(call.req.Entry) != 1 || call.req.GetTtl() != -1 || len(headers.Get("x-test")) != 1 {
+		t.Fatal(call.req, headers)
+	}
+	call.result <- nil
+	if err := receiveListener(t, single); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWriteBundleOrderAndExpiry(t *testing.T) {
+	b, p := writeFixture(t, 3, 20*time.Millisecond)
+	// Unbuffered admission fixes submission order without sleeps.
+	queue := func(id string, ttl time.Duration) *bundleWrite {
+		r := &bundleWrite{ctx: t.Context(), entry: bundledRow(id, "1"), identity: id, done: make(chan error, 1), ttl: ttl}
+		b.incoming <- r
+		return r
+	}
+	a := queue(`"key"`, 0)
+	again := queue(`"key"`, 0)
+	first := receiveListener(t, p.puts)
+	if len(first.req.Entry) != 1 {
+		t.Fatal("duplicate key in same request")
+	}
+	first.result <- nil
+	if err := receiveListener(t, a.done); err != nil {
+		t.Fatal(err)
+	}
+	other := asyncWrite(func() error { return b.PutWithExpiry(t.Context(), "other", 3, time.Second) })
+	second := receiveListener(t, p.puts)
+	if len(second.req.Entry) != 1 || second.req.GetTtl() != 0 || string(second.req.Entry[0].Key) != "\x15\"key\"" {
+		t.Fatal(second.req)
+	}
+	second.result <- nil
+	if err := receiveListener(t, again.done); err != nil {
+		t.Fatal(err)
+	}
+	third := receiveListener(t, p.puts)
+	if len(third.req.Entry) != 1 || third.req.GetTtl() != 1000 {
+		t.Fatal(third.req)
+	}
+	third.result <- nil
+	if err := receiveListener(t, other); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWriteBundleStopsOnUncertainResult(t *testing.T) {
+	b, p := writeFixture(t, 2, time.Hour)
+	x := asyncWrite(func() error { return b.Remove(t.Context(), "x") })
+	y := asyncWrite(func() error { return b.Remove(t.Context(), "y") })
+	call := receiveListener(t, p.bulk)
+	if len(call.keys) != 2 {
+		t.Fatal(call.keys)
+	}
+	call.rows <- bundledRow(`"x"`, `[true,null]`)
+	close(call.rows)
+	for _, ch := range []<-chan error{x, y} {
+		if err := receiveListener(t, ch); err == nil {
+			t.Fatal("partial mutation reported success")
+		}
+	}
+	if err := b.Put(t.Context(), "x", 2); !errors.Is(err, ErrWriteBundlerClosed) {
+		t.Fatal(err)
+	}
+	if len(p.bulk) != 0 || len(p.puts) != 0 {
+		t.Fatal("unexpected mutation replay")
+	}
+}
+
+func TestWriteBundleCloseAndPrecancel(t *testing.T) {
+	b, p := writeFixture(t, 1, time.Hour)
+	canceled, stop := context.WithCancel(t.Context())
+	stop()
+	if !errors.Is(b.Put(canceled, "bad", 1), context.Canceled) {
+		t.Fatal("pre-canceled request")
+	}
+	pending := asyncWrite(func() error { return b.Put(t.Context(), "good", 7) })
+	call := receiveListener(t, p.puts)
+	if len(call.req.Entry) != 1 || string(call.req.Entry[0].Value) != "\x157" {
+		t.Fatal(call.req)
+	}
+	b.Close()
+	b.Close()
+	receiveListener(t, call.ctx.Done())
+	if err := receiveListener(t, pending); !errors.Is(err, ErrWriteBundlerClosed) {
+		t.Fatal(err)
+	}
+	if !b.bc.listenerActive() {
+		t.Fatal("worker released source")
+	}
+}
+
+type cancelOnFence struct {
+	nearInvalidator
+	cancel context.CancelFunc
+}
+
+func (f cancelOnFence) beginNearWrite(_ [][]byte) func() {
+	f.cancel()
+	return func() {}
+}
+
+func TestWriteBundleRechecksCallersAfterFencing(t *testing.T) {
+	b, p := writeFixture(t, 2, time.Hour)
+	s := b.bc.session
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s.clientMutex.Lock()
+	s.caches[b.bc.name] = cancelOnFence{cancel: cancel}
+	s.clientMutex.Unlock()
+	defer func() {
+		s.clientMutex.Lock()
+		delete(s.caches, b.bc.name)
+		s.clientMutex.Unlock()
+	}()
+	x := asyncWrite(func() error { return b.Put(ctx, "x", 1) })
+	y := asyncWrite(func() error { return b.Put(t.Context(), "y", 2) })
+	batch := receiveListener(t, p.puts)
+	if len(batch.req.Entry) != 1 || string(batch.req.Entry[0].Key) != "\x15\"y\"" {
+		t.Fatal(batch.req)
+	}
+	batch.result <- nil
+	if !errors.Is(receiveListener(t, x), context.Canceled) || receiveListener(t, y) != nil {
+		t.Fatal("unexpected outcome after fence")
+	}
+}

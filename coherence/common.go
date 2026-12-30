@@ -1090,23 +1090,8 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 		}
 		defer targets.fence(keys...)()
 	}
-	if bc.session.GetProtocolVersion() > 0 {
-		v1Entries := make([]*pb1.BinaryKeyAndValue, counterPutAll)
-		for k, v := range e {
-			v1Entries[k] = &pb1.BinaryKeyAndValue{Key: v.Key, Value: v.Value}
-		}
-
-		err = bc.session.v1StreamManagerCache.putAll(newCtx, bc.name, v1Entries, ttl)
-		if err != nil {
-			return err
-		}
-	} else {
-		putAllRequest := pb.PutAllRequest{Entry: e, Ttl: ttl.Milliseconds(), Cache: bc.name, Format: bc.format, Scope: bc.sessionOpts.Scope}
-
-		_, err = bc.client.PutAll(newCtx, &putAllRequest)
-		if err != nil {
-			return err
-		}
+	if err = bc.putAllEncoded(newCtx, e, ttl); err != nil {
+		return err
 	}
 
 	// if we have near cache and the entry exists then update (gRPC v0)
@@ -1116,6 +1101,19 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 	}
 
 	return nil
+}
+
+// putAllEncoded sends already validated, fenced entries in one request.
+func (bc *baseClient[K, V]) putAllEncoded(ctx context.Context, e []*pb.Entry, ttl time.Duration) error {
+	if bc.session.GetProtocolVersion() > 0 {
+		entries := make([]*pb1.BinaryKeyAndValue, len(e))
+		for i, row := range e {
+			entries[i] = &pb1.BinaryKeyAndValue{Key: row.Key, Value: row.Value}
+		}
+		return bc.session.v1StreamManagerCache.putAll(ctx, bc.name, entries, ttl)
+	}
+	_, err := bc.client.PutAll(ctx, &pb.PutAllRequest{Entry: e, Ttl: ttl.Milliseconds(), Cache: bc.name, Format: bc.format, Scope: bc.sessionOpts.Scope})
+	return err
 }
 
 // executePutIfAbsent executes the PutIfAbsent operation against a baseClient.
