@@ -109,9 +109,10 @@ type NamedMap[K comparable, V any] interface {
 	// Get returns the value to which the specified key is mapped. V will be nil if there was no previous value.
 	Get(ctx context.Context, key K) (*V, error)
 
-	// GetAll returns a channel from which entries satisfying the specified filter can be obtained.
-	// Each entry in the channel is of type *[StreamedEntry] which wraps an error and the result.
-	// As always, the result must be accessed (and will be valid) only of the error is nil.
+	// GetAll streams present entries for the supplied keys in unspecified order.
+	// Repeated JSON keys are requested once. Duplicate POF frames are rejected.
+	// Check each [StreamedEntry].Err before using the entry. A terminal error
+	// can follow valid rows. Failed batches do not populate the near cache.
 	GetAll(ctx context.Context, keys []K) <-chan *StreamedEntry[K, V]
 
 	// GetOrDefault will return the value mapped to the specified key,

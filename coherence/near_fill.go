@@ -158,24 +158,58 @@ type nearBatch[K comparable, V any] struct {
 	fills   map[K]*nearFill[V]
 }
 
+// jsonReadKeys returns one frame per distinct key, even when bypassing
+// the front. Use the same Go key an incoming event would decode for hits
+// and fills. A nil local slice means the batch must bypass the front.
+func (bc *baseClient[K, V]) jsonReadKeys(keys []K, cache bool) ([]K, [][]byte, error) {
+	seen := make(encodedKeySet, len(keys))
+	frames := make([][]byte, 0, len(keys))
+	var local []K
+	if cache {
+		local = make([]K, 0, len(keys))
+	}
+	for _, key := range keys {
+		frame, err := bc.keySerializer.Serialize(key)
+		if err != nil {
+			return nil, nil, err
+		}
+		if _, ok := seen[string(frame)]; ok {
+			continue
+		}
+		seen[string(frame)] = struct{}{}
+		frames = append(frames, frame)
+		if local == nil {
+			continue
+		}
+		if reflect.TypeFor[K]().Kind() == reflect.Interface {
+			// An int and a float64 can address the same JSON number.
+			decoded, err := bc.keySerializer.Deserialize(frame)
+			if err != nil {
+				return nil, nil, err
+			}
+			key = *decoded
+		} else if !bc.stableNearKey(key) {
+			local = nil
+			continue
+		}
+		local = append(local, key)
+	}
+	return local, frames, nil
+}
+
 func (bc *baseClient[K, V]) prepareNearBatch(stream *listenerStream, keys []K) (nearBatch[K, V], [][]byte, error) {
 	var batch nearBatch[K, V]
+	// Validate the whole batch before consulting a front. POF rejects
+	// repeated frames, while JSON reads coalesce by encoded identity.
 	var frames [][]byte
 	var err error
-	// Validate the entire POF request before any lookup. A hit must not
-	// hide duplicate wire keys or allow an unsupported key to alias a row.
-	if stream == nil || bc.format == "pof" {
+	if bc.format == "pof" {
 		frames, err = serializeKeys(bc.keySerializer, keys)
-		if stream == nil || err != nil {
-			return batch, frames, err
-		}
 	} else {
-		for _, key := range keys {
-			if !bc.stableNearKey(key) {
-				frames, err = serializeKeys(bc.keySerializer, keys)
-				return batch, frames, err
-			}
-		}
+		keys, frames, err = bc.jsonReadKeys(keys, stream != nil)
+	}
+	if err != nil || stream == nil || keys == nil {
+		return batch, frames, err
 	}
 	batch.hits = make(map[K]*V)
 	batch.pending = make(map[K]*nearFill[V])
@@ -196,15 +230,7 @@ func (bc *baseClient[K, V]) prepareNearBatch(stream *listenerStream, keys []K) (
 			batch.fills[key] = fill
 		}
 		batch.pending[key] = fill
-		if frames != nil {
-			misses = append(misses, frames[i])
-		} else {
-			frame, err := bc.keySerializer.Serialize(key)
-			if err != nil {
-				return batch, nil, err
-			}
-			misses = append(misses, frame)
-		}
+		misses = append(misses, frames[i])
 	}
 	return batch, misses, nil
 }

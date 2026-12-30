@@ -20,6 +20,22 @@ discards resident data when it cannot identify the key to invalidate.
 Use a matching key type to read the cache again. Ordinary JSON values
 retain their existing conversions.
 
+For JSON bulk reads, `GetAll` requests each encoded key once and omits
+missing entries. For example, `int32(1)` and `int64(1)` in an `[]any`
+address one JSON number, distinct from `true` and `"1"`. Use a concrete
+comparable struct for object keys. The dynamic `any` decoder supports
+scalar keys. A key mapping that drops an identifying field, even through
+a custom marshaler, can fail before dispatch.
+
+`PutAll`, `InvokeAllKeys`, `AggregateKeys`, `InKeySet` and embedded
+processor maps reject duplicate JSON targets. Check for collisions before
+building a Go map if Go equality might already have combined two inputs.
+A server may omit a result. A repeated or unrequested result key ends a
+keyed stream with `ErrInvalidJSONKey`. Filtered `InvokeAll` also rejects
+repeated keys. Rows already delivered remain visible. A failed `GetAll`
+does not warm the near cache, and `NearReader.GetAll` returns no partial
+batch. An error after dispatch does not imply a processor rolled back.
+
 **Mixed serializers can erase key identity before Go sees it.** A POF
 Integer(1) and Long(1) can both reach a JSON client as the same bytes
 (`15 31` in hex). With only the Long present, a JSON lookup for 1 can

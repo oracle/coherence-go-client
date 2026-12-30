@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
+	"github.com/oracle/coherence-go-client/v2/internal/jsonkey"
 )
 
 const (
@@ -545,6 +546,22 @@ type inKeySetFilter struct {
 	Keys []any `json:"keys"`
 }
 
+func (f *inKeySetFilter) MarshalJSON() ([]byte, error) {
+	seen := make(jsonkey.Set, len(f.Keys))
+	keys := make([]json.RawMessage, len(f.Keys))
+	for i, k := range f.Keys {
+		raw, err := seen.Add(k)
+		if err != nil {
+			return nil, err
+		}
+		keys[i] = raw
+	}
+	return json.Marshal(struct {
+		*singleFilterHolder
+		Keys []json.RawMessage `json:"keys"`
+	}{f.singleFilterHolder, keys})
+}
+
 // InKeySet restricts a query to the supplied keys and the original predicate.
 // Use it as the outermost filter. An empty key set matches no entries.
 // It is not a listener filter.
@@ -641,8 +658,12 @@ func (f *keyAssociatedFilter) MarshalJSON() ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("invalid JSON anchor key %T", f.HostKey)
 	}
+	raw, err := jsonkey.Marshal(f.HostKey)
+	if err != nil {
+		return nil, err
+	}
 	type wire keyAssociatedFilter
-	return json.Marshal((*wire)(f))
+	return json.Marshal(wire{singleFilterHolder: f.singleFilterHolder, HostKey: raw})
 }
 
 type lessEqualsFilter[V comparable] struct {
