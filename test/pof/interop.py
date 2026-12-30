@@ -21,6 +21,17 @@ HERE = Path(__file__).resolve().parent
 JAVA = HERE.parents[1] / "java/coherence-go-test/conformance"
 
 
+# These ConverterMap classes reproduced oracle/coherence#255. Only the
+# v1 multi-entry Binary writes to Java storage are excluded on them.
+# Unknown classes and the standalone qualification always run strictly.
+CONVERTER_MAP = "com/tangosol/util/ConverterCollections$ConverterMap.class"
+AFFECTED_BINARY_PUT_ALL = {
+    "fe775c9ba2bcab41ecc6e0abe73fff18559028bbceb9caebf7df7b3d8e40a68e",  # 14.1.2-0-10
+    "6296708b700656d648bb17a204a3fb57032bb7aa4317d6f2212ad1d140650123",  # 15.1.1-0-6
+    "197f08ba11ae711433c10fa5170d57ee5196071d4b0cb801993ab87840c8d1c3",  # 26.1, 26.10, 27.01 build 82
+}
+
+
 def verify_fixture(live):
     pin = json.loads((JAVA / "fixture.json").read_text())
     manifest = (live.parent / "pof/manifest.json").read_bytes()
@@ -65,6 +76,8 @@ def main():
     parser.add_argument("--driver", type=Path, help="also run the S2 Java, Go and raw Go measurements")
     parser.add_argument("--ce", help="expected CE version")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--binary-put-all-only", action="store_true",
+                      help="strictly check Binary PutAll on both stores, including known affected builds")
     mode.add_argument("--balanced-only", action="store_true", help="exercise indexes on two settled primary owners")
     mode.add_argument("--transfer-only", action="store_true", help="exercise ordered indexes across a storage join")
     parser.add_argument("--strict-index", action="store_true", help="require full index usage even on known #244 builds")
@@ -121,6 +134,21 @@ def main():
         test = args.test_binary or root / "pof.test"
         if not args.test_binary:
             subprocess.run(["go", "test", "-race", "-c", "-o", test, "."], cwd=HERE, check=True)
+        with zipfile.ZipFile(cores[0]) as jar:
+            converter = hashlib.sha256(jar.read(CONVERTER_MAP)).hexdigest()
+        print(f"ConverterMap SHA256 {converter}", file=sys.stderr)
+        if args.binary_put_all_only:
+            cp = s2.compile_fixture(deps, temp)
+            with s2.cluster(cp) as (_, _, port):
+                env = dict(os.environ, GO_POF_TEST_ADDRESS=f"{s2.HOST}:{port}",
+                           GO_POF_TEST_PROTOCOL=args.protocol, GO_POF_KNOWN_255="0")
+                result = subprocess.run([test, "-test.v", "-test.run=^TestLiveBinaryPutAll$", "-test.timeout=1m"],
+                                        env=env, text=True, stdout=subprocess.PIPE, check=False)
+                print(result.stdout, end="", flush=True)
+                result.check_returncode()
+                if "--- PASS: TestLiveBinaryPutAll " not in result.stdout or "--- SKIP:" in result.stdout:
+                    raise RuntimeError("Missing strict Binary PutAll checks")
+            return
         if args.transfer_only or args.balanced_only:
             from balanced import run_balanced
             from transfer import run_transfer
@@ -204,10 +232,11 @@ def main():
                     "950fbb199e28988059bf3fa1fdf4e88bb5d47fd09b3b5f84cbbc19e91de869a0",  # published 78, 82
                 }:
                     env["GO_POF_VERIFIED_EXPIRY"] = member
+            env["GO_POF_KNOWN_255"] = "1" if converter in AFFECTED_BINARY_PUT_ALL else "0"
             env["GO_CONTINUOUS"] = "1" if continuous else "0"
             if sorted_results:
                 env["GO_POF_TEST_SORTED"] = "1"
-            required = {"TestLiveBundledReads", "TestLivePOF", "TestLiveRawValues", "TestJavaSnapshotBarrier", "TestJavaKeyExchange",
+            required = {"TestLiveBinaryPutAll", "TestLiveBundledReads", "TestLivePOF", "TestLiveRawValues", "TestJavaSnapshotBarrier", "TestJavaKeyExchange",
                         "TestJavaAccountExample", "TestLivePOFEvolution", "TestLivePortableHierarchy", "TestLivePOFExpiry", "TestLiveCacheExpiry",
                         "TestLiveWritableViews", "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLivePathControls",
                         "TestLiveKeyIdentity", "TestLiveLike", "TestLivePrimitiveTypes", "TestLiveTaggedContainers",
