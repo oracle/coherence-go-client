@@ -10,6 +10,7 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -43,6 +44,7 @@ func TestOpaqueJavaEdits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	typed := typedOpaqueEdits(t)
 	var edits []string
 	checkFrames(t, opaqueFrames, "06dec579758fb9216fdc7f444a4a34e6b6c2b8850a042716cbd16b85affe52f9", func(kind string, data []byte) {
 		input := bytes.Clone(data)
@@ -95,6 +97,7 @@ func TestOpaqueJavaEdits(t *testing.T) {
 				t.Fatalf("lost Decimal128 width or scale: %x", decimal.Bytes())
 			}
 		}
+		typed(kind, data, after)
 		edits = append(edits, hex.EncodeToString(after))
 	})
 	if len(edits) != 10 {
@@ -110,4 +113,50 @@ func opaqueField(t *testing.T, raw pof.RawValue, path ...int32) pof.RawValue {
 		t.Fatalf("missing %v: %v", path, err)
 	}
 	return field
+}
+
+// The new reader knows property 3. All controls except RawQuad have
+// typed forms. Require the same edited bytes as the old reader and Java.
+func typedOpaqueEdits(t *testing.T) func(string, []byte, []byte) {
+	t.Helper()
+	type item struct{ Value string }
+	type holder struct {
+		Label string
+		Tail  any
+	}
+	var registry pof.Registry
+	if err := pof.Register(&registry, 10012, 0, func(w *pof.Writer, x item) { w.Write(0, x.Value) }, func(r *pof.Reader) item { return item{pof.Read[string](r, 0)} }); err != nil {
+		t.Fatal(err)
+	}
+	if err := pof.Register(&registry, 10013, 0, func(w *pof.Writer, x holder) { w.Write(0, x.Label); w.WriteObject(3, x.Tail) }, func(r *pof.Reader) holder { return holder{pof.Read[string](r, 0), pof.Read[any](r, 3)} }); err != nil {
+		t.Fatal(err)
+	}
+	codec := pof.NewSerializer[holder](pof.NewCodec(&registry))
+	return func(kind string, original, edited []byte) {
+		t.Helper()
+		h, err := codec.Deserialize(original)
+		if kind == "quad" {
+			if !errors.Is(err, pof.ErrUnsupported) {
+				t.Fatalf("expected opaque RawQuad: %v", err)
+			}
+			return
+		}
+		if err != nil || h == nil || h.Label != kind {
+			t.Fatalf("%s: %v", kind, err)
+		}
+		if same, err := codec.Serialize(*h); err != nil || !bytes.Equal(same, original) {
+			t.Fatalf("%s: typed round trip: %x %v", kind, same, err)
+		}
+		h.Label = "edited"
+		if b, err := codec.Serialize(*h); err != nil || !bytes.Equal(b, edited) {
+			t.Fatalf("%s: typed edit %x: %v", kind, b, err)
+		}
+		if kind == "mapping" {
+			m := h.Tail.(pof.UniformMap)
+			d := m.Entries[0].Value.(pof.BigDecimal)
+			if m.KeyType != 10012 || m.ValueType != pof.UniformDecimal128 || m.Entries[0].Key != (item{"B"}) || d.Bits != 128 || d.Scale != 2 || d.Unscaled != pof.BigIntegerOf(125) {
+				t.Fatalf("map %+v", m)
+			}
+		}
+	}
 }

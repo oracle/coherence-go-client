@@ -37,11 +37,13 @@ func (f decimalFormat) fits(n *big.Int, scale int32) bool {
 	return scale >= 1-f.maxScale && scale <= f.maxScale && len(magnitude.Abs(n).Text(10)) <= f.digits
 }
 
-func (w *writer) decimal(d BigDecimal) error {
+func (w *writer) decimal(d BigDecimal, declared UniformType) error {
 	n := d.Unscaled.BigInt()
 	for _, f := range decimalFormats {
-		if (d.Bits == 0 || d.Bits == f.bits) && f.fits(n, d.Scale) {
-			w.packed(int64(f.tag))
+		if (declared == 0 || int32(declared) == f.tag) && (d.Bits == 0 || d.Bits == f.bits) && f.fits(n, d.Scale) {
+			if declared == 0 {
+				w.packed(int64(f.tag))
+			}
 			w.packedInteger(n)
 			w.packed(int64(d.Scale))
 			return nil

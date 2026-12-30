@@ -6,6 +6,8 @@
 
 package pof
 
+import "fmt"
+
 func writeSequence[T any](w *writer, tag int32, typ UniformType, values []T, depth int) error {
 	if len(values) > w.remaining {
 		return errLimit
@@ -92,7 +94,7 @@ func (w *writer) mapping(keyType, valueType UniformType, entries Map, depth int)
 		if err := w.element(pair.Key, depth+1, keyType); err != nil {
 			return err
 		}
-		if err := seen.add(pair.Key, w.data[start:]); err != nil {
+		if err := seen.addDeclared(keyType, pair.Key, w.data[start:]); err != nil {
 			return err
 		}
 		if err := w.element(pair.Value, depth+1, valueType); err != nil {
@@ -179,21 +181,7 @@ func (r *reader) sparse(tag int32, depth int) (any, error) {
 }
 
 func (r *reader) mapping(tag int32, depth int) (any, error) {
-	var keyType, valueType UniformType
-	var err error
-	if tag != tMap {
-		keyType, err = r.declaration()
-		if err != nil {
-			return nil, err
-		}
-	}
-	if tag == tUniformMap {
-		valueType, err = r.declaration()
-		if err != nil {
-			return nil, err
-		}
-	}
-	n, err := r.count(2)
+	keyType, valueType, n, err := r.mapHeader(tag)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +202,7 @@ func (r *reader) mapping(tag int32, depth int) (any, error) {
 			return nil, err
 		}
 		if seen != nil {
-			if err = seen.add(key, start[:len(start)-len(r.data)]); err != nil {
+			if err = seen.addDeclared(keyType, key, start[:len(start)-len(r.data)]); err != nil {
 				return nil, err
 			}
 		}
@@ -233,4 +221,33 @@ func (r *reader) mapping(tag int32, depth int) (any, error) {
 		return entries, nil
 	}
 	return UniformMap{keyType, valueType, entries}, nil
+}
+
+// Declared slots already enforce their exact type. Identify duplicate keys
+// by encoded payload, including for records with non-comparable Go fields.
+func (seen mapKeys) addDeclared(typ UniformType, key any, frame []byte) error {
+	if typ >= 1000 || typ.decimal() {
+		return seen.addFrame(frame)
+	}
+	return seen.add(key, frame)
+}
+
+func (r *reader) mapHeader(tag int32) (keyType, valueType UniformType, n int, err error) {
+	switch tag {
+	case tMap:
+	case tUniformKeysMap, tUniformMap:
+		if keyType, err = r.declaration(); err != nil {
+			return
+		}
+		if tag == tUniformMap {
+			if valueType, err = r.declaration(); err != nil {
+				return
+			}
+		}
+	default:
+		err = fmt.Errorf("%w: expected a POF map", ErrUnsupported)
+		return
+	}
+	n, err = r.count(2)
+	return
 }

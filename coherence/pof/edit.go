@@ -21,11 +21,15 @@ func (v RawValue) Property(path ...int32) (RawValue, bool, error) {
 	if err != nil || !field.present() {
 		return RawValue{}, false, err
 	}
+	return v.slot(field), true, nil
+}
+
+func (v RawValue) slot(field propertySpan) RawValue {
 	frame := []byte{fmtExt}
 	if field.typ != 0 {
 		frame = appendPacked(frame, int64(field.typ))
 	}
-	return RawValue{frame: append(frame, v.frame[field.value:field.end]...)}, true, nil
+	return RawValue{frame: append(frame, v.frame[field.value:field.end]...)}
 }
 
 // WithProperty returns a new frame with the selected property or element
@@ -39,6 +43,10 @@ func (v RawValue) WithProperty(replacement *RawValue, path ...int32) (RawValue, 
 	if err != nil {
 		return RawValue{}, err
 	}
+	return v.replace(field, replacement, path[len(path)-1])
+}
+
+func (v RawValue) replace(field propertySpan, replacement *RawValue, position int32) (RawValue, error) {
 	var data []byte
 	if replacement != nil {
 		if len(replacement.frame) < 2 {
@@ -60,7 +68,7 @@ func (v RawValue) WithProperty(replacement *RawValue, path ...int32) (RawValue, 
 	}
 	var index []byte
 	if replacement != nil && field.indexed {
-		index = appendPacked(nil, int64(path[len(path)-1]))
+		index = appendPacked(nil, int64(position))
 	}
 	n := len(v.frame) - (field.end - field.start) + len(index) + len(data)
 	if n > maxBytes+1 {
@@ -73,7 +81,7 @@ func (v RawValue) WithProperty(replacement *RawValue, path ...int32) (RawValue, 
 	frame = append(frame, v.frame[field.end:]...)
 	// A valid property frame and a valid containing record can exceed the
 	// depth or item budget when combined. Validate the full result once.
-	if _, err = readRoot(frame[1:], nil, true); err != nil {
+	if _, err := readRoot(frame[1:], nil, true); err != nil {
 		return RawValue{}, err
 	}
 	return RawValue{frame: frame}, nil

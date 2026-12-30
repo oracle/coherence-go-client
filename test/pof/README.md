@@ -1024,7 +1024,14 @@ rows := pof.UniformMap{
   `UniformCharacter`, `UniformOctet`, `UniformShort`, `UniformInteger`,
   `UniformLong`, `UniformBigInteger`, `UniformFloat`, `UniformDouble`,
   `UniformString` and `UniformBinary` from package `pof`.
-* Use `pof.UniformArray` for String, Binary and BigInteger arrays. For
+* Uniform collections, arrays, sparse arrays and maps can declare
+  `pof.UniformType(10012)` for an application record. A session requires
+  an explicit matching registration, even for an empty container.
+  Data-only `pof.Encode` and `pof.Decode` use `pof.UserType` instead.
+  `UniformDecimal32`, `UniformDecimal64` and `UniformDecimal128` take
+  `pof.BigDecimal`. Zero Bits adopts the declaration. An explicit width
+  must agree with it. Oversized coefficients and scales are rejected.
+* Use `pof.UniformArray` also for String, Binary and BigInteger arrays. For
   primitive declarations use the corresponding Go slice. Java uniform
   Integer[] and int[] have the same wire representation.
 * Set `SparseArray.ElementType` to declare uniform entries. Leave it zero
@@ -1054,10 +1061,25 @@ the second record in property 3. Replacing a whole element requires
 the same record type ID. Map keys are checked for duplicate encodings
 in uniform maps. Application equality is outside this structural check.
 
-These additions apply to opaque frames and unknown fields. The typed
-uniform constructors, cache key types and reference graph grammar keep
-their existing limits. [Java controls](OpaqueFixtures.java) check ten
-[Go edits](opaque_test.go) against independent complete record images.
+[Java controls](OpaqueFixtures.java) check ten [Go edits](opaque_test.go)
+against independently serialized records. Nine have a typed equivalent.
+RawQuad stays opaque. The new declarations apply to values. Cache key
+eligibility and reference graph grammar are unchanged.
+
+### Editing an existing map value
+
+Use `frame.MapValue(key)` with a standalone `pof.RawValue` key. Matching
+uses exact POF bytes, including numeric type, decimal scale and record
+version. A mapped null is present. A second identical match is ambiguous
+and fails. To change a nested map, obtain its frame with `Property`, edit
+that frame with `WithMapValue(key, replacement)`, then put the updated
+frame back with `WithProperty`. Declared slots require their original
+tag and width. Insertions, removals and key changes are outside this API.
+
+Edits return complete, revalidated frames. Unlike the .NET PofValue
+change extraction API, Go does not produce a delta to apply to another
+binary value. No edit traverses reference identities or infers Java
+object equality. The enclosing depth, item and byte limits still apply.
 
 ### Indexed records without a registry
 
