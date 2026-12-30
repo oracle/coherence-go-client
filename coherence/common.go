@@ -823,7 +823,14 @@ func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClien
 	if bc.format == "pof" {
 		return aggregators.DecodePOFResult(aggr, bc.session.pofCodec, result.Value)
 	}
-	return decodeJSON[R](result.Value, true)
+	decoded, err := decodeJSON[R](result.Value, true)
+	if err != nil || decoded == nil {
+		return nil, err
+	}
+	if err = aggregators.ValidateJSONResult(aggr, result.Value[1:], *decoded); err != nil {
+		return nil, err
+	}
+	return decoded, nil
 }
 
 func ensureKeysOrFilterGrpcV1(binKeys [][]byte, binFilter []byte) *pb1.KeysOrFilter {

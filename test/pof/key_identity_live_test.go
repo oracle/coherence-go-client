@@ -232,6 +232,11 @@ func checkJSONKeyMapping[K, W comparable](t *testing.T, address, store, format s
 	put(foreign, 42)
 	g.Expect(reader.Get(ctx, key)).To(gomega.BeNil())
 	checkForeignKey(t, ctx, reader, coherence.ErrInvalidJSONKey)
+	id := extractors.Identity[int32]()
+	reduce := aggregators.Reduce[K](id)
+	single, err := coherence.Aggregate(ctx, reader, reduce)
+	g.Expect(single).To(gomega.BeNil())
+	g.Expect(err).To(gomega.MatchError(coherence.ErrInvalidJSONKey))
 	bad, err := coherence.NewContinuousQueryCache(ctx, reader, filters.Always())
 	if bad != nil {
 		bad.Close()
@@ -266,6 +271,20 @@ func checkJSONKeyMapping[K, W comparable](t *testing.T, address, store, format s
 	g.Expect(reader.AddListener(ctx, all)).To(gomega.Succeed())
 	put(compatible, 7)
 	g.Eventually(inserted, 8*time.Second).Should(gomega.Receive())
+	for _, op := range []aggregators.Aggregator[aggregators.AggregationResult[K, int32]]{reduce, aggregators.Priority(0, 0, 0, reduce)} {
+		pair, err := coherence.Aggregate(ctx, reader, op)
+		g.Expect(pair).To(gomega.BeNil())
+		g.Expect(err).To(gomega.MatchError(coherence.ErrInvalidJSONKey))
+	}
+	multi, err := coherence.Aggregate(ctx, reader, aggregators.Reducer[K](extractors.MultiOf(id, id)))
+	g.Expect(multi).To(gomega.BeNil())
+	g.Expect(err).To(gomega.MatchError(coherence.ErrInvalidJSONKey))
+	if format == "json" {
+		full, err := coherence.Aggregate(ctx, reader, aggregators.Reduce[W](id))
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(full.Entries).To(gomega.ConsistOf(aggregators.Entry[W, int32]{Key: foreign, Value: 42}, aggregators.Entry[W, int32]{Key: compatible, Value: 7}))
+	}
+	g.Expect(coherence.Aggregate(ctx, reader, aggregators.Count())).To(gomega.HaveValue(gomega.Equal(int64(2))))
 	for range 2 {
 		g.Expect(reader.Get(ctx, key)).To(gomega.HaveValue(gomega.Equal(int32(7))))
 	}
