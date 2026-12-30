@@ -606,6 +606,15 @@ return the previous number. Use `IncrementWith` or `MultiplyWith` with
   The version indicator is part of the application value. POF schema
   evolution is independent. The [live test](processor_live_test.go) uses
   test type 10005 on POF storage and checks stale updates and inserts together.
+* `ConditionalPutAll` and `VersionedPutAll` look up a value in the
+  processor's embedded map for each selected entry. A successful update
+  can return no result row. With `returnCurrent` enabled, a version
+  conflict returns the unchanged value for that key. The
+  [Binary key regression](processor_live_test.go) reads the stored frames
+  independently after every batch, including partial matches and conflicts.
+  It covers both cache protocols and both stores for conditional writes,
+  and the POF store for versioned writes. These checks are separate from
+  [cache PutAll](#qualifying-binary-key-bulk-writes).
 * `AndThen` returns ordered results, including nulls. A Java Object[] is a
   `pof.ResultArray` when the result type is `any`. You can also request
   `[]any` explicitly. Use `any` for nullable bulk results. `Touch` returns

@@ -15,11 +15,15 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/onsi/gomega"
 	"github.com/oracle/coherence-go-client/v2/coherence"
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 	p "github.com/oracle/coherence-go-client/v2/coherence/processors"
+	v0 "github.com/oracle/coherence-go-client/v2/proto"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 type processorItem struct{ Score, Version int32 }
@@ -236,4 +240,80 @@ func liveArithmetic(t *testing.T, ctx context.Context, session *coherence.Sessio
 	check(p.Multiply("", int32(2), true), 42, 84)
 	check(p.Increment("", int32(-2), true), 84, 82)
 	check(p.Multiply("", int32(0)), 0, 0)
+}
+
+// Exercise the embedded processor map separately from the cache PutAll RPC.
+// The two shapes distinguish Binary from String with the same contents, and
+// an empty Binary from a missing key. Do not seed via PutAll (coherence#255).
+func TestLiveBinaryProcessors(t *testing.T) {
+	address := os.Getenv("GO_POF_TEST_ADDRESS")
+	if address == "" {
+		t.Skip("requires the split-member Java fixture")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	g := gomega.NewWithT(t)
+	s, err := coherence.NewSession(ctx, coherence.WithAddress(address), coherence.WithPlainText(),
+		coherence.WithFormat("pof"), coherence.WithPOFRegistry(processorRegistry(t)))
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	defer s.Close()
+	checkNegotiated(t, s, "pof")
+	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	defer func() { g.Expect(conn.Close()).To(gomega.Succeed()) }()
+	observer := v0.NewNamedCacheServiceClient(conn)
+
+	for _, pair := range []struct {
+		name   string
+		a, b   any
+		ka, kb string
+	}{
+		{"mixed", pof.BinaryKey("one"), "one", "154c036f6e65", "154e036f6e65"},
+		{"binary", pof.BinaryKey("\x00\xff"), pof.BinaryKey(""), "154c0200ff", "154c00"},
+	} {
+		a, b := pair.a, pair.b
+		for _, store := range []string{"pof", "java"} {
+			t.Run(store+"/"+pair.name, func(t *testing.T) {
+				g := gomega.NewWithT(t)
+				name := store + "-binary-processors-" + uuid.NewString()
+				cache, err := coherence.GetNamedMap[any, any](s, name)
+				g.Expect(err).NotTo(gomega.HaveOccurred())
+				defer func() { g.Expect(cache.Destroy(ctx)).To(gomega.Succeed()) }()
+				check := func(va, vb any, fa, fb string) {
+					t.Helper()
+					checkStoredFrames(t, ctx, observer, name, []string{pair.ka + "=" + fa, pair.kb + "=" + fb})
+					for key, want := range map[any]any{a: va, b: vb} {
+						got, err := cache.Get(ctx, key)
+						g.Expect(err).NotTo(gomega.HaveOccurred())
+						g.Expect(got).To(gomega.HaveValue(gomega.Equal(want)))
+					}
+				}
+				keys := func(proc p.Processor, want map[any]any) {
+					t.Helper()
+					checkProcessorRows(t, coherence.InvokeAllKeys[any, any, any](ctx, cache, []any{b, a}, proc), want)
+				}
+				none := map[any]any{}
+				keys(p.ConditionalPutAll(filters.Always(), map[any]int32{a: 11, b: 12}), none)
+				check(int32(11), int32(12), "15410b", "15410c")
+				onlyA := filters.Equal(extractors.Identity[int32](), int32(11))
+				update := p.ConditionalPutAll(onlyA, map[any]int32{a: 21, b: 22})
+				checkProcessorRows(t, coherence.InvokeAllFilter[any, any, any](ctx, cache, filters.Always(), update), none)
+				check(int32(21), int32(12), "154115", "15410c")
+
+				// Only POF storage registers Versionable type 10005.
+				if store != "pof" {
+					return
+				}
+				g.Expect(cache.Clear(ctx)).To(gomega.Succeed())
+				keys(p.VersionedPutAll(map[any]processorItem{a: {7, 0}, b: {8, 0}}, true, true), none)
+				check(processorItem{7, 1}, processorItem{8, 1}, "15959c0100004107016a40", "15959c0100004108016a40")
+				// Reject a stale Binary update, report the current version, and
+				// commit its sibling exactly once. Then swap the conflicting key.
+				keys(p.VersionedPutAll(map[any]processorItem{a: {9, 0}, b: {10, 1}}, false, true), map[any]any{a: processorItem{7, 1}})
+				check(processorItem{7, 1}, processorItem{10, 2}, "15959c0100004107016a40", "15959c010000410a016b40")
+				keys(p.VersionedPutAll(map[any]processorItem{a: {11, 1}, b: {12, 1}}, false, true), map[any]any{b: processorItem{10, 2}})
+				check(processorItem{11, 2}, processorItem{10, 2}, "15959c010000410b016b40", "15959c010000410a016b40")
+			})
+		}
+	}
 }

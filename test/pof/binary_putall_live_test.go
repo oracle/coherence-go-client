@@ -41,7 +41,7 @@ func TestLiveBinaryPutAll(t *testing.T) {
 	checkNegotiated(t, s, "pof")
 	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	g.Expect(err).NotTo(gomega.HaveOccurred())
-	defer conn.Close()
+	defer func() { g.Expect(conn.Close()).To(gomega.Succeed()) }()
 	observer := v0.NewNamedCacheServiceClient(conn)
 	bin := pof.BinaryKey("\x00\xff")
 	mixed := map[any]int32{"one": 11, bin: 12}
@@ -73,7 +73,7 @@ func TestLiveBinaryPutAll(t *testing.T) {
 				cache := store + "-binary-putall-" + uuid.NewString()
 				m, err := coherence.GetNamedMap[any, int32](s, cache)
 				g.Expect(err).NotTo(gomega.HaveOccurred())
-				defer m.Destroy(ctx)
+				defer func() { g.Expect(m.Destroy(ctx)).To(gomega.Succeed()) }()
 				if tc.individual {
 					for key, value := range tc.entries {
 						_, err = m.Put(ctx, key, value)
@@ -82,18 +82,7 @@ func TestLiveBinaryPutAll(t *testing.T) {
 				} else {
 					g.Expect(m.PutAll(ctx, tc.entries)).To(gomega.Succeed())
 				}
-				stream, err := observer.EntrySet(ctx, &v0.EntrySetRequest{Cache: cache, Format: "pof"})
-				g.Expect(err).NotTo(gomega.HaveOccurred())
-				var got []string
-				for {
-					row, err := stream.Recv()
-					if err == io.EOF {
-						break
-					}
-					g.Expect(err).NotTo(gomega.HaveOccurred())
-					got = append(got, fmt.Sprintf("%x=%x", row.Key, row.Value))
-				}
-				g.Expect(got).To(gomega.ConsistOf(tc.want))
+				checkStoredFrames(t, ctx, observer, cache, tc.want)
 				for key, value := range tc.entries {
 					read, err := m.Get(ctx, key)
 					g.Expect(err).NotTo(gomega.HaveOccurred())
@@ -102,4 +91,23 @@ func TestLiveBinaryPutAll(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Read the complete unfiltered image over the independent v0 connection.
+// Comparing pairs catches changed keys, dropped rows and duplicated values.
+func checkStoredFrames(t *testing.T, ctx context.Context, observer v0.NamedCacheServiceClient, cache string, want []string) {
+	t.Helper()
+	g := gomega.NewWithT(t)
+	stream, err := observer.EntrySet(ctx, &v0.EntrySetRequest{Cache: cache, Format: "pof"})
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	var got []string
+	for {
+		row, err := stream.Recv()
+		if err == io.EOF {
+			break
+		}
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		got = append(got, fmt.Sprintf("%x=%x", row.Key, row.Value))
+	}
+	g.Expect(got).To(gomega.ConsistOf(want))
 }
