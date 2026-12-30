@@ -41,7 +41,7 @@ func TestLiveBinaryPutAll(t *testing.T) {
 	checkNegotiated(t, s, "pof")
 	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	g.Expect(err).NotTo(gomega.HaveOccurred())
-	defer conn.Close()
+	defer func() { g.Expect(conn.Close()).To(gomega.Succeed()) }()
 	observer := v0.NewNamedCacheServiceClient(conn)
 	bin := pof.BinaryKey("\x00\xff")
 	mixed := map[any]int32{"one": 11, bin: 12}
@@ -73,7 +73,7 @@ func TestLiveBinaryPutAll(t *testing.T) {
 				cache := store + "-binary-putall-" + uuid.NewString()
 				m, err := coherence.GetNamedMap[any, int32](s, cache)
 				g.Expect(err).NotTo(gomega.HaveOccurred())
-				defer m.Destroy(ctx)
+				defer func() { g.Expect(m.Destroy(ctx)).To(gomega.Succeed()) }()
 				if tc.individual {
 					for key, value := range tc.entries {
 						_, err = m.Put(ctx, key, value)

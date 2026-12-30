@@ -260,7 +260,7 @@ func TestLiveBinaryProcessors(t *testing.T) {
 	checkNegotiated(t, s, "pof")
 	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	g.Expect(err).NotTo(gomega.HaveOccurred())
-	defer conn.Close()
+	defer func() { g.Expect(conn.Close()).To(gomega.Succeed()) }()
 	observer := v0.NewNamedCacheServiceClient(conn)
 
 	for _, pair := range []struct {
@@ -300,9 +300,10 @@ func TestLiveBinaryProcessors(t *testing.T) {
 				checkProcessorRows(t, coherence.InvokeAllFilter[any, any, any](ctx, cache, filters.Always(), update), none)
 				check(int32(21), int32(12), "154115", "15410c")
 
+				// Only POF storage registers Versionable type 10005.
 				if store != "pof" {
 					return
-				} // Only POF storage registers Versionable type 10005.
+				}
 				g.Expect(cache.Clear(ctx)).To(gomega.Succeed())
 				keys(p.VersionedPutAll(map[any]processorItem{a: {7, 0}, b: {8, 0}}, true, true), none)
 				check(processorItem{7, 1}, processorItem{8, 1}, "15959c0100004107016a40", "15959c0100004108016a40")
