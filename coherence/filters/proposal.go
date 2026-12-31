@@ -7,14 +7,11 @@
 package filters
 
 import (
-	"cmp"
 	"errors"
 	"reflect"
-	"slices"
-	"unicode/utf16"
-	"unicode/utf8"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
+	"github.com/oracle/coherence-go-client/v2/internal/localscalar"
 )
 
 // SplitProposal separates a conjunction of key predicates and scalar
@@ -75,8 +72,7 @@ func SplitProposal[V int32 | string](predicate Filter) (Filter, func(V) bool, er
 }
 
 func validProposal[V int32 | int64 | string](v V) bool {
-	s, ok := any(v).(string)
-	return !ok || utf8.ValidString(s)
+	return localscalar.Valid(v)
 }
 
 // Disjunction is safe only inside the proposed-value test. Moving any
@@ -133,7 +129,7 @@ func proposalComparison[V int32 | string](f Filter) func(V) bool {
 	return test
 }
 
-func proposalOperand[V int32 | int64 | string](f Filter) (*comparisonFilter[V], func(V) bool) {
+func proposalOperand[V localscalar.Value](f Filter) (*comparisonFilter[V], func(V) bool) {
 	var p *comparisonFilter[V]
 	var accept func(int) bool
 	switch leaf := f.(type) {
@@ -152,14 +148,9 @@ func proposalOperand[V int32 | int64 | string](f Filter) (*comparisonFilter[V], 
 	default:
 		return nil, nil
 	}
-	if p == nil || !validProposal(p.Value) {
+	if p == nil || !localscalar.Valid(p.Value) {
 		return nil, nil
 	}
 	bound := p.Value
-	if s, ok := any(bound).(string); ok {
-		// Java String.compareTo orders UTF-16 code units, including surrogate pairs.
-		units := utf16.Encode([]rune(s))
-		return p, func(v V) bool { return accept(slices.Compare(utf16.Encode([]rune(any(v).(string))), units)) }
-	}
-	return p, func(v V) bool { return accept(cmp.Compare(v, bound)) }
+	return p, func(v V) bool { return accept(localscalar.Compare(v, bound)) }
 }

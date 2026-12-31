@@ -12,15 +12,17 @@ import (
 
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/internal/controls"
+	"github.com/oracle/coherence-go-client/v2/internal/localscalar"
 )
 
 // LocalScalar lists the exact value types accepted by [CompileLocal].
-type LocalScalar interface{ int32 | int64 | string }
+type LocalScalar interface{ localscalar.Value }
 
 // CompileLocal snapshots a scalar identity predicate for detached local rows.
 // The returned function treats nil as a present null. It accepts constants,
 // comparisons, In, Between, IsNil, IsNotNil and their logical combinations.
-// Strings use Java UTF-16 ordering. Widths must match V. Compilation rejects
+// Boolean false sorts before true; strings use Java UTF-16 ordering.
+// Numeric widths must match V. Compilation rejects
 // more than 64 levels or 65,536 total filter occurrences and membership values.
 func CompileLocal[V LocalScalar](predicate Filter) (func(*V) bool, error) {
 	c := localCompiler[*V]{remaining: localLimit, leaf: func(f Filter, remaining *int) func(*V) bool {
@@ -60,7 +62,7 @@ func (c *localCompiler[T]) compile(f Filter, depth int) func(T) bool {
 			return nil
 		}
 		return func(v T) bool { return !test(v) }
-	case *allFilter, *betweenFilter[int32], *betweenFilter[int64], *betweenFilter[string], *anyFilter, *orFilter, *xorFilter:
+	case *allFilter, *betweenFilter[bool], *betweenFilter[int8], *betweenFilter[int16], *betweenFilter[int32], *betweenFilter[int64], *betweenFilter[string], *anyFilter, *orFilter, *xorFilter:
 		return c.group(f, depth)
 	default:
 		return c.leaf(f, &c.remaining)
@@ -87,7 +89,7 @@ func (c *localCompiler[T]) group(f Filter, depth int) func(T) bool {
 	}
 	all := false
 	switch f.(type) {
-	case *allFilter, *betweenFilter[int32], *betweenFilter[int64], *betweenFilter[string]:
+	case *allFilter, *betweenFilter[bool], *betweenFilter[int8], *betweenFilter[int16], *betweenFilter[int32], *betweenFilter[int64], *betweenFilter[string]:
 		all = true
 	}
 	return func(v T) bool {
@@ -113,7 +115,7 @@ func scalarLeaf[V LocalScalar](f Filter, remaining *int) (extractors.ValueExtrac
 		*remaining -= len(p.Value)
 		allowed := make(map[V]bool, len(p.Value))
 		for _, v := range p.Value {
-			if !validProposal(v) {
+			if !localscalar.Valid(v) {
 				return nil, nil
 			}
 			allowed[v] = true
@@ -140,7 +142,7 @@ type localRow[K comparable, V any] struct {
 }
 
 // CompileLocalEntry snapshots a predicate for detached entries, including
-// mixed key, scalar value and direct field comparisons. See [CompileLocal]
+// mixed key, scalar value and bounded struct field paths. See [CompileLocal]
 // for the operation and size limits and [extractors.LocalAccessor] for the
 // selector rules. Even unreachable branches must be supported.
 func CompileLocalEntry[K comparable, V any](predicate Filter) (func(K, *V) bool, error) {
@@ -153,6 +155,15 @@ func CompileLocalEntry[K comparable, V any](predicate Filter) (func(K, *V) bool,
 }
 
 func entryLeaf[K comparable, V any](f Filter, remaining *int) func(localRow[K, V]) bool {
+	if t := entryComparison[K, V, bool](f, remaining); t != nil {
+		return t
+	}
+	if t := entryComparison[K, V, int8](f, remaining); t != nil {
+		return t
+	}
+	if t := entryComparison[K, V, int16](f, remaining); t != nil {
+		return t
+	}
 	if t := entryComparison[K, V, int32](f, remaining); t != nil {
 		return t
 	}

@@ -98,7 +98,7 @@ func QueryEntriesOrdered[K comparable, V any](ctx context.Context, source NamedM
 }
 
 // QueryEntriesBy orders a complete filtered result locally using a scalar
-// key, identity or direct field accepted by [extractors.LocalAccessor].
+// key, identity or bounded field path accepted by [extractors.LocalAccessor].
 // Strings use Java UTF-16 order. Nulls sort first ascending and last
 // descending. Ties use ascending serialized key order in both directions.
 func QueryEntriesBy[K comparable, V any, E filters.LocalScalar](ctx context.Context, source NamedMap[K, V], predicate filters.Filter, limits QueryLimits, orderBy extractors.ValueExtractor[any, E], ascending bool) ([]Entry[K, *V], error) {
