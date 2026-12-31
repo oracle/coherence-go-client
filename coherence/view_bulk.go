@@ -125,7 +125,7 @@ func InvokeViewKeys[K comparable, V, R any](ctx context.Context, w *WritableQuer
 		return nil, errors.New("view invocation requires a writable view and a processor")
 	}
 	c := w.view
-	g, err := c.admitSource(ctx)
+	g, err := c.admitWrite(ctx)
 	if err != nil || len(keys) == 0 {
 		return nil, err
 	}

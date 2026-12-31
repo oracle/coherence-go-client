@@ -28,6 +28,14 @@ func (c *ProjectedQueryCache[K, V, E]) sourceView() *ContinuousQueryCache[K, V] 
 func (c *WritableQueryCache[K, V]) sourceView() *ContinuousQueryCache[K, V]     { return c.view }
 
 func (c *ContinuousQueryCache[K, V]) admitSource(ctx context.Context) (*viewGeneration[K, V], error) {
+	return c.admit(ctx, false)
+}
+
+func (c *ContinuousQueryCache[K, V]) admitWrite(ctx context.Context) (*viewGeneration[K, V], error) {
+	return c.admit(ctx, true)
+}
+
+func (c *ContinuousQueryCache[K, V]) admit(ctx context.Context, write bool) (*viewGeneration[K, V], error) {
 	if c == nil {
 		return nil, ErrViewClosed
 	}
@@ -36,6 +44,9 @@ func (c *ContinuousQueryCache[K, V]) admitSource(ctx context.Context) (*viewGene
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if write && c.readOnly && c.status.State != ViewClosed {
+		return nil, ErrViewReadOnly
+	}
 	return c.active, c.readErrorLocked()
 }
 
@@ -102,7 +113,7 @@ func InvokeView[K comparable, V, R any](ctx context.Context, w *WritableQueryCac
 		return nil, errors.New("view invocation requires a writable view and a processor")
 	}
 	c := w.view
-	g, err := c.admitSource(ctx)
+	g, err := c.admitWrite(ctx)
 	if err != nil {
 		return nil, err
 	}

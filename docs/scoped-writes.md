@@ -141,3 +141,22 @@ zero value is meaningful. A null mapping yields a nil pointer with
 pointers from one committed image. Both calls fail while the view is
 recovering or closed. The original `Get` and `Snapshot` continue to return
 the zero value for null. These local reads never fetch the source.
+
+## Making a writer permanently read-only
+
+Call `writer.MakeReadOnly()` to stop admitting writes through that view,
+including copies of the writer. The call is idempotent. `writer.IsReadOnly()`
+reports the restriction. It survives a gap and reload. There is no inverse
+operation. Open a new writer if you need a separate writable view.
+
+The transition keeps the current image, readers, change subscriptions
+and indexes active. Later mutations, including processors and clear,
+return `coherence.ErrViewReadOnly`. Calls that have already passed write
+admission may finish, including the rest of an admitted batch. The call
+does not wait for them, cancel them or roll them back. A proposal still
+being validated must pass write admission again before dispatch.
+
+Use `writer.View()` for a read handle when other users of the same writer
+should keep writing. Use `Close()` to retire the whole view. The restriction
+applies only to this writer and its aliases. Independent views and direct
+access to the backing map retain their own permissions.

@@ -121,7 +121,7 @@ func (w *ProposedQueryCache[K, V]) PutAll(ctx context.Context, entries []Entry[K
 }
 
 func (w *ProposedQueryCache[K, V]) put(ctx context.Context, entries []Entry[K, V], ttl time.Duration) ([]bool, error) {
-	if err := context.Cause(ctx); err != nil {
+	if _, err := w.writer.view.admitWrite(ctx); err != nil {
 		return nil, err
 	}
 	if err := checkCacheExpiry(ttl); err != nil {
