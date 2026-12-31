@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
+	"strings"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
@@ -109,21 +110,21 @@ func InvokeMutator(method string, args ...interface{}) Processor {
 }
 
 // Increment creates an Increment Processor that increments the numeric value of the
-// specified property by the specified value. An empty property selects
+// specified property by the specified value. Dots separate path segments. An empty property selects
 // the whole numeric value. If postInc is true then
 // return the value as it was before it was incremented, or if false return the
 // value as it is after it is incremented.
 func Increment[I Number](property string, value I, postInc ...bool) Processor {
-	return newNumberIncrementor[I](newCompositeIncrementor[I](property), value, postInc...)
+	return newNumberIncrementor[I](newCompositeIncrementor[I](property, false), value, postInc...)
 }
 
 // Multiply creates a Multiply Processor that multiplies the numeric value of the
-// specified property by the specified value. An empty property selects
+// specified property by the specified value. Dots separate path segments. An empty property selects
 // the whole numeric value. If postInc is true then
 // return the value as it was before it was incremented, or if false return the
 // value as it is after it is incremented.
 func Multiply[I Number](property string, value I, postInc ...bool) Processor {
-	return newNumberMultiplier[I](newCompositeIncrementor[I](property), value, postInc...)
+	return newNumberMultiplier[I](newCompositeIncrementor[I](property, false), value, postInc...)
 }
 
 // Preload loads an entry into a NamedMap. This processor provides a means to "pre-load"
@@ -142,9 +143,27 @@ func Touch() Processor {
 }
 
 // Update modifies an entry's specified property with the specified value.
+// Dots separate path segments. Use UpdateLiteral for one name containing dots.
 // The processor will return a bool indicating if the entry to be updated was present.
 func Update[V any](property string, value V) Processor {
-	return newUpdaterProcessor[V](property, value)
+	return newUpdaterProcessor(property, value, false)
+}
+
+// UpdateLiteral updates a single property name, including any dots in it.
+func UpdateLiteral[V any](name string, value V) Processor {
+	return newUpdaterProcessor(name, value, true)
+}
+
+// IncrementLiteral increments one literal property name, including any dots.
+// Like Increment it returns the prior value when postInc is true.
+func IncrementLiteral[I Number](name string, value I, postInc ...bool) Processor {
+	return newNumberIncrementor(newCompositeIncrementor[I](name, true), value, postInc...)
+}
+
+// MultiplyLiteral multiplies one literal property name, including any dots.
+// Like Multiply it returns the prior value when postInc is true.
+func MultiplyLiteral[I Number](name string, value I, postInc ...bool) Processor {
+	return newNumberMultiplier(newCompositeIncrementor[I](name, true), value, postInc...)
 }
 
 // VersionedPut inserts the specified value if the version specified by the new
@@ -468,52 +487,78 @@ type updaterProcessor[V any] struct {
 	Value   V                 `json:"value"`
 }
 
-func newUpdaterProcessor[V any](propertyName string, value V) *updaterProcessor[V] {
-	up := &updaterProcessor[V]{Value: value}
+func newUpdaterProcessor[V any](name string, value V, literal bool) *updaterProcessor[V] {
+	up := &updaterProcessor[V]{Value: value, Updater: propertyUpdater(name, literal)}
 	up.abstractProcessor = newAbstractProcessor(updateProcessorType, up)
-	ie := extractors.Identity[any]()
-	up.Updater = &compositeUpdater{
-		Type:      compositeUpdaterType,
-		Extractor: &ie,
-		Updater:   newUniversalUpdater(propertyName),
-	}
-
 	return up
 }
 
 type compositeUpdater struct {
-	Type      string                               `json:"@class,omitempty"`
-	Extractor *extractors.ValueExtractor[any, any] `json:"extractor,omitempty"`
-	Updater   *universalUpdater                    `json:"updater,omitempty"`
+	Type      string                              `json:"@class"`
+	Extractor extractors.ValueExtractor[any, any] `json:"extractor"`
+	Updater   *universalUpdater                   `json:"updater"`
+	nested    bool
 }
 
 type compositeIncrementor[E any] struct {
-	Type      string                             `json:"@class,omitempty"`
-	Extractor *extractors.ValueExtractor[any, E] `json:"extractor,omitempty"`
-	Updater   *universalUpdater                  `json:"updater,omitempty"`
+	Type      string                            `json:"@class"`
+	Extractor extractors.ValueExtractor[any, E] `json:"extractor"`
+	Updater   ctl.Encoder                       `json:"updater"`
 }
 
 type universalUpdater struct {
-	Type string `json:"@class,omitempty"`
-	Name string `json:"name,omitempty"`
+	Type string `json:"@class"`
+	Name string `json:"name"`
 }
 
-func newUniversalUpdater(propertyName string) *universalUpdater {
-	return &universalUpdater{universalUpdaterType, propertyName}
+func (u *universalUpdater) MarshalJSON() ([]byte, error) {
+	if u.Name == "" {
+		return nil, fmt.Errorf("invalid property name or path")
+	}
+	type wire universalUpdater
+	return json.Marshal((*wire)(u))
 }
 
-func newCompositeIncrementor[I Number](propertyName string) ctl.Encoder {
-	// Java's PropertyProcessor operates directly on the value when
-	// the manipulator is absent. An empty UniversalExtractor is invalid.
-	if propertyName == "" {
+// A standalone updater extracts the parent. A numeric manipulator instead
+// reads the full path and uses this updater for its write back to the root.
+func propertyUpdater(name string, literal bool) *compositeUpdater {
+	u := &compositeUpdater{Type: compositeUpdaterType, Extractor: extractors.Identity[any](), Updater: &universalUpdater{Type: universalUpdaterType}}
+	if literal {
+		if strings.TrimSpace(name) != "" && !strings.ContainsAny(name, "(),") {
+			u.Updater.Name = name
+		}
+		return u
+	}
+	for part := range strings.SplitSeq(name, ".") {
+		if !validProperty(part) {
+			return u
+		}
+	}
+	if i := strings.LastIndexByte(name, '.'); i >= 0 {
+		u.nested = true
+		u.Extractor = extractors.Chained[any, any](name[:i])
+		name = name[i+1:]
+	}
+	u.Updater.Name = name
+	return u
+}
+
+func (u *compositeUpdater) target() ctl.Encoder {
+	if u.nested {
+		return u
+	}
+	return u.Updater
+}
+
+func newCompositeIncrementor[I Number](name string, literal bool) ctl.Encoder {
+	if name == "" && !literal {
 		return nil
 	}
-	ve := extractors.Extract[I](propertyName)
-	return &compositeIncrementor[I]{
-		Type:      compositeUpdaterType,
-		Extractor: &ve,
-		Updater:   newUniversalUpdater(propertyName),
+	read := extractors.Universal[I](name)
+	if !literal {
+		read = extractors.Extract[I](name)
 	}
+	return &compositeIncrementor[I]{Type: compositeUpdaterType, Extractor: read, Updater: propertyUpdater(name, literal).target()}
 }
 
 type versionedPutAllProcessor[K comparable, V any] struct {
