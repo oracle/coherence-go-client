@@ -122,11 +122,35 @@ func (bc *baseClient[K, V]) queryEntries(ctx context.Context, filter, comparator
 // ReconcileEntries returns the requested keys that currently satisfy predicate
 // on the server. A missing key, an expired entry and a non-matching value are
 // all absent from the result. Use the map's presence flag to distinguish them
-// from matching zero or null values. No near cache is consulted or populated.
+// from matching zero or null values. A mapped null has the zero value of V.
+// Use ReconcileRows when null and zero must remain distinct.
 //
 // All batches share one deadline. An error discards every batch. The result
 // is not an atomic snapshot across keys or concurrent changes.
 func ReconcileEntries[K comparable, V any](ctx context.Context, source NamedMap[K, V], predicate filters.Filter, keys []K) (map[K]V, error) {
+	rows, err := ReconcileRows(ctx, source, predicate, keys)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[K]V, len(rows))
+	for _, r := range rows {
+		var value V
+		if r.Value != nil {
+			value = *r.Value
+		}
+		result[r.Key] = value
+	}
+	return result, nil
+}
+
+// ReconcileRows reads matching entries from the server in first-request order.
+// Duplicate keys coalesce by serialized identity. A matching null has a nil
+// Value. Missing, expired and excluded keys have no row. A nil predicate
+// matches all entries. No near cache is consulted or populated.
+//
+// All batches share one deadline. An error discards every batch. Concurrent
+// changes can be observed between reads.
+func ReconcileRows[K comparable, V any](ctx context.Context, source NamedMap[K, V], predicate filters.Filter, keys []K) ([]Entry[K, *V], error) {
 	bc := source.getBaseClient()
 	ctx, cancel := bc.session.ensureContext(ctx)
 	if cancel != nil {
@@ -149,36 +173,44 @@ func ReconcileEntries[K comparable, V any](ctx context.Context, source NamedMap[
 	if err != nil {
 		return nil, err
 	}
-	result := make(map[K]V, len(plan.order))
 	if len(plan.order) == 0 {
-		return result, nil
+		return nil, nil
 	}
 	frozen, err := bc.session.freezePredicate(predicate)
 	if err != nil {
 		return nil, err
 	}
+	return bc.reconcileRows(ctx, frozen, plan)
+}
+
+// The one-shot and generation-fenced APIs share validation and staging.
+func (bc *baseClient[K, V]) reconcileRows(ctx context.Context, predicate *viewPredicate, plan *repairPlan[K]) ([]Entry[K, *V], error) {
 	if err := bc.ensureClientConnectionContext(ctx); err != nil {
 		return nil, err
 	}
-	query := func(ctx context.Context, frame []byte, emit func([]byte, []byte) error) error {
+	values := make(map[string]*V, len(plan.order))
+	err := bc.readRepairs(ctx, predicate, plan, func(ctx context.Context, frame []byte, emit func([]byte, []byte) error) error {
 		return bc.queryEntries(ctx, frame, nil, emit)
-	}
-	err = bc.readRepairs(ctx, frozen, plan, query, func(raw string, v []byte) error {
-		value, err := bc.valueSerializer.Deserialize(v)
-		if err != nil {
-			return err
+	}, func(raw string, data []byte) error {
+		v, err := bc.valueSerializer.Deserialize(data)
+		if err == nil {
+			values[raw] = v
 		}
-		var matched V
-		if value != nil {
-			matched = *value
-		}
-		result[plan.want[raw]] = matched
-		return nil
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	return result, nil
+	rows := make([]Entry[K, *V], 0, len(values))
+	for _, raw := range plan.order {
+		if v, ok := values[raw]; ok {
+			rows = append(rows, Entry[K, *V]{Key: plan.want[raw], Value: v})
+		}
+	}
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 type repairPlan[K comparable] struct {

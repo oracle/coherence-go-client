@@ -33,29 +33,7 @@ func (s *ContinuousKeySet[K, V]) GetAllFromSource(ctx context.Context, keys []K)
 		if err != nil || len(plan.order) == 0 {
 			return nil, err
 		}
-		if err = c.bc.ensureClientConnectionContext(ctx); err != nil {
-			return nil, err
-		}
-		values := make(map[string]*V, len(plan.order))
-		err = c.bc.readRepairs(ctx, c.predicate, plan, func(ctx context.Context, frame []byte, emit func([]byte, []byte) error) error {
-			return c.bc.queryEntries(ctx, frame, nil, emit)
-		}, func(raw string, data []byte) error {
-			v, err := c.bc.valueSerializer.Deserialize(data)
-			if err == nil {
-				values[raw] = v
-			}
-			return err
-		})
-		if err != nil {
-			return nil, err
-		}
-		rows := make([]Entry[K, *V], 0, len(values))
-		for _, raw := range plan.order {
-			if v, ok := values[raw]; ok {
-				rows = append(rows, Entry[K, *V]{Key: plan.want[raw], Value: v})
-			}
-		}
-		return rows, nil
+		return c.bc.reconcileRows(ctx, c.predicate, plan)
 	})
 }
 
