@@ -793,7 +793,7 @@ func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClien
 		return nil, err
 	}
 	var (
-		err           = bc.ensureClientConnectionContext(newCtx)
+		err           error
 		binKeys       = make([][]byte, 0)
 		binFilter     = make([]byte, 0)
 		binAggregator []byte
@@ -802,10 +802,6 @@ func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClien
 		zeroValue *R
 		keysLen   = len(keys)
 	)
-	if err != nil {
-		return zeroValue, err
-	}
-
 	binAggregator, err = bc.session.serializeControl(aggr)
 	if err != nil {
 		return zeroValue, err
@@ -829,6 +825,27 @@ func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClien
 	}
 	// else keys and filter are empty
 
+	// nil means unrestricted. An explicit empty selection allows no rows,
+	// even when represented on the wire by a Never filter.
+	var allowed encodedKeySet
+	if keys != nil {
+		allowed = make(encodedKeySet, len(binKeys))
+		for _, key := range binKeys {
+			allowed[string(key[1:])] = struct{}{}
+		}
+	} else if scoped, ok := filter.(*viewPredicate); ok && scoped != nil {
+		allowed = scoped.selectedKeys
+	}
+	// Own the exact request and its result contract before readiness can wait.
+	binAggregator = append([]byte(nil), binAggregator...)
+	prepared, err := aggregators.PrepareResult(aggr, bc.format, binAggregator, allowed)
+	if err != nil {
+		return nil, err
+	}
+	if err = bc.ensureClientConnectionContext(newCtx); err != nil {
+		return nil, err
+	}
+
 	if bc.session.GetProtocolVersion() > 0 {
 		res, err1 := bc.session.v1StreamManagerCache.aggregate(newCtx, bc.name, binAggregator, ensureKeysOrFilterGrpcV1(binKeys, binFilter))
 		if err1 != nil {
@@ -847,42 +864,13 @@ func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClien
 		}
 	}
 
-	// nil means unrestricted. An explicit empty selection allows no rows,
-	// even when represented on the wire by a Never filter.
-	var allowed encodedKeySet
-	if keys != nil {
-		allowed = make(encodedKeySet, len(binKeys))
-		for _, key := range binKeys {
-			allowed[string(key[1:])] = struct{}{}
-		}
-	} else if scoped, ok := filter.(*viewPredicate); ok && scoped != nil {
-		allowed = scoped.selectedKeys
+	if result == nil {
+		return nil, fmt.Errorf("missing aggregate result")
 	}
 	if bc.format == "pof" {
-		return aggregators.DecodeSelectedPOFResult(aggr, bc.session.pofCodec, result.Value, allowed)
+		return prepared.DecodePOF(bc.session.pofCodec, result.Value)
 	}
-	if aggregators.IsQueryRecorder(aggr) {
-		if len(result.Value) == 0 || result.Value[0] != jsonSerializationPrefix {
-			return nil, fmt.Errorf("invalid JSON query record frame")
-		}
-		return aggregators.DecodeJSONRecord(aggr, result.Value[1:])
-	}
-	decoded, err := decodeJSON[R](result.Value, true)
-	if err != nil {
-		return nil, err
-	}
-	var value any
-	if decoded != nil {
-		value = *decoded
-	}
-	raw := result.Value
-	if len(raw) > 0 {
-		raw = raw[1:]
-	}
-	if err = aggregators.ValidateSelectedJSONResult(aggr, raw, value, allowed); err != nil {
-		return nil, err
-	}
-	return decoded, nil
+	return prepared.DecodeJSON(result.Value)
 }
 
 func ensureKeysOrFilterGrpcV1(binKeys [][]byte, binFilter []byte) *pb1.KeysOrFilter {
