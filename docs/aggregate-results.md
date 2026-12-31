@@ -74,3 +74,18 @@ belong to the explicit selection. A subset is valid, including no rows.
 Duplicate or unexpected rows fail the entire operation. The check follows
 the same reducer across groups, and independent composite children may
 each report a key. Filter-only aggregates still reject duplicate rows.
+
+## Dynamic JSON values and processors
+
+Use `coherence.WithJSONNumbers()` when opening a session to decode bare
+numbers into `json.Number` wherever a JSON value has an `any` destination.
+This includes nested fields, cache and messaging values, and single, composite
+and streamed processor results. The option preserves the received digits
+for small integers, fractions and exponents too. Use `Int64()` and check the
+error before using a value as an integer.
+
+Without this option the usual `encoding/json` conversion to `float64` can
+make 9007199254740992 and 9007199254740993 equal. A concrete `int64`
+destination keeps both exact under either setting. POF, key identity, typed
+fields and the aggregate-specific rules above are unchanged. No option
+can restore digits that were rounded before the reply was serialized.

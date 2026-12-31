@@ -102,6 +102,7 @@ type SessionOptions struct {
 	Address            string
 	Scope              string
 	Format             string
+	JSONNumbers        bool
 	POFRegistry        *pof.Registry
 	POFMessaging       bool
 	ClientCertPath     string
@@ -366,6 +367,14 @@ func WithFormat(format string) func(sessionOptions *SessionOptions) {
 	return func(s *SessionOptions) {
 		s.Format = format
 	}
+}
+
+// WithJSONNumbers uses encoding/json.Number instead of float64 when decoding
+// bare numbers into any in JSON session values and processor results, including
+// nested numbers. Concrete numeric fields, keys, aggregates and POF retain
+// their existing representations.
+func WithJSONNumbers() func(*SessionOptions) {
+	return func(s *SessionOptions) { s.JSONNumbers = true }
 }
 
 // WithScope returns a function to set the scope for a session. This will prefix all

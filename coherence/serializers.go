@@ -21,7 +21,7 @@ const (
 	jsonSerializationPrefix = 21
 )
 
-var _ Serializer[string] = JSONSerializer[string]{"json"}
+var _ Serializer[string] = JSONSerializer[string]{format: defaultFormat}
 
 // Serializer defines how to serialize/ de-serialize objects.
 type Serializer[T any] interface {
@@ -49,7 +49,7 @@ func sessionSerializer[T any](s *Session) Serializer[T] {
 	if s.sessOpts.Format == "pof" {
 		return pof.NewSerializer[T](s.pofCodec)
 	}
-	return NewSerializer[T](s.sessOpts.Format)
+	return JSONSerializer[T]{format: defaultFormat, numbers: s.sessOpts.JSONNumbers}
 }
 
 func processorDecoder[R any](s *Session) func([]byte) (*R, error) {
@@ -90,7 +90,8 @@ func sessionKeySerializer[K comparable](s *Session) Serializer[K] {
 
 // JSONSerializer serializes data using JSON.
 type JSONSerializer[T any] struct {
-	format string
+	format  string
+	numbers bool
 }
 
 // Serialize serializes an object of type T and returns the []byte representation.
@@ -108,12 +109,16 @@ func (s JSONSerializer[T]) Serialize(object T) ([]byte, error) {
 
 // Deserialize deserialized an object and returns the correct type of T.
 func (s JSONSerializer[T]) Deserialize(data []byte) (*T, error) {
-	return decodeJSON[T](data, false)
+	return decodeJSONFrame[T](data, false, s.numbers)
 }
 
 // Aggregate lists contain typed math envelopes at arbitrary nesting levels.
 // Keep ordinary JSON values on the caller's original decoding path.
 func decodeJSON[T any](data []byte, aggregate bool) (*T, error) {
+	return decodeJSONFrame[T](data, aggregate, false)
+}
+
+func decodeJSONFrame[T any](data []byte, aggregate, numbers bool) (*T, error) {
 	if len(data) == 0 {
 		return nil, nil
 	}
@@ -125,18 +130,20 @@ func decodeJSON[T any](data []byte, aggregate bool) (*T, error) {
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return nil, nil
 	}
-	if aggregate {
-		if err := jsonresult.Decode(raw, &v); err != nil {
-			return nil, err
+	decode := jsonresult.Decode
+	if !aggregate {
+		decode = json.Unmarshal
+		if numbers {
+			decode = jsonresult.DecodeNumbers
 		}
-	} else {
 		scalar, err := jsonresult.Scalar(raw)
 		if err != nil {
 			return nil, err
 		}
-		if err = json.Unmarshal(scalar, &v); err != nil {
-			return nil, err
-		}
+		raw = scalar
+	}
+	if err := decode(raw, &v); err != nil {
+		return nil, err
 	}
 	return &v, nil
 }
