@@ -285,7 +285,7 @@ def main():
                         "TestLiveKeyIdentity", "TestLiveReducerKeys", "TestLiveReducerSelection", "TestLiveLike", "TestLivePrimitiveTypes", "TestLiveTaggedContainers",
                         "TestLiveProcessorResults", "TestLiveCQC", "TestLiveViewOutcomes", "TestLiveLocalSelections", "TestLiveViewPredicates", "TestLiveRepairKeys", "TestLiveAssociatedQueries", "TestLiveAggregateInputs", "TestLiveEventMetadata", "TestLiveEventScope",
                         "TestLivePageFlow", "TestLiveExtractedViews", "TestLiveQueryParity", "TestLiveContinuousAggregation", "TestLiveOrderedIndexes", "TestLiveAggregators", "TestLiveNumericAggregators", "TestLiveDecimalAggregators", "TestLiveQueryOptions",
-                        "TestLiveProcessors", "TestLiveOrderedQuery", "TestLiveConditionalOperands", "TestLiveProcessorBranches", "TestLiveArgumentOwnership", "TestLiveNestedProperties", "TestLiveNearRefresh", "TestLiveNearPOF", "TestLiveValueTypes", "TestLiveVersionedValues",
+                        "TestLiveProcessors", "TestLiveOrderedQuery", "TestLiveConditionalOperands", "TestLiveProcessorBranches", "TestLiveArgumentOwnership", "TestLiveNestedProperties", "TestLiveNearRefresh", "TestLiveNearPOF", "TestLiveValueTypes", "TestLiveVersionedValues", "TestLiveEncodedWrites",
                         "TestLiveExtendControls", "TestLiveNearPresent", "TestLiveNullableView", "TestLiveNearReaders", "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
             required.update({"TestLiveProposedWrites", "TestLiveAggregateShapes", "TestLiveProposalExpiry", "TestLiveReadOnlyView", "TestLiveGuardedExpiry"})
             required.update({"TestLiveBeanPaths", "TestLiveListenerInputs"})
