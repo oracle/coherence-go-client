@@ -179,16 +179,20 @@ func newContinuousQueryCache[K comparable, V any](ctx context.Context, source Na
 			return nil, err
 		}
 	}
+	return openFrozenView(ctx, source, frozen, opt, 0)
+}
+
+func openFrozenView[K comparable, V any](ctx context.Context, source NamedMap[K, V], frozen *viewPredicate, opt viewOptions, previous uint64) (*ContinuousQueryCache[K, V], error) {
 	life, stop := context.WithCancelCause(context.Background())
 	c := &ContinuousQueryCache[K, V]{
-		source: source, bc: bc, options: opt,
+		source: source, bc: source.getBaseClient(), options: opt,
 		predicate: frozen,
 		life:      life, stop: stop,
 		done: make(chan struct{}), changed: make(chan struct{}),
-		status: ViewStatus{State: ViewStarting},
+		status: ViewStatus{State: ViewStarting, Generation: previous},
 	}
 	go c.run(ctx)
-	if err = c.WaitReady(ctx); err != nil {
+	if err := c.WaitReady(ctx); err != nil {
 		c.terminate(ViewClosed, err)
 		if ctx.Err() == nil {
 			<-c.done
