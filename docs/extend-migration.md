@@ -4,6 +4,17 @@ Choose the guarantee your application needs before replacing an Extend
 handle. Go connects over gRPC. A familiar method name alone does not
 establish the same event, consistency or lifetime guarantees.
 
+## Query order and ranking
+
+`extractors.NewSafeComparator(property, true)` and
+`extractors.ExtractorComparator(property, true)` both request ascending
+order. Use `false` for descending order. Older versions reversed this flag
+in `NewSafeComparator`. If you relied on its previous order, invert the
+flag at that call site. Leave existing `ExtractorComparator` and
+`aggregators.TopN` calls unchanged. TopN ranks the smallest values first
+with `true` and the largest first with `false`. Tied values are retained
+without a guaranteed order among equal-ranked entries.
+
 ## Choosing a key format
 
 Use one key schema across writers, direct reads, queries, listeners and
