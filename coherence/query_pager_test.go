@@ -7,6 +7,7 @@
 package coherence
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -33,10 +34,10 @@ func TestPagerPOF(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	order := &viewPredicate{Frozen: ctl.Frozen(frame[1:]), frame: frame}
+	order := &pageComparator{Frozen: ctl.Frozen(frame[1:])}
 	for _, tc := range []struct {
 		n     int32
-		order *viewPredicate
+		order *pageComparator
 		want  string
 	}{
 		{0, nil, "158e0100008601000034004001410040016b03640464056440"},
@@ -47,6 +48,29 @@ func TestPagerPOF(t *testing.T) {
 		b, err := s.encodeControl(p)
 		if err != nil || hex.EncodeToString(b) != tc.want {
 			t.Fatalf("page %d got %x (%v)", tc.n, b, err)
+		}
+	}
+}
+
+func TestPagerJSONOrder(t *testing.T) {
+	s, _ := scriptedSession(t, "v0", false, nil)
+	predicate, err := s.freezePredicate(filters.Always())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cmp := range []extractors.Comparator[int32]{extractors.Safe[int32](true), extractors.Inverse[int32](), extractors.ChainedComparator(extractors.Safe[int32](true), extractors.Inverse[int32]())} {
+		frame, err := s.serializeControl(cmp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		order := &pageComparator{Frozen: ctl.Frozen(frame[1:])}
+		separate, err := s.serializeControl(order)
+		if err != nil || !bytes.Equal(separate, frame) {
+			t.Fatalf("altered comparator %q: %v", separate, err)
+		}
+		page, err := s.encodeControl(&pageFilter{Class: "util.filter.LimitFilter", Condition: predicate, Order: order, Size: 2})
+		if err != nil || !bytes.Contains(page[1:], frame[1:]) {
+			t.Fatalf("nested comparator %q: %v", page, err)
 		}
 	}
 }

@@ -52,15 +52,21 @@ func NewKeyPager[K comparable, V any](source NamedMap[K, V], predicate filters.F
 	})
 }
 
+// Page order is reused both inside the limit filter and as a separate
+// comparator argument. Keep its serialized form without implementing Filter.
+type pageComparator struct{ ctl.Frozen }
+
+func (p *pageComparator) MarshalJSON() ([]byte, error) { return []byte(p.Frozen), nil }
+
 // The wire form is private to pagers. It cannot be nested in other filters
 // or used for listener registrations and mutations.
 type pageFilter struct {
 	filters.Filter `json:"-"`
-	Class          string         `json:"@class"`
-	Order          *viewPredicate `json:"comparator,omitempty"`
-	Condition      *viewPredicate `json:"filter"`
-	Number         int32          `json:"page"`
-	Size           int32          `json:"pageSize"`
+	Class          string          `json:"@class"`
+	Order          *pageComparator `json:"comparator,omitempty"`
+	Condition      *viewPredicate  `json:"filter"`
+	Number         int32           `json:"page"`
+	Size           int32           `json:"pageSize"`
 }
 
 func (f *pageFilter) POFControl() ctl.Object {
@@ -87,14 +93,14 @@ func newPager[K comparable, V, T any](m NamedMap[K, V], f filters.Filter, size i
 	if err != nil {
 		return nil, err
 	}
-	var order *viewPredicate
+	var order *pageComparator
 	var args []QueryOrder
 	if len(orders) == 1 {
 		frame, err := s.serializeControl(orders[0].comparator)
 		if err != nil {
 			return nil, err
 		}
-		order = &viewPredicate{Frozen: ctl.Frozen(frame[1:]), frame: frame}
+		order = &pageComparator{Frozen: ctl.Frozen(frame[1:])}
 		args = []QueryOrder{{comparator: order}}
 	}
 	return &QueryPager[T]{size: size, current: -1, query: func(ctx context.Context, n int) iter.Seq2[T, error] {

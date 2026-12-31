@@ -103,6 +103,8 @@ func jsonControlRole(value any) string {
 			return "event"
 		}
 		return "filter"
+	case *pageComparator:
+		return "comparator"
 	case processors.Processor:
 		return "processor"
 	default:
