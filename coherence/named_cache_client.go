@@ -296,6 +296,11 @@ func (nc *NamedCacheClient[K, V]) GetAll(ctx context.Context, keys []K) <-chan *
 	return executeGetAll[K, V](ctx, nc.baseClient, keys)
 }
 
+// Lookup returns the mapped value and its presence, including typed nulls.
+func (nc *NamedCacheClient[K, V]) Lookup(ctx context.Context, key K) (*V, bool, error) {
+	return executeLookup(ctx, nc.baseClient, key)
+}
+
 // GetOrDefault will return the value mapped to the specified key,
 // or if there is no mapping, it will return the specified default.
 func (nc *NamedCacheClient[K, V]) GetOrDefault(ctx context.Context, key K, def V) (*V, error) {
