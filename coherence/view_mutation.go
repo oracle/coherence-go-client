@@ -48,7 +48,7 @@ func (w *WritableQueryCache[K, V]) PutAll(ctx context.Context, entries []Entry[K
 
 func (w *WritableQueryCache[K, V]) putAll(ctx context.Context, entries []Entry[K, V], guard filters.Filter, proposals [][]byte, ttl time.Duration) ([]bool, error) {
 	c := w.view
-	g, err := c.admitSource(ctx)
+	g, err := c.admitWrite(ctx)
 	if err != nil || len(entries) == 0 {
 		return nil, err
 	}
@@ -126,7 +126,7 @@ func InvokeViewFilter[K comparable, V, R any](ctx context.Context, w *WritableQu
 		return nil, errors.New("filtered invocation requires a writable view, a stateless predicate and a processor")
 	}
 	c := w.view
-	g, err := c.admitSource(ctx)
+	g, err := c.admitWrite(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -110,6 +110,7 @@ type ContinuousQueryCache[K comparable, V any] struct {
 	done      chan struct{}
 
 	mu       sync.Mutex
+	readOnly bool // permanent write restriction shared by all writer aliases
 	changed  chan struct{}
 	status   ViewStatus
 	image    viewImage

@@ -36,7 +36,7 @@ func (w *WritableQueryCache[K, V]) PutReturning(ctx context.Context, key K, valu
 // PutReturningWithExpiry accepts zero for ordinary server expiry. A
 // nonzero expiry cannot be applied by the guarded processor.
 func (w *WritableQueryCache[K, V]) PutReturningWithExpiry(ctx context.Context, key K, value V, ttl time.Duration) (ViewWriteResult[V], error) {
-	if err := checkReturningExpiry(ctx, ttl); err != nil {
+	if err := w.checkReturningExpiry(ctx, ttl); err != nil {
 		return ViewWriteResult[V]{}, err
 	}
 	guard := w.putGuard()
@@ -58,7 +58,7 @@ func (w *ProposedQueryCache[K, V]) PutReturning(ctx context.Context, key K, valu
 // PutReturningWithExpiry accepts only zero. Observing membership and
 // replacing the value atomically requires an entry-side processor.
 func (w *ProposedQueryCache[K, V]) PutReturningWithExpiry(ctx context.Context, key K, value V, ttl time.Duration) (ViewWriteResult[V], error) {
-	if err := checkReturningExpiry(ctx, ttl); err != nil {
+	if err := w.writer.checkReturningExpiry(ctx, ttl); err != nil {
 		return ViewWriteResult[V]{}, err
 	}
 	frame, err := w.proposal(value)
@@ -74,8 +74,8 @@ func (w *ProposedQueryCache[K, V]) RemoveReturning(ctx context.Context, key K) (
 	return w.writer.RemoveReturning(ctx, key)
 }
 
-func checkReturningExpiry(ctx context.Context, ttl time.Duration) error {
-	if err := context.Cause(ctx); err != nil {
+func (w *WritableQueryCache[K, V]) checkReturningExpiry(ctx context.Context, ttl time.Duration) error {
+	if _, err := w.view.admitWrite(ctx); err != nil {
 		return err
 	}
 	if err := checkCacheExpiry(singlePutExpiry(ttl)); err != nil {
@@ -89,7 +89,7 @@ func checkReturningExpiry(ctx context.Context, ttl time.Duration) error {
 
 func (w *WritableQueryCache[K, V]) returning(ctx context.Context, key K, guard filters.Filter, update processors.Processor, requireMember bool) (ViewWriteResult[V], error) {
 	c := w.view
-	generation, err := c.admitSource(ctx)
+	generation, err := c.admitWrite(ctx)
 	if err != nil {
 		return ViewWriteResult[V]{}, err
 	}
