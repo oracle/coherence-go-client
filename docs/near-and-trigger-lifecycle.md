@@ -8,8 +8,9 @@
 | Keep hot entries and accept event propagation delay | `ListenAll` | Full updates refresh residents. A delete evicts. |
 | Evict on observed changes without transferring full values | `ListenAllInvalidate` | The next miss reads remotely. Use an entry or byte limit. |
 | Track only keys in use | `ListenPresent` or `ListenAuto` | Registration must be acknowledged before a cold fill. |
+| Keep immutable versions locally without entry listeners | `ListenNone` on an independent reader | Peer changes may remain invisible for the local TTL. |
 
-Independent typed and encoded readers use invalidation. Choose a local TTL
+Independent typed and encoded readers default to invalidation. Choose a local TTL
 to bound residence and an entry or byte limit to bound space. A capacity
 limit alone gives no time bound. A local TTL is measured from a local fill
 or refresh. It cannot reveal the remaining remote lifetime. An old reply
@@ -32,7 +33,7 @@ the identical value and the application accepts the risk of stale reads.
 Retaining an expired authorization or price can violate the application's
 contract.
 
-Go evicts on every observed delete. On both protocols synthetic and priming
+The event-based strategies evict on every observed delete. On both protocols synthetic and priming
 are independent metadata. V1 also carries an expiry flag. On v0
 `IsExpired` returns `ErrNotSupported`. An omitted payload cannot decide
 why the entry disappeared. Even on v1 a synthetic delete with no expiry
@@ -40,21 +41,45 @@ flag does not prove that a reload would return the same data.
 [Deletion tests](../coherence/event_metadata_test.go) check refresh and
 invalidation with both formats and both flag states.
 
-Before adding a logical strategy, define the exact delete policy, the
-fallback for unknown causes, a maximum stale interval, and behavior for
-peer writes and reloads. Qualify those choices with expiry and capacity
-eviction on the intended service. Go has no logical mode today.
+Go retains eviction on all observed deletes. Ignoring synthetic deletes
+would require independent proof that the entry can be reloaded unchanged
+and a policy for unknown causes and remaining server lifetime. Neither
+protocol supplies those guarantees. There is no logical mode.
 
 ### Listener-free caching
 
 [Extend's no-listener strategy](https://github.com/oracle/coherence-dotnet-extend-client/blob/4fc55aab3a87d8834cd73310e4d26e258a1ded8e/src/Coherence/Net/Cache/CompositeCache.cs#L36-L72)
-can suit immutable, versioned keys. Without invalidation, a peer overwrite,
-remove, truncate or destroy can remain invisible until a local miss.
-Without a hard lifetime an entry could remain stale indefinitely. No Go
-listener-free front is exposed. A future opt-in design would need explicit
-staleness acceptance, a finite lifetime including late replies, bounded
-capacity, write fences and tests for release, reconnect and same-name
-recreation. Use a direct read for a freshness-sensitive decision.
+can suit immutable, versioned keys. Use this mode only when the application
+accepts stale reads, including after a peer removes an entry or the
+service expires it.
+
+```go
+reader, err := coherence.NewNearReader(ctx, versions, coherence.NearCacheOptions{
+    InvalidationStrategy: coherence.ListenNone,
+    TTL: 30 * time.Second,
+    HighUnits: 200,
+})
+if err != nil {
+    return err
+}
+defer reader.Close()
+```
+
+`NewEncodedNearReader` accepts the same options for POF. Choose a TTL of
+at least 256 ms and exactly one positive entry or serialized-byte limit.
+The mode is only available on independent readers. It adds no key or
+all-entry subscription. The source keeps its normal lifecycle stream.
+
+Local age starts when the reader reserves a fill, including bulk misses.
+Hits never extend it. A late reply can satisfy its original caller but
+cannot warm an expired entry or accept another waiter past the deadline.
+This bounds local reuse. It cannot establish the age of data at the server
+or guarantee freshness by the time a call returns.
+
+Writes through the same session still fence fills. An observed truncate
+or connection gap clears the reader, which bypasses its front during
+recovery. Release, destroy and close retire it. Acquire a new reader for
+a recreated cache. Use a direct read for a freshness-sensitive decision.
 
 ## Trigger ownership
 

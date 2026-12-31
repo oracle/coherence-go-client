@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"time"
 	"unicode/utf8"
 )
 
@@ -23,11 +24,12 @@ const maxNearFills = 256
 // overlapping misses revoke an older token by removing or replacing it.
 // Pointer identity avoids a permanent version table for nonresident keys.
 type nearFill[V any] struct {
-	load    *readerLoad
-	stream  *listenerStream
-	keySize int
-	frame   []byte
-	value   *V
+	expiresAt time.Time // ListenNone starts aging before dispatch
+	load      *readerLoad
+	stream    *listenerStream
+	keySize   int
+	frame     []byte
+	value     *V
 }
 
 // Lookup and reservation form one critical section with change events.
@@ -62,7 +64,7 @@ func (bc *baseClient[K, V]) reserveNear(stream *listenerStream, key K, life cont
 		if entry != nil {
 			return
 		}
-		if active := cache.fills[key]; life != nil && active != nil && active.load != nil && active.stream == stream {
+		if active := cache.fills[key]; life != nil && active != nil && active.load != nil && active.stream == stream && (active.expiresAt.IsZero() || time.Now().Before(active.expiresAt)) {
 			active.load.waiters++
 			fill = active
 			return
@@ -73,6 +75,9 @@ func (bc *baseClient[K, V]) reserveNear(stream *listenerStream, key K, life cont
 			return
 		}
 		fill = &nearFill[V]{stream: stream}
+		if cache.options.InvalidationStrategy == ListenNone {
+			fill.expiresAt = time.Now().Add(cache.options.TTL)
+		}
 		if life != nil {
 			ctx, cancel := context.WithTimeout(life, bc.session.GetRequestTimeout())
 			fill.load = &readerLoad{ctx: ctx, cancel: cancel, done: make(chan struct{}), waiters: 1}
@@ -102,7 +107,11 @@ func (bc *baseClient[K, V]) finishNear(ctx context.Context, key K, fill *nearFil
 	}
 	delete(cache.fills, key)
 	if success && fill.value != nil && ctx.Err() == nil && bc.listenerActive() && r.stream == fill.stream && r.availableLocked() {
-		cache.putLocked(key, fill.value, fill.frame, fill.keySize, cache.options.TTL)
+		if fill.expiresAt.IsZero() {
+			cache.putLocked(key, fill.value, fill.frame, fill.keySize, cache.options.TTL)
+		} else if time.Now().Before(fill.expiresAt) {
+			cache.putUntilLocked(key, fill.value, fill.frame, fill.keySize, fill.expiresAt)
+		}
 	}
 	cache.unwatchIdle(key)
 }

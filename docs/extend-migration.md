@@ -195,17 +195,14 @@ Closing a reader leaves the backing handle and siblings usable.
 | Present keys | Use ListenPresent for sparse access. Each first cacheable read waits for a lite key subscription. Concurrent readers share the wire route. Missing keys and evicted entries release unused subscriptions. Cold bulk reads can require many acknowledgements. |
 | Automatic | ListenAuto currently selects ListenPresent, as in [C++ Extend](https://github.com/oracle/coherence-cpp-extend-client/blob/8bd4a5287464a451ec1ca7d7a899d6e3f89d148d/src/coherence/net/cache/CachingMap.cpp#L1612-L1635). Neither mode switches strategies based on traffic. |
 | Logical | [Extend filters synthetic deletes](near-and-trigger-lifecycle.md#logical-invalidation). Go evicts on every observed delete. Synthetic alone does not distinguish expiry from eviction. |
-| No listener | Omit the near cache for remote reads. A local TTL limits residency and does not disable the invalidation subscription. A listener-free local copy would require an explicit tolerance for stale data. |
+| No listener | For immutable or versioned data, [ListenNone](near-and-trigger-lifecycle.md#listener-free-caching) on independent readers requires a positive TTL and a capacity bound. Omit the front for direct reads. |
 
 Invalidation uses the original key identity even when a shared listener
 also receives full values. Reads bypass the local image during recovery.
 For POF, a handle using ListenAll refreshes residents from full events.
-Choose invalidation for independent readers or to avoid carrying full values
-on every change. A listener-free cache could return a deleted value for the
-entire local TTL, including after remote expiry. If such staleness is
-acceptable, bound both age and capacity in an application-owned snapshot
-and discard it on connection loss. Go provides no logical or listener-free
-near-cache policy.
+Independent readers invalidate by default. A listener-free reader can
+return a deleted value until the local deadline, even after remote expiry.
+Go continues to evict on observed deletes in all event-based modes.
 
 ## Grouping concurrent writes
 

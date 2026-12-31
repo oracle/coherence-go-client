@@ -73,6 +73,10 @@ const (
 	ListenPresent InvalidationStrategyType = 2
 	// ListenAuto currently selects ListenPresent, as in C++ Extend.
 	ListenAuto InvalidationStrategyType = 3
+	// ListenNone skips entry subscriptions for independent near readers.
+	// Peer changes and storage expiry may be invisible until local TTL.
+	// Set a positive TTL and an entry or byte budget. See [NewNearReader].
+	ListenNone InvalidationStrategyType = 4
 )
 
 var (
@@ -137,7 +141,7 @@ type NearCacheOptions struct {
 	HighUnits int64
 
 	// HighUnitsMemory limits framed key and value bytes for POF and
-	// invalidating strategies. JSON [ListenAll] estimates entry memory.
+	// invalidating strategies and ListenNone. JSON [ListenAll] estimates entry memory.
 	HighUnitsMemory int64
 
 	// InvalidationStrategy defaults to [ListenAll] for both JSON and POF.
@@ -1679,6 +1683,8 @@ func getInvalidationStrategyString(strategy InvalidationStrategyType) string {
 		return "ListenPresent"
 	case ListenAuto:
 		return "ListenAuto"
+	case ListenNone:
+		return "ListenNone"
 	}
 	return "UNKNOWN"
 }

@@ -688,6 +688,10 @@ func (o *CacheOptions) configureNearCache() error {
 }
 
 func ensureNearCacheOptions(options *NearCacheOptions) error {
+	return validateNearCache(options, false)
+}
+
+func validateNearCache(options *NearCacheOptions, reader bool) error {
 	if options == nil {
 		return nil
 	}
@@ -699,7 +703,13 @@ func ensureNearCacheOptions(options *NearCacheOptions) error {
 	// HighUnits
 	// HighUnitsMemory
 
-	if options.InvalidationStrategy != ListenAll && options.InvalidationStrategy != ListenAllInvalidate && !options.InvalidationStrategy.present() {
+	switch options.InvalidationStrategy {
+	case ListenNone:
+		if !reader || options.TTL <= 0 {
+			return fmt.Errorf("ListenNone requires an independent reader with a positive TTL")
+		}
+	case ListenAll, ListenAllInvalidate, ListenPresent, ListenAuto:
+	default:
 		return fmt.Errorf("unknown near cache invalidation strategy %d", options.InvalidationStrategy)
 	}
 
