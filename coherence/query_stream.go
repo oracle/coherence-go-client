@@ -145,6 +145,12 @@ func executeValues[K comparable, V, E any](ctx context.Context, bc *baseClient[K
 // Legacy channels and iterators share one deadline, one buffered row, and a
 // request-specific cancellation path. Never decode a null as a missing key.
 func filteredQuery[K comparable, V, R any](ctx context.Context, bc *baseClient[K, V], kind pb1.NamedCacheRequestType, predicate filters.Filter, comparator any, row func(*K, *V, error) R) <-chan R {
+	return filteredQueryFrames(ctx, bc, kind, predicate, comparator, row, nil)
+}
+
+// admit runs on the producer before decoding each accepted value. An error
+// terminates just this request. The buffers are valid only during the call.
+func filteredQueryFrames[K comparable, V, R any](ctx context.Context, bc *baseClient[K, V], kind pb1.NamedCacheRequestType, predicate filters.Filter, comparator any, row func(*K, *V, error) R, admit func([]byte, []byte) error) <-chan R {
 	if err := context.Cause(ctx); err != nil {
 		return failedStream(row(nil, nil, err))
 	}
@@ -228,6 +234,11 @@ func filteredQuery[K comparable, V, R any](ctx context.Context, bc *baseClient[K
 			if kind != pb1.NamedCacheRequestType_QueryKeys {
 				if len(v) == 0 {
 					return errors.New("missing query value")
+				}
+				if admit != nil {
+					if err = admit(k, v); err != nil {
+						return err
+					}
 				}
 				if value, err = bc.valueSerializer.Deserialize(v); err != nil {
 					return err
