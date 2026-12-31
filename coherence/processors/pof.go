@@ -85,7 +85,7 @@ func validProperty(s string) bool {
 }
 
 func (u *universalUpdater) POFControl() ctl.Object {
-	if !validProperty(u.Name) {
+	if u.Name == "" {
 		return ctl.Object{}
 	}
 	return ctl.New(193, u.Name)
@@ -99,27 +99,15 @@ func (m propertyManipulator) POFControl() ctl.Object {
 }
 
 func (u *compositeUpdater) POFControl() ctl.Object {
-	return ctl.New(51, ctl.Nested(*u.Extractor), ctl.Nested(u.Updater))
+	return ctl.New(51, ctl.Nested(u.Extractor), ctl.Nested(u.Updater))
 }
 
 func (p *updaterProcessor[V]) POFControl() ctl.Object {
-	name := p.Updater.Updater.Name
-	var updater any = p.Updater.Updater
-	if i := strings.LastIndexByte(name, '.'); i >= 0 {
-		for _, part := range strings.Split(name, ".") {
-			if !validProperty(part) {
-				return ctl.Object{}
-			}
-		}
-		// Java navigates to the containing object before updating the leaf.
-		path := extractors.Chained[any, any](name[:i])
-		updater = &compositeUpdater{Extractor: &path, Updater: newUniversalUpdater(name[i+1:])}
-	}
-	return ctl.New(100, ctl.Nested(updater), ctl.Operand{Value: p.Value})
+	return ctl.New(100, ctl.Nested(p.Updater.target()), ctl.Operand{Value: p.Value})
 }
 
 func (m *compositeIncrementor[I]) POFControl() ctl.Object {
-	return ctl.New(51, ctl.Nested(*m.Extractor), ctl.Nested(m.Updater))
+	return ctl.New(51, ctl.Nested(m.Extractor), ctl.Nested(m.Updater))
 }
 
 func number[I Number](id int32, manipulator ctl.Encoder, n I, post bool) ctl.Object {
