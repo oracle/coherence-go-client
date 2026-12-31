@@ -166,15 +166,15 @@ func MultiplyLiteral[I Number](name string, value I, postInc ...bool) Processor 
 	return newNumberMultiplier(newCompositeIncrementor[I](name, true), value, postInc...)
 }
 
-// VersionedPut inserts the specified value if the version specified by the new
-// value matches the version of the current value.  If insertion occurs
+// VersionedPut requires a non-null proposed value. It inserts the value if its version
+// matches the version of the current value. If insertion occurs
 // the version of the entry within the map will be incremented.
 func VersionedPut[V any](value V, canInsert, returnCurrent bool) Processor {
 	return newVersionedPutProcessor[V](value, canInsert, returnCurrent)
 }
 
-// VersionedPutAll inserts the specified value if the version specified by the new
-// value matches the version of the current value.  If insertion occurs
+// VersionedPutAll requires non-null proposed values. Each proposal is applied if its version
+// matches the version of the current value. If insertion occurs
 // the version of the entry within the map will be incremented.
 func VersionedPutAll[K comparable, V any](entries map[K]V, canInsert, returnCurrent bool) Processor {
 	return newVersionedPutAllProcessor[K, V](entries, canInsert, returnCurrent)
