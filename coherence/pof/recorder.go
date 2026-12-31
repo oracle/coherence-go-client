@@ -201,13 +201,12 @@ func (m *partitionMasks) add(v any) (PartitionSet, error) {
 	}
 	count, ok := f.number(0)
 	mode, valid := f.number(1)
-	if !ok || !valid || count < 1 || count > maxItems || (m.count != 0 && count != m.count) {
-		return empty, fmt.Errorf("%w: inconsistent partition count or mode", errInvalid)
+	if !ok || !valid {
+		return empty, fmt.Errorf("%w: partition count or mode", errInvalid)
 	}
-	n := (int(count) + 63) / 64
-	if m.count == 0 {
-		m.count = count
-		m.seen = make([]int64, n)
+	n, err := m.size(count)
+	if err != nil {
+		return empty, err
 	}
 	_, hasGaps := f[2]
 	_, hasBits := f[3]
@@ -248,6 +247,24 @@ func (m *partitionMasks) add(v any) (PartitionSet, error) {
 	default:
 		return empty, fmt.Errorf("%w: partition mask encoding", errInvalid)
 	}
+	return m.merge(count, words)
+}
+
+func (m *partitionMasks) size(count int32) (int, error) {
+	if count < 1 || count > maxItems || (m.count != 0 && count != m.count) {
+		return 0, fmt.Errorf("%w: inconsistent partition count", errInvalid)
+	}
+	n := (int(count) + 63) / 64
+	if m.count == 0 {
+		m.count = count
+		m.seen = make([]int64, n)
+	}
+	return n, nil
+}
+
+func (m *partitionMasks) merge(count int32, words []int64) (PartitionSet, error) {
+	var empty PartitionSet
+	n := len(words)
 	if rem := count % 64; rem != 0 && uint64(words[n-1])>>rem != 0 {
 		return empty, fmt.Errorf("%w: out-of-range partition bit", errInvalid)
 	}
