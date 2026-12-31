@@ -282,7 +282,7 @@ def main():
                         "TestLiveKeyIdentity", "TestLiveReducerKeys", "TestLiveReducerSelection", "TestLiveLike", "TestLivePrimitiveTypes", "TestLiveTaggedContainers",
                         "TestLiveCQC", "TestLiveViewOutcomes", "TestLiveLocalSelections", "TestLiveViewPredicates", "TestLiveRepairKeys", "TestLiveAssociatedQueries", "TestLiveAggregateInputs", "TestLiveEventMetadata",
                         "TestLivePageFlow", "TestLiveExtractedViews", "TestLiveQueryParity", "TestLiveContinuousAggregation", "TestLiveOrderedIndexes", "TestLiveAggregators", "TestLiveNumericAggregators", "TestLiveDecimalAggregators", "TestLiveQueryOptions",
-                        "TestLiveProcessors", "TestLiveConditionalOperands", "TestLiveProcessorBranches", "TestLiveArgumentOwnership", "TestLiveNestedProperties", "TestLiveNearRefresh", "TestLiveNearPOF", "TestLiveValueTypes",
+                        "TestLiveProcessors", "TestLiveConditionalOperands", "TestLiveProcessorBranches", "TestLiveArgumentOwnership", "TestLiveNestedProperties", "TestLiveNearRefresh", "TestLiveNearPOF", "TestLiveValueTypes", "TestLiveVersionedValues",
                         "TestLiveExtendControls", "TestLiveNearPresent", "TestLiveNullableView", "TestLiveNearReaders", "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
             required.update({"TestLiveProposedWrites", "TestLiveAggregateShapes", "TestLiveProposalExpiry", "TestLiveReadOnlyView", "TestLiveGuardedExpiry"})
             if limit_pages:
