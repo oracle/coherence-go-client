@@ -115,13 +115,15 @@ func (ee *eventEmitter[L, E]) on(label L, callback func(E)) {
 	ee.callbacks[label] = result
 }
 
-// emit dispatches the specified event for all listeners associated with
-// the specified label.
-func (ee *eventEmitter[L, E]) emit(label L, event E) {
+func (ee *eventEmitter[L, E]) snapshot(label L) []func(E) {
 	ee.mutex.RLock()
 	callbacks := slices.Clone(ee.callbacks[label])
 	ee.mutex.RUnlock()
-	for _, f := range callbacks {
+	return callbacks
+}
+
+func (ee *eventEmitter[L, E]) emit(label L, event E) {
+	for _, f := range ee.snapshot(label) {
 		f(event)
 	}
 }
@@ -273,6 +275,16 @@ func newMapEvent[K comparable, V any](source NamedMap[K, V], response *proto.Map
 		oldValueBytes: &response.OldValue,
 		newValueBytes: &response.NewValue,
 	}
+}
+
+// The receiver may already have decoded the key for routing. Share only
+// immutable wire bytes, decoding mutable fields lazily on the callback worker.
+func (e mapEvent[K, V]) detached() *mapEvent[K, V] {
+	if e.keyBytes != nil {
+		e.key = nil
+	}
+	e.oldValue, e.newValue = nil, nil
+	return &e
 }
 
 // Key returns the key of the entry for which this event was raised.
@@ -527,7 +539,16 @@ func NewMapListener[K comparable, V any]() MapListener[K, V] {
 
 // dispatch dispatches the specified event to the appropriate group of listeners.
 func (l *mapListener[K, V]) dispatch(event MapEvent[K, V]) { //nolint
-	l.emitter.emit(event.Type(), event)
+	callbacks := l.emitter.snapshot(event.Type())
+	for _, callback := range callbacks {
+		// Multiple OnAny and type-specific callbacks can share a listener.
+		// Keep the single internal maintenance callback on its inline path.
+		if e, ok := event.(*mapEvent[K, V]); ok && len(callbacks) > 1 {
+			callback(e.detached())
+		} else {
+			callback(event)
+		}
+	}
 }
 
 // on registers a callback for the specified [MapEventType].

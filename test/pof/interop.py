@@ -279,7 +279,7 @@ def main():
             env["GO_CONTINUOUS"] = "1" if continuous else "0"
             if sorted_results:
                 env["GO_POF_TEST_SORTED"] = "1"
-            required = {"TestLiveLookup", "TestLiveQueryMembership", "TestLiveScopedMetadata", "TestLiveDefaultExpiry", "TestLiveByteMembership", "TestLiveViewReplacement", "TestLiveStreamIsolation", "TestLiveEmptyProcessorMaps", "TestLiveBinaryProcessors", "TestLiveBinaryPutAll", "TestLiveBundledReads", "TestLivePOF", "TestLiveRawValues", "TestJavaSnapshotBarrier", "TestJavaKeyExchange",
+            required = {"TestLiveLookup", "TestLiveListenerKeyOwnership", "TestLiveQueryMembership", "TestLiveScopedMetadata", "TestLiveDefaultExpiry", "TestLiveByteMembership", "TestLiveViewReplacement", "TestLiveStreamIsolation", "TestLiveEmptyProcessorMaps", "TestLiveBinaryProcessors", "TestLiveBinaryPutAll", "TestLiveBundledReads", "TestLivePOF", "TestLiveRawValues", "TestJavaSnapshotBarrier", "TestJavaKeyExchange",
                         "TestJavaAccountExample", "TestLivePOFEvolution", "TestLivePortableHierarchy", "TestLivePOFExpiry", "TestLiveCacheExpiry",
                         "TestLiveNullableRows", "TestLiveJSONNumbers", "TestLiveStructuredNumbers", "TestLiveScopedMutations", "TestLiveViewBulk", "TestLiveNullableRepair", "TestLiveViewQueries", "TestLiveLocalPredicates", "TestLiveWritableViews", "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLivePathControls",
                         "TestLiveKeyIdentity", "TestLiveListenerKeyIdentity", "TestLiveReducerKeys", "TestLiveReducerSelection", "TestLiveLike", "TestLivePrimitiveTypes", "TestLiveTaggedContainers",
