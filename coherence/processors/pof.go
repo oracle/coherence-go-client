@@ -41,8 +41,7 @@ func (p *compositeProcessor) POFControl() ctl.Object {
 }
 
 func conditional(id int32, f filters.Filter, fields ...any) ctl.Object {
-	switch f.(type) {
-	case nil, *filters.MapEventFilter, filters.MapEventFilter:
+	if f == nil || filters.IsQueryOnly(f) || filters.IsEventSelector(f) {
 		return ctl.Object{}
 	}
 	return ctl.New(id, append([]any{ctl.Nested(f)}, fields...)...)

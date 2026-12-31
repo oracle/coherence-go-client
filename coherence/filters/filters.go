@@ -663,10 +663,6 @@ func restricted(f Filter, event bool, depth int) bool {
 		return event || depth > 0 || !v.validEvent()
 	case *inKeySetFilter, *keyAssociatedFilter, *partitionedFilter:
 		return true
-	case *MapEventFilter:
-		return event || (v != nil && v.singleFilterHolder != nil && restricted(v.Filter, false, depth+1))
-	case MapEventFilter:
-		return event || (v.singleFilterHolder != nil && restricted(v.Filter, false, depth+1))
 	case *priorityFilter:
 		return restricted(v.Filter, true, depth+1)
 	case *notFilter:

@@ -112,7 +112,7 @@ func (s *viewStream[K, V]) subscribe(ctx context.Context, predicate filters.Filt
 		if i == 1 && s.server != nil {
 			frame = s.server.upsert
 		} else {
-			frame, err = s.bc.session.serializeControl(filters.NewEventFilter(mask, predicate))
+			frame, err = s.bc.session.encodeControl(filters.NewEventFilter(mask, predicate))
 			if err != nil {
 				return err
 			}

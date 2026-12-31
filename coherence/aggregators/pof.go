@@ -7,6 +7,7 @@
 package aggregators
 
 import (
+	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/internal/controls"
 	"reflect"
 
@@ -58,6 +59,9 @@ func (a *groupByAggregatorImpl[G, T]) POFControl() ctl.Object {
 	}
 	var having any
 	if a.Fltr != nil {
+		if filters.IsEventSelector(a.Fltr) || filters.IsQueryOnly(a.Fltr) {
+			return ctl.Object{}
+		}
 		having = ctl.Nested(a.Fltr)
 	}
 	return ctl.New(34, ctl.Nested(e), ctl.Nested(a.Agg), having)
