@@ -55,3 +55,32 @@ func TestLiveEmptySelection(t *testing.T) {
 		check(81, 81)
 	})
 }
+
+func TestLiveMutationScope(t *testing.T) {
+	runAggregationCases(t, "mutation-scope", func(t *testing.T, ctx context.Context, _ *c.Session, m c.NamedMap[string, any], _, _ string) {
+		type optionalFilter struct{ filters.Filter }
+		var typed *optionalFilter
+		g := gomega.NewWithT(t)
+		g.Expect(m.PutAll(ctx, map[string]any{"a": int32(7), "b": int32(42)})).To(gomega.Succeed())
+		proc := processors.ConditionalPut(filters.Always(), int32(81))
+		for _, f := range []filters.Filter{nil, typed} {
+			g.Expect(c.InvokeAllFilterBlind(ctx, m, f, proc)).To(gomega.MatchError(c.ErrMissingInvokeFilter))
+			rows := c.InvokeAllFilter[string, any, any](ctx, m, f, proc)
+			g.Expect((<-rows).Err).To(gomega.MatchError(c.ErrMissingInvokeFilter))
+			g.Expect(rows).To(gomega.BeClosed())
+			errors := 0
+			for _, err := range c.StreamInvokeAllFilter[string, any, any](ctx, m, f, proc) {
+				g.Expect(err).To(gomega.MatchError(c.ErrMissingInvokeFilter))
+				errors++
+			}
+			g.Expect(errors).To(gomega.Equal(1))
+		}
+		g.Expect(c.AggregateFilter(ctx, m, nil, a.Count())).To(gomega.HaveValue(gomega.Equal(int64(2))))
+		g.Expect(m.Get(ctx, "a")).To(gomega.HaveValue(gomega.BeNumerically("==", 7)))
+		g.Expect(m.Get(ctx, "b")).To(gomega.HaveValue(gomega.BeNumerically("==", 42)))
+		g.Expect(c.InvokeAllFilterBlind(ctx, m, filters.Always(), proc)).To(gomega.Succeed())
+		for _, key := range []string{"a", "b"} {
+			g.Expect(m.Get(ctx, key)).To(gomega.HaveValue(gomega.BeNumerically("==", 81)))
+		}
+	})
+}

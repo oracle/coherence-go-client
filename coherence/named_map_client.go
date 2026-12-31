@@ -50,6 +50,7 @@ func Invoke[K comparable, V, R any](ctx context.Context, nm NamedMap[K, V], key 
 }
 
 // InvokeAllFilter invokes the specified function against the entries matching the specified filter.
+// A nil filter returns [ErrMissingInvokeFilter]. Use filters.Always() for the whole cache.
 // Functions are invoked atomically against a specific entry as the function may mutate the entry.
 // The type parameter is R = type of the result of the invocation.
 //
@@ -79,6 +80,7 @@ func InvokeAllFilter[K comparable, V any, R any](ctx context.Context, nm NamedMa
 }
 
 // InvokeAllFilterBlind invokes the specified function against the entries matching the specified filter but does not return results via a channel.
+// A nil filter returns [ErrMissingInvokeFilter]. Use filters.Always() for the whole cache.
 // This is a utility function that differs from [InvokeAllFilter] and is useful when you do not
 // care about the result of the [InvokeAllFilter], just if it succeeded or not. If error is nil then the operation was successful,
 // otherwise the first error encountered is returned. If you wish to know all the errors use the [InvokeAllFilter] function.

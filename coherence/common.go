@@ -22,6 +22,7 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 	"io"
 	"os"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -939,12 +940,36 @@ func invokePrepared[K comparable, V, R any](newCtx context.Context, bc *baseClie
 	return decode(result.Value)
 }
 
+// ErrMissingInvokeFilter prevents a filtered invocation from accidentally
+// reaching the entire cache. Use InvokeAll or filters.Always() for all keys.
+var ErrMissingInvokeFilter = errors.New("filtered invocation requires a non-nil filter")
+
+func missingInvokeFilter(f filters.Filter) bool {
+	v := reflect.ValueOf(f)
+	switch v.Kind() {
+	case reflect.Invalid:
+		return true
+	case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
 // executeInvokeAll executes the InvokeAll operation with filter or keys, against a baseClient.
 func executeInvokeAllFilterOrKeys[K comparable, V any, R any](ctx context.Context, bc *baseClient[K, V], fltr filters.Filter, keys []K, proc processors.Processor) <-chan *StreamedEntry[K, R] {
 	return invokeAllStream(ctx, bc, fltr, keys, proc, makeStreamedEntry[K, R])
 }
 
 func invokeAllStream[K comparable, V, R, T any](ctx context.Context, bc *baseClient[K, V], fltr filters.Filter, keys []K, proc processors.Processor, row func(*K, *R, error) *StreamedEntry[K, T]) <-chan *StreamedEntry[K, T] {
+	// Empty key selections already completed locally. A missing filter
+	// here would remove the last restriction on a potentially mutating call.
+	if err := context.Cause(ctx); err != nil {
+		return failedStream(&StreamedEntry[K, T]{Err: err})
+	}
+	if len(keys) == 0 && missingInvokeFilter(fltr) {
+		return failedStream(&StreamedEntry[K, T]{Err: ErrMissingInvokeFilter})
+	}
 	ctx, cancel := bc.session.ensureContext(ctx)
 	fail := func(err error) <-chan *StreamedEntry[K, T] {
 		if cancel != nil {

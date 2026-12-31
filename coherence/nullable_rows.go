@@ -40,6 +40,7 @@ func StreamInvokeAllKeys[K comparable, V, R any](ctx context.Context, m NamedMap
 // StreamInvokeAllFilter has the same delivery and cancellation semantics as
 // [StreamInvokeAllKeys] for entries matching predicate. Pass filters.Always()
 // to invoke over all entries. Each iteration starts a new invocation.
+// A nil filter returns [ErrMissingInvokeFilter]. Use filters.Always() for the whole cache.
 func StreamInvokeAllFilter[K comparable, V, R any](ctx context.Context, m NamedMap[K, V], predicate filters.Filter, proc processors.Processor) iter.Seq2[Entry[K, *R], error] {
 	return nullableRows(ctx, m, func(ctx context.Context, bc *baseClient[K, V]) <-chan *StreamedEntry[K, *R] {
 		return invokeAllStream(ctx, bc, predicate, nil, proc, nullableEntry[K, R])
