@@ -17,6 +17,7 @@ import (
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/internal/controls"
+	"github.com/oracle/coherence-go-client/v2/internal/jsonkey"
 	pb "github.com/oracle/coherence-go-client/v2/proto/v1"
 )
 
@@ -35,9 +36,12 @@ var errListenerOverflow = errors.New("too many map events before listener acknow
 // Both protocols share the same local subscription state. The receiver must
 // be able to route events while a caller waits for the proxy to acknowledge.
 type listenerRegistry[K comparable, V any] struct {
-	set             *listenerSet
-	mu              sync.Mutex
+	set *listenerSet
+	mu  sync.Mutex
+	// Keep a typed index for maintenance teardown without calling the
+	// application serializer. JSON subscriptions match by frozen key bytes.
 	keys            map[K]*listenerGroup[K, V]
+	byJSON          map[string]*listenerGroup[K, V]
 	filters         map[filters.Filter]*listenerGroup[K, V]
 	byID            map[int64][]*listenerGroup[K, V]
 	paused, running bool
@@ -74,11 +78,12 @@ func (g *listenerGroup[K, V]) selector() selector {
 }
 
 type listenerGroup[K comparable, V any] struct {
-	key, filter []byte
-	filterID    int64
-	listeners   map[MapListener[K, V]]struct{}
-	lite        bool
-	pending     *pendingListener[K, V]
+	key, filter    []byte
+	filterID       int64
+	representative K
+	listeners      map[MapListener[K, V]]struct{}
+	lite           bool
+	pending        *pendingListener[K, V]
 }
 
 type pendingListener[K comparable, V any] struct {
@@ -97,7 +102,7 @@ func newListenerRegistry[K comparable, V any](session *Session, name string) *li
 		}
 	}
 	return &listenerRegistry[K, V]{
-		set: set, keys: make(map[K]*listenerGroup[K, V]), filters: make(map[filters.Filter]*listenerGroup[K, V]), byID: make(map[int64][]*listenerGroup[K, V]),
+		set: set, byJSON: make(map[string]*listenerGroup[K, V]), keys: make(map[K]*listenerGroup[K, V]), filters: make(map[filters.Filter]*listenerGroup[K, V]), byID: make(map[int64][]*listenerGroup[K, V]),
 	}
 }
 
@@ -131,22 +136,6 @@ func (bc *baseClient[K, V]) changeListener(ctx context.Context, listener MapList
 	ctx, cancel := bc.session.ensureContext(ctx)
 	if cancel != nil {
 		defer cancel()
-	}
-	// Index dynamic JSON listeners by the same Go key an incoming event
-	// will carry. For example, int64(1) and float64(1) share a wire key.
-	// Normalize removal too, including rollback after a failed subscribe.
-	if key != nil && bc.format == "json" && reflect.TypeFor[K]().Kind() == reflect.Interface {
-		frame, err := bc.keySerializer.Serialize(*key)
-		if err != nil {
-			return err
-		}
-		key, err = bc.keySerializer.Deserialize(frame)
-		if err != nil {
-			return err
-		}
-		if key == nil || !reflect.ValueOf(*key).Comparable() {
-			return ErrInvalidJSONKey
-		}
 	}
 	// Serialize changes for this wire subscription set, independently of dispatch.
 	var compensating bool
@@ -225,7 +214,7 @@ func (bc *baseClient[K, V]) prepareListener(listener MapListener[K, V], key *K, 
 	r := bc.listeners
 	group := r.filters[filter]
 	var encodedKey []byte
-	if key != nil && bc.format == "pof" {
+	if key != nil {
 		// Validate before indexing. An interface key can contain a slice
 		// or a record whose identity would change on the wire.
 		var err error
@@ -233,9 +222,20 @@ func (bc *baseClient[K, V]) prepareListener(listener MapListener[K, V], key *K, 
 		if err != nil {
 			return nil, false, err
 		}
-	}
-	if key != nil {
-		group = r.keys[*key]
+		if bc.format == "json" {
+			// The retained representative must be detached from the caller.
+			// Decode dynamic numbers using the same rules as incoming events.
+			key, err = bc.keySerializer.Deserialize(encodedKey)
+			if err != nil {
+				return nil, false, err
+			}
+			if key == nil || !reflect.ValueOf(*key).Comparable() {
+				return nil, false, ErrInvalidJSONKey
+			}
+			group = r.byJSON[string(encodedKey[1:])]
+		} else {
+			group = r.keys[*key]
+		}
 		if group != nil && encodedKey != nil && !bytes.Equal(group.key, encodedKey) {
 			return nil, false, errors.New("listener key encoding changed")
 		}
@@ -265,7 +265,11 @@ func (bc *baseClient[K, V]) prepareListener(listener MapListener[K, V], key *K, 
 	lite := action == addLite
 	if len(group.listeners) == 0 {
 		if key != nil {
+			group.representative = *key
 			r.keys[*key] = group
+			if bc.format == "json" {
+				r.byJSON[string(group.key[1:])] = group
+			}
 		} else {
 			r.filters[filter] = group
 			if wire := r.set.routes[group.selector()]; wire != nil {
@@ -327,7 +331,10 @@ func (bc *baseClient[K, V]) finishListener(ctx context.Context, group *listenerG
 	empty := len(group.listeners) == 0
 	if empty {
 		if key != nil {
-			delete(r.keys, *key)
+			delete(r.keys, group.representative)
+			if bc.format == "json" {
+				delete(r.byJSON, string(group.key[1:]))
+			}
 		} else {
 			delete(r.filters, filter)
 			siblings := slices.DeleteFunc(r.byID[group.filterID], func(g *listenerGroup[K, V]) bool { return g == group })
@@ -352,9 +359,6 @@ func (bc *baseClient[K, V]) newListenerGroup(key *K, encodedKey []byte, filter f
 	var err error
 	if key != nil {
 		group.key = encodedKey
-		if encodedKey == nil {
-			group.key, err = bc.keySerializer.Serialize(*key)
-		}
 	} else {
 		switch filter.(type) {
 		case filters.MapEventFilter, *filters.MapEventFilter, *projectionFilter:
@@ -539,7 +543,15 @@ func (bc *baseClient[K, V]) dispatchMapEvent(event *mapEvent[K, V], ids []int64)
 	// listener receives a separate event containing the original values.
 	if !event.transformed {
 		if key != nil && reflect.ValueOf(*key).Comparable() {
-			collect(r.keys[*key])
+			if bc.format == "json" && event.keyBytes != nil {
+				// Key already checked the original frame for lossless decoding.
+				token, normalizeErr := jsonkey.Normalize(bytes.TrimSpace((*event.keyBytes)[1:]))
+				if normalizeErr == nil {
+					collect(r.byJSON[string(token)])
+				}
+			} else {
+				collect(r.keys[*key])
+			}
 		} else if len(r.keys) > 0 {
 			// An unreadable key cannot identify its per-key maintenance
 			// listener. Withdraw possible hits and revoke all pending fills.
