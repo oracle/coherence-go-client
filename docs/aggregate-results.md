@@ -75,6 +75,14 @@ Duplicate or unexpected rows fail the entire operation. The check follows
 the same reducer across groups, and independent composite children may
 each report a key. Filter-only aggregates still reject duplicate rows.
 
+The client captures known aggregate result contracts from the final encoded
+request before waiting for readiness or dispatching. This includes custom JSON
+encoders that emit built-in aggregate aliases. Composite lengths, nested group
+containers and reducer key selections are checked before application result
+decoders run. The call also owns its declared result bindings, so subsequent
+changes to a control do not change an in-flight result contract. Unknown
+application aggregate aliases retain their custom result handling.
+
 ## Dynamic JSON values and processors
 
 Use `coherence.WithJSONNumbers()` when opening a session to decode bare

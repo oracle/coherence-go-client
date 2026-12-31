@@ -287,7 +287,7 @@ def main():
                         "TestLivePageFlow", "TestLiveExtractedViews", "TestLiveQueryParity", "TestLiveContinuousAggregation", "TestLiveOrderedIndexes", "TestLiveAggregators", "TestLiveNumericAggregators", "TestLiveDecimalAggregators", "TestLiveQueryOptions",
                         "TestLiveProcessors", "TestLiveOrderedQuery", "TestLiveConditionalOperands", "TestLiveProcessorBranches", "TestLiveArgumentOwnership", "TestLiveNestedProperties", "TestLiveNearRefresh", "TestLiveNearPOF", "TestLiveValueTypes", "TestLiveVersionedValues", "TestLiveEncodedWrites",
                         "TestLiveExtendControls", "TestLiveNearPresent", "TestLiveNullableView", "TestLiveNearReaders", "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
-            required.update({"TestLiveProposedWrites", "TestLiveAggregateShapes", "TestLiveProposalExpiry", "TestLiveReadOnlyView", "TestLiveGuardedExpiry"})
+            required.update({"TestLiveFinalAggregates", "TestLiveProposedWrites", "TestLiveAggregateShapes", "TestLiveProposalExpiry", "TestLiveReadOnlyView", "TestLiveGuardedExpiry"})
             required.update({"TestLiveBeanPaths", "TestLiveListenerInputs", "TestLiveListenerUnion"})
             if limit_pages:
                 env["GO_POF_TEST_LIMIT"] = "1"
