@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/oracle/coherence-go-client/v2/internal/controls"
 	"math"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
@@ -18,7 +19,7 @@ import (
 )
 
 func (a *topNAggregator[E, R]) valid() bool {
-	return a.Results > 0 && a.Results <= math.MaxInt32 && *a.Extractor != nil && extractors.IsValueComparator(a.Comparator)
+	return a.Results > 0 && a.Results <= math.MaxInt32 && !controls.Missing(*a.Extractor) && extractors.IsValueComparator(a.Comparator)
 }
 func (a *topNAggregator[E, R]) MarshalJSON() ([]byte, error) {
 	if !a.valid() {
@@ -73,13 +74,13 @@ func GroupByMulti[T any](agg Aggregator[T], parts ...any) Aggregator[TupleGroups
 	return g
 }
 func (g *tupleAggregator[T]) POFControl() ctl.Object {
-	if g.width < 2 || g.Aggregator == nil {
+	if g.width < 2 || controls.Missing(g.Aggregator) {
 		return ctl.Object{}
 	}
 	return ctl.New(34, ctl.Nested(g.Extractor), ctl.Nested(g.Aggregator), nil)
 }
 func (g *tupleAggregator[T]) MarshalJSON() ([]byte, error) {
-	if g.width < 2 || g.Aggregator == nil {
+	if g.width < 2 || controls.Missing(g.Aggregator) {
 		return nil, fmt.Errorf("%w: GroupByMulti requires two or more extractors and an aggregator", pof.ErrUnsupported)
 	}
 	type wire tupleAggregator[T]

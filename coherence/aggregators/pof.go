@@ -7,6 +7,7 @@
 package aggregators
 
 import (
+	"github.com/oracle/coherence-go-client/v2/internal/controls"
 	"reflect"
 
 	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
@@ -52,7 +53,7 @@ func (a *topNAggregator[E, R]) POFControl() ctl.Object {
 func (a *groupByAggregatorImpl[G, T]) POFControl() ctl.Object {
 	// MultiExtractor returns a collection, which cannot be a Go group key.
 	e, ok := (*a.Extractor).(ctl.Encoder)
-	if !ok || e.POFControl().ID == 54 {
+	if !ok || controls.Missing(e) || e.POFControl().ID == 54 {
 		return ctl.Object{}
 	}
 	var having any
@@ -73,7 +74,7 @@ func (a *orderedComposite) POFControl() ctl.Object {
 		return ctl.Object{}
 	}
 	for _, child := range a.Aggregators {
-		if _, ok := child.(interface{ isAggregator() }); !ok {
+		if _, ok := child.(interface{ isAggregator() }); !ok || controls.Missing(child) {
 			return ctl.Object{}
 		}
 	}

@@ -7,6 +7,8 @@
 package extractors
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 )
 
@@ -85,6 +87,13 @@ func ExtractorComparator[E any](extractor ValueExtractor[any, E], ascending bool
 
 type universalExtractor[T, E any] struct {
 	abstractExtractor
+}
+
+func (ue *universalExtractor[T, E]) MarshalJSON() ([]byte, error) {
+	if strings.TrimSpace(ue.Name) == "" {
+		return nil, fmt.Errorf("extractor requires a nonempty name")
+	}
+	return json.Marshal(ue.abstractExtractor)
 }
 
 func newUniversalExtractor[T, E any](name string) *universalExtractor[T, E] {
