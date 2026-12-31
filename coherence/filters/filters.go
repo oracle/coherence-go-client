@@ -817,6 +817,19 @@ type MapEventFilter struct {
 	Mask MapEventMask `json:"mask"`
 }
 
+func (mef MapEventFilter) validMask() bool {
+	return mef.singleFilterHolder != nil && mef.Mask > 0 && mef.Mask&^0x3f == 0
+}
+
+// MarshalJSON rejects invalid event masks before a subscription is installed.
+func (mef MapEventFilter) MarshalJSON() ([]byte, error) {
+	if !mef.validMask() {
+		return nil, fmt.Errorf("invalid map event mask %d", int(mef.Mask))
+	}
+	type wire MapEventFilter
+	return json.Marshal(wire(mef))
+}
+
 func (mef MapEventFilter) String() string {
 	return fmt.Sprintf("MapEventFilter{mask=%v, type=%v, filter=%v}",
 		mef.Mask, mef.singleFilterHolder.Type, mef.singleFilterHolder.Filter)

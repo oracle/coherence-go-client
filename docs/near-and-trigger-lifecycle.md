@@ -119,3 +119,12 @@ These requirements go beyond ordinary listener recovery. Go does not
 expose managed trigger installation. A durable server registration ID,
 owner checks, status lookup and conditional removal would enable recovery
 without guessing which rule is active.
+
+## Map listener identities
+
+Keep the listener and selector used for registration so the same objects
+can be used for removal. Each must be a comparable, non-nil Go value that
+equals itself. For a custom filter containing slices, pass a stable pointer.
+A plain nil filter still selects all entries. A typed nil filter is invalid.
+Event masks must specify at least one of the six supported event bits and
+no unknown bits.

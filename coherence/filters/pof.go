@@ -86,7 +86,7 @@ func (f *betweenFilter[V]) POFControl() ctl.Object { return ctl.New(64, ctl.Chil
 
 // POFControl retains an explicitly absent predicate, distinct from Always.
 func (f MapEventFilter) POFControl() ctl.Object {
-	if f.singleFilterHolder == nil || f.Mask <= 0 || f.Mask&^0x3f != 0 {
+	if !f.validMask() {
 		return ctl.Object{}
 	}
 	var predicate any
