@@ -5,6 +5,29 @@ the operation with the membership predicate frozen when the view opened.
 A projected view uses the original source values. A local change or projection
 index can therefore show an earlier state.
 
+## Switching between local keys and values
+
+Use `full.ToKeys(ctx)` to replace a full continuous query cache with a
+`ContinuousKeySet`. Use `keys.ToValues(ctx)` for the reverse direction.
+The new handle keeps the backing map, the original serialized predicate and
+all configured limits. Values count toward the resident byte limit when
+switching back to a full image. The caller closes the returned handle.
+
+The original stays subscribed while the client registers independent
+listeners and reconciles a new scan. Budget for two concurrent images during
+this interval. The context bounds preparation. On success the returned
+handle has a higher generation and its own lifetime. The old handle closes
+and its change streams and indexes retire. Subscribe and build indexes on
+the returned handle to observe the new generation. Already admitted writes
+follow their existing lifetime rules. Switching from a writer's read-only
+image also closes the writer.
+
+If opening fails, the original handle stays in its own lifecycle. A close,
+interrupted generation or competing successful replacement prevents a
+stale handover. Only a single attempt can succeed for any original handle.
+There is no continuous event history between handles. Projected and
+server-extracted views keep their own result types and have no mode switch.
+
 ## Reading a keys-only view
 
 ```go

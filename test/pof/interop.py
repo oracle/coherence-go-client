@@ -276,7 +276,7 @@ def main():
             env["GO_CONTINUOUS"] = "1" if continuous else "0"
             if sorted_results:
                 env["GO_POF_TEST_SORTED"] = "1"
-            required = {"TestLiveLookup", "TestLiveStreamIsolation", "TestLiveBinaryProcessors", "TestLiveBinaryPutAll", "TestLiveBundledReads", "TestLivePOF", "TestLiveRawValues", "TestJavaSnapshotBarrier", "TestJavaKeyExchange",
+            required = {"TestLiveLookup", "TestLiveViewReplacement", "TestLiveStreamIsolation", "TestLiveBinaryProcessors", "TestLiveBinaryPutAll", "TestLiveBundledReads", "TestLivePOF", "TestLiveRawValues", "TestJavaSnapshotBarrier", "TestJavaKeyExchange",
                         "TestJavaAccountExample", "TestLivePOFEvolution", "TestLivePortableHierarchy", "TestLivePOFExpiry", "TestLiveCacheExpiry",
                         "TestLiveNullableRows", "TestLiveJSONNumbers", "TestLiveScopedMutations", "TestLiveViewBulk", "TestLiveWritableViews", "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLivePathControls",
                         "TestLiveKeyIdentity", "TestLiveReducerKeys", "TestLiveReducerSelection", "TestLiveLike", "TestLivePrimitiveTypes", "TestLiveTaggedContainers",
