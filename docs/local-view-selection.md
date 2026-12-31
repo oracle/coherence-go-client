@@ -21,6 +21,47 @@ for an ordered scalar range. The budget charges the serialized key and
 value per row. A gap retires the index. Wait for a new ready generation
 and build a new index explicitly.
 
+## Reuse a value filter
+
+`SelectLocal` takes a single committed image of a full, projected or
+extracted view. It reads the resident values, including mapped nulls.
+It never sends a query or creates an index. A projection is already
+materialized, so predicates apply to its result type.
+
+```go
+// For a *coherence.ContinuousQueryCache[string, int32].
+id := extractors.Identity[int32]()
+scope := filters.Or(filters.IsNil(id), filters.Between(id, 10, 20))
+rows, err := coherence.SelectLocal(view, scope, true)
+```
+
+The final argument requests ascending order when true and descending
+order when false. Null comes first in ascending order and last in
+descending order. Equal values always use ascending serialized-key
+order. Strings follow Java UTF-16 code units. Only `int32`, `int64` and
+`string` are supported. The identity extractor and literals must match
+the exact value type.
+
+Use `Always`, `Never`, equality and ordered comparisons, `Between`
+with endpoint options, `In`, `IsNil`, `IsNotNil`, and the usual logical
+combinations. An empty membership list matches nothing.
+A null value matches `IsNil` and `NotEqual` to a non-null operand.
+Ordered comparisons exclude null. Unsupported filters, including key and
+property extractors, return a local error. Choose an explicit source
+query for a keys-only view or for server-side evaluation.
+
+`filters.CompileLocal[int32](scope)` returns a reusable function of
+`*int32`. It snapshots its operands and validates every branch, including
+those that could short-circuit. The limits are 64 levels and 65,536
+filter occurrences plus membership values combined. A compiled function
+can also be used as the residual predicate of `SelectIndexed`.
+
+The application owns each local index it opens. Closing a view retires
+its local indexes. A backing index installed explicitly with
+`coherence.AddIndex` is shared with other clients and survives local
+detach. Coordinate its removal with those clients before calling
+`coherence.RemoveIndex`.
+
 ## Watch a selection
 
 All three view shapes offer `ChangesForKey(ctx, key, maxPending, maxBytes)`.
