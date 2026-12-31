@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
+	"github.com/oracle/coherence-go-client/v2/internal/controls"
 	"github.com/oracle/coherence-go-client/v2/internal/jsonkey"
 )
 
@@ -614,6 +615,11 @@ func restricted(f Filter, event bool, depth int) bool {
 	if depth >= 64 {
 		return true
 	}
+	// A listener may omit its top-level predicate. A missing child is
+	// never a valid restriction, including a typed nil interface.
+	if controls.Missing(f) {
+		return event || depth > 0
+	}
 	switch v := f.(type) {
 	case eventSelector:
 		return event || depth > 0 || !v.validEvent()
@@ -633,8 +639,6 @@ func restricted(f Filter, event bool, depth int) bool {
 				return true
 			}
 		}
-	case nil:
-		return event
 	}
 	return false
 }

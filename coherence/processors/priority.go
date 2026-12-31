@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/oracle/coherence-go-client/v2/internal/controls"
 	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
 
@@ -32,7 +33,7 @@ type priorityProcessor struct {
 }
 
 func (p *priorityProcessor) MarshalJSON() ([]byte, error) {
-	if p.Processor == nil || !ctl.ValidPriority(p.ExecutionTimeout, p.RequestTimeout, p.SchedulingPriority) {
+	if controls.Missing(p.Processor) || !ctl.ValidPriority(p.ExecutionTimeout, p.RequestTimeout, p.SchedulingPriority) {
 		return nil, errors.New("invalid priority processor or scheduling options")
 	}
 	type wire priorityProcessor
