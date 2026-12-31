@@ -65,7 +65,7 @@ func localProjectionRegistry(t *testing.T) *pof.Registry {
 }
 
 func TestLocalProjectionCodec(t *testing.T) {
-	for _, codec := range []c.Serializer[localProjectedRecord]{c.NewSerializer[localProjectedRecord]("json"), pof.NewSerializer[localProjectedRecord](localProjectionRegistry(t))} {
+	for _, codec := range []c.Serializer[localProjectedRecord]{c.NewSerializer[localProjectedRecord]("json"), pof.NewSerializer[localProjectedRecord](pof.NewCodec(localProjectionRegistry(t)))} {
 		for _, value := range []localProjectedRecord{{}, {Detail: &localProjectedDetail{false, -32768, -128}, Literal: true}, {Detail: &localProjectedDetail{true, 32767, 127}}} {
 			g := gomega.NewWithT(t)
 			frame, err := codec.Serialize(value)
