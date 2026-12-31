@@ -62,6 +62,48 @@ its local indexes. A backing index installed explicitly with
 detach. Coordinate its removal with those clients before calling
 `coherence.RemoveIndex`.
 
+## Filter and order by key or field
+
+Use `SelectLocalEntries` to filter and sort a detached image of a full,
+projected or extracted view. The filter sees the resident values. It cannot
+inspect source fields that a projection discarded. The call scans the local
+image once and sends no cache request.
+
+For a view of records with string keys and an exported int32 field tagged
+`json:"score"`, select the two requested keys with positive scores and
+show the highest score first.
+
+```go
+key := extractors.Key[string]()
+score := extractors.Extract[int32]("score")
+scope := filters.And(filters.In(key, []string{"a", "b"}), filters.Greater(score, 0))
+rows, err := coherence.SelectLocalEntries(view, scope, score, false)
+```
+
+* Use Key for the entire key, Identity for a scalar value or Extract for
+  one direct exported struct field. Field names use the JSON tag, falling
+  back to the Go name, even for POF sessions. Selection reads the decoded
+  struct. Missing encoded properties therefore use the decoded field value.
+  Unknown names, ambiguous names, ignored fields, embedded fields, nested
+  paths, methods and POF indexes are unsupported.
+* Selectors use exact int32, int64 or string types. Fields can also be
+  pointers to these types. Strings compare in Java UTF-16 order. Null sorts
+  first ascending and last descending. Ties always use ascending serialized
+  key order.
+* A missing key contributes no row. A mapped null keeps its key. Its
+  properties and nil pointer fields compare as null. IsNil and NotEqual
+  to a non-null scalar match null. Ordered comparisons and In do not.
+* Use the comparisons, membership, ranges, null tests and logical groups
+  supported by filters.CompileLocal. All branches are checked before
+  reading rows, up to 64 levels and 65,536 filter occurrences and membership
+  values combined. An unavailable or closed view returns an error.
+
+For an existing property index, pass the function returned by
+`filters.CompileLocalEntry[K, V](scope)` to `coherence.SelectIndexed`
+as the residual predicate. That call uses the index ranges for ordering.
+The scan above neither creates nor requires an index. Changing a returned
+row does not update the view or the backing cache.
+
 ## Watch a selection
 
 All three view shapes offer `ChangesForKey(ctx, key, maxPending, maxBytes)`.

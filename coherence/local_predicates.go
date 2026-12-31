@@ -10,6 +10,7 @@ import (
 	"cmp"
 	"errors"
 
+	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/internal/controls"
 )
@@ -53,4 +54,29 @@ func compareLocal[V filters.LocalScalar](a, b *V) int {
 		return compareJavaStrings(x, any(*b).(string))
 	}
 	return cmp.Compare(*a, *b)
+}
+
+// SelectLocalEntries filters and orders a detached, committed view image.
+// Selectors can read the whole key, the scalar value or a direct struct
+// field. See [filters.CompileLocalEntry]. Nulls sort first in ascending
+// order and last in descending order. Ties retain ascending encoded key
+// order in either direction. This is a local scan with no backing query.
+func SelectLocalEntries[K comparable, V any, E filters.LocalScalar](view LocalValueView[K, V], predicate filters.Filter, orderBy extractors.ValueExtractor[any, E], ascending bool) ([]Entry[K, *V], error) {
+	if controls.Missing(view) {
+		return nil, errors.New("SelectLocalEntries requires a value view")
+	}
+	match, err := filters.CompileLocalEntry[K, V](predicate)
+	if err != nil {
+		return nil, err
+	}
+	read, err := extractors.LocalAccessor[K, V](orderBy)
+	if err != nil {
+		return nil, err
+	}
+	return view.SelectOrdered(match, func(a, b Entry[K, *V]) int {
+		if !ascending {
+			a, b = b, a
+		}
+		return compareLocal(read(a.Key, a.Value), read(b.Key, b.Value))
+	})
 }
