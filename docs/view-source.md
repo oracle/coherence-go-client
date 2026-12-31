@@ -66,3 +66,15 @@ a processor that checks the predicate and sets expiry in one operation.
 [Local selection](local-view-selection.md) covers subscription filters,
 source and projection indexes, ordered reads and their reset behavior.
 These operations use the committed image. They do not query the server.
+
+## Local multi-key reads
+
+Use `view.GetAll(keys)` on a full, projected or extracted image to read a
+subset of a single local commit. This call accepts no context and sends no
+RPC. It returns detached entries in first-request order, coalescing repeated
+serialized identities. Missing keys have no row and a mapped null has a nil
+value. A decoding failure discards the whole result. A later commit can
+become visible while the caller decodes the captured image.
+
+Keys-only views have no resident values. Their `GetAllFromSource(ctx, keys)`
+continues to perform a fresh filtered read.

@@ -169,3 +169,35 @@ func TestRangeKeyRanks(t *testing.T) {
 		t.Fatal(keys, err)
 	}
 }
+
+func TestLocalViewGetAll(t *testing.T) {
+	c, g := localImage(t)
+	commitValue(t, g, "42")
+	const b = "\x15\"b\""
+	c.image.rows[b] = "\x15null"
+	c.image.rows["\x15\"bad\""] = "malformed"
+	codec := &rankCodec{Serializer: c.bc.valueSerializer, hook: func() {
+		// Decoding the first value must not observe a second value committed later.
+		commitValue(t, g, "86")
+	}}
+	v := ProjectedQueryCache[string, int, int]{view: c, codec: codec}
+	rows, err := v.GetAll([]string{"b", "missing", "a", "b", "a"})
+	if err != nil || len(rows) != 2 || rows[0].Key != "b" || rows[0].Value != nil || rows[1].Key != "a" || rows[1].Value == nil || *rows[1].Value != 42 || codec.calls != 2 {
+		t.Fatal(rows, err, codec.calls)
+	}
+	*rows[1].Value = 4
+	latest, err := c.GetAll([]string{"a"})
+	if err != nil || len(latest) != 1 || latest[0].Value == nil || *latest[0].Value != 86 {
+		t.Fatal(latest, err)
+	}
+	if result, err := c.GetAll([]string{"a", "bad"}); result != nil || err == nil {
+		t.Fatal(result, err)
+	}
+	if result, err := c.GetAll(nil); len(result) != 0 || err != nil {
+		t.Fatal(result, err)
+	}
+	g.lost(errors.New("gap"))
+	if result, err := v.GetAll(nil); result != nil || !errors.Is(err, ErrViewUnavailable) {
+		t.Fatal(result, err)
+	}
+}
