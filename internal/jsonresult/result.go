@@ -45,7 +45,7 @@ func Decode(raw []byte, out any) error {
 	switch target := out.(type) {
 	case *any:
 		var item any
-		if err := withNumbers(raw, &item); err != nil {
+		if err := DecodeNumbers(raw, &item); err != nil {
 			return err
 		}
 		v, err := dynamic(item)
@@ -55,7 +55,7 @@ func Decode(raw []byte, out any) error {
 		return err
 	case *[]any:
 		var items []any
-		if err := withNumbers(raw, &items); err != nil {
+		if err := DecodeNumbers(raw, &items); err != nil {
 			return err
 		}
 		if _, err := dynamic(items); err != nil {
@@ -78,14 +78,16 @@ func Decode(raw []byte, out any) error {
 	return json.Unmarshal(data, out)
 }
 
-func withNumbers(raw []byte, dst any) error {
+// DecodeNumbers decodes exactly one JSON value, preserving number tokens in
+// interface fields for callers that need the original decimal representation.
+func DecodeNumbers(raw []byte, dst any) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	if err := decoder.Decode(dst); err != nil {
 		return err
 	}
 	if len(bytes.TrimSpace(raw[decoder.InputOffset():])) != 0 {
-		return fmt.Errorf("trailing data in aggregate result")
+		return fmt.Errorf("trailing data in JSON result")
 	}
 	return nil
 }
