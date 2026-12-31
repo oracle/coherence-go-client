@@ -176,7 +176,7 @@ func filteredQueryFrames[K comparable, V, R any](ctx context.Context, bc *baseCl
 	}
 	var order []byte
 	if comparator != nil {
-		if order, err = bc.session.serializeControl(comparator); err != nil {
+		if order, err = bc.session.encodeControlAs(comparator, "comparator"); err != nil {
 			return failedStream(row(nil, nil, err))
 		}
 	}

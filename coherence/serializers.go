@@ -77,21 +77,10 @@ func (s *Session) serializeControl(value any) ([]byte, error) {
 }
 
 func (s *Session) serializeIndexExtractor(extractor any) ([]byte, error) {
-	// The POF codec already rejects unsupported and missing nested controls.
-	if s.sessOpts.Format == "pof" {
-		return s.serializeControl(extractor)
-	}
-	if controls.Missing(extractor) {
+	if controls.Missing(extractor) && s.sessOpts.Format != "pof" {
 		return nil, errors.New("index requires an extractor")
 	}
-	raw, err := s.serializeControl(extractor)
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) <= 1 || string(raw[1:]) == "null" {
-		return nil, errors.New("index extractor encoded as null")
-	}
-	return raw, nil
+	return s.encodeControlAs(extractor, "extractor")
 }
 
 func jsonControlRole(value any) string {
@@ -113,6 +102,12 @@ func jsonControlRole(value any) string {
 }
 
 func (s *Session) encodeControl(value any) ([]byte, error) {
+	return s.encodeControlAs(value, jsonControlRole(value))
+}
+
+// The caller knows which role a generic extractor or comparator must fill,
+// even when an application marshaler supplies the final class name.
+func (s *Session) encodeControlAs(value any, role string) ([]byte, error) {
 	if s.sessOpts.Format == "pof" {
 		return s.pofCodec.MarshalControl(value)
 	}
@@ -123,7 +118,7 @@ func (s *Session) encodeControl(value any) ([]byte, error) {
 		if len(frame) < 2 || frame[0] != jsonSerializationPrefix {
 			return nil, errors.New("invalid JSON control frame")
 		}
-		if err = controls.ValidateJSON(frame[1:], jsonControlRole(value)); err != nil {
+		if err = controls.ValidateJSON(frame[1:], role); err != nil {
 			return nil, err
 		}
 	}

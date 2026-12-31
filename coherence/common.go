@@ -245,7 +245,7 @@ func executeAddIndex[K comparable, V, T, E any](ctx context.Context, bc *baseCli
 	}
 
 	if comparator != nil || bc.format != "pof" {
-		binComparator, err = bc.session.serializeControl(comparator)
+		binComparator, err = bc.session.encodeControlAs(comparator, "comparator")
 		if err != nil {
 			return err
 		}

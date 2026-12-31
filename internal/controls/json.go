@@ -45,6 +45,7 @@ var requiredChildren = map[string][]string{
 	"filter.ContainsAnyFilter":         {"extractor"},
 	"filter.LikeFilter":                {"extractor"},
 	"filter.RegexFilter":               {"extractor"},
+	"extractor.KeyExtractor":           {"extractor"},
 	"extractor.ConditionalExtractor":   {"filter", "extractor"},
 	"comparator.ExtractorComparator":   {"extractor"},
 	"aggregator.GroupAggregator":       {"extractor", "aggregator"},
@@ -150,6 +151,9 @@ func (b *controlBudget) check(raw []byte, kind string, depth int) error {
 			return fmt.Errorf("expected JSON %s, got %s", kind, name)
 		}
 	}
+	if err := b.checkOrder(name, kind, fields, depth); err != nil {
+		return err
+	}
 	for _, field := range requiredChildren[name] {
 		role := field
 		if name == "filter.MapEventTransformerFilter" && field == "filter" {
@@ -175,6 +179,31 @@ func (b *controlBudget) check(raw []byte, kind string, depth int) error {
 		for _, item := range items {
 			if err := b.check(item, rule.kind, depth+1); err != nil {
 				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Natural order omits the delegate. A supplied comparator, including one
+// nested in a frozen page or an aggregate, must survive encoding intact.
+func (b *controlBudget) checkOrder(name, kind string, fields map[string]json.RawMessage, depth int) error {
+	switch name {
+	case "extractor.UniversalUpdater", "extractor.CompositeUpdater", "extractor.ReflectionUpdater", "extractor.PofUpdater":
+		if kind == "extractor" {
+			return fmt.Errorf("%s cannot read a value", name)
+		}
+	case "extractor.UniversalExtractor":
+		var property string
+		if json.Unmarshal(fields["name"], &property) != nil || strings.TrimSpace(property) == "" {
+			return errors.New("universal extractor requires a name")
+		}
+	case "comparator.SafeComparator", "comparator.InverseComparator", "comparator.EntryComparator",
+		"extractor.ComparisonValueExtractor", "filter.LimitFilter", "aggregator.TopNAggregator",
+		"aggregator.ComparableMin", "aggregator.ComparableMax":
+		if child := fields["comparator"]; child != nil {
+			if err := b.check(child, "comparator", depth+1); err != nil {
+				return fmt.Errorf("%s.comparator: %w", name, err)
 			}
 		}
 	}
