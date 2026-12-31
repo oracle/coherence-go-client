@@ -49,6 +49,9 @@ func (m *streamManagerV1) readPage(ctx context.Context, name string, keysOnly bo
 		if err != nil {
 			return err
 		}
+		if len(*value) == 0 {
+			return errors.New("missing value in entry page")
+		}
 		emit(BinaryKeyAndValue{Key: *key, Value: *value})
 		return nil
 	})

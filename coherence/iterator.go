@@ -250,6 +250,9 @@ func (bc *baseClient[K, V]) readPage(ctx context.Context, keysOnly bool, cookie 
 		if first && (len(row.Key) != 0 || len(row.Value) != 0) {
 			return errors.New("expected page cookie before entries")
 		}
+		if !first && len(row.Value) == 0 {
+			return errors.New("missing value in entry page")
+		}
 		emit(BinaryKeyAndValue{Cookie: row.Cookie, Key: row.Key, Value: row.Value})
 	}
 }

@@ -288,6 +288,7 @@ def main():
             if limit_pages:
                 env["GO_POF_TEST_LIMIT"] = "1"
                 required.add("TestLiveQueryPager")
+            required.add("TestLivePageFrames")
             if not args.ce.startswith("14.1.2-"):
                 required.add("TestLiveVectors")
             required.update({"TestLivePropertyIndexes", "TestLiveEmptySelection", "TestLiveBundledWrites", "TestLiveJSONAggregates", "TestLiveAggregateIdentity"})
