@@ -4,7 +4,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-package controls
+package pofwire
 
 // Composite describes the result of a built-in processor chain. A nil
 // pointer leaves a child opaque. Conditional execution can skip a chain.

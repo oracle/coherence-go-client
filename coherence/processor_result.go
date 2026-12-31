@@ -15,11 +15,12 @@ import (
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 	"github.com/oracle/coherence-go-client/v2/coherence/processors"
 	"github.com/oracle/coherence-go-client/v2/internal/controls"
+	"github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
 
 type preparedProcessor struct {
 	frame []byte
-	shape *controls.Composite
+	shape *pofwire.Composite
 }
 
 func (s *Session) serializeProcessor(proc processors.Processor) (preparedProcessor, error) {
@@ -30,7 +31,7 @@ func (s *Session) serializeProcessor(proc processors.Processor) (preparedProcess
 	if err != nil {
 		return preparedProcessor{}, err
 	}
-	return preparedProcessor{frame, controls.ResultOf(proc)}, nil
+	return preparedProcessor{frame, pofwire.ResultOf(proc)}, nil
 }
 
 func invocationDecoder[R any](s *Session, p preparedProcessor) func([]byte) (*R, error) {
@@ -61,7 +62,7 @@ func invocationDecoder[R any](s *Session, p preparedProcessor) func([]byte) (*R,
 	}
 }
 
-func checkCompositeJSON(raw []byte, shape *controls.Composite) error {
+func checkCompositeJSON(raw []byte, shape *pofwire.Composite) error {
 	if shape.Optional && bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return nil
 	}

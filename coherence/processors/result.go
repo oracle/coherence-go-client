@@ -6,22 +6,22 @@
 
 package processors
 
-import "github.com/oracle/coherence-go-client/v2/internal/controls"
+import "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 
-func (p *compositeProcessor) CompositeResult() *controls.Composite {
-	result := &controls.Composite{Steps: make([]*controls.Composite, len(p.Processors))}
+func (p *compositeProcessor) CompositeResult() *pofwire.Composite {
+	result := &pofwire.Composite{Steps: make([]*pofwire.Composite, len(p.Processors))}
 	for i, step := range p.Processors {
-		result.Steps[i] = controls.ResultOf(step)
+		result.Steps[i] = pofwire.ResultOf(step)
 	}
 	return result
 }
 
-func (p *priorityProcessor) CompositeResult() *controls.Composite {
-	return controls.ResultOf(p.Processor)
+func (p *priorityProcessor) CompositeResult() *pofwire.Composite {
+	return pofwire.ResultOf(p.Processor)
 }
 
-func (p *conditionalProcessor) CompositeResult() *controls.Composite {
-	result := controls.ResultOf(p.Processor)
+func (p *conditionalProcessor) CompositeResult() *pofwire.Composite {
+	result := pofwire.ResultOf(p.Processor)
 	if result != nil {
 		result.Optional = true
 	}

@@ -9,12 +9,12 @@ package pof
 import (
 	"fmt"
 
-	"github.com/oracle/coherence-go-client/v2/internal/controls"
+	"github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
 
 // ValidateCompositeResult checks Object[] boundaries before a typed or raw
 // decode. Walk unbound children with the normal wire limits and no callbacks.
-func ValidateCompositeResult(data []byte, shape *controls.Composite) error {
+func ValidateCompositeResult(data []byte, shape *pofwire.Composite) error {
 	if len(data) == 0 || data[0] != fmtExt {
 		return errFraming
 	}
@@ -32,7 +32,7 @@ func ValidateCompositeResult(data []byte, shape *controls.Composite) error {
 	return nil
 }
 
-func (r *reader) composite(shape *controls.Composite, depth int) error {
+func (r *reader) composite(shape *pofwire.Composite, depth int) error {
 	if shape == nil {
 		_, err := r.value(depth)
 		return err
