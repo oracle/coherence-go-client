@@ -816,8 +816,13 @@ func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClien
 			return zeroValue, err
 		}
 	} else if filter != nil {
-		// filter was specified
-		binFilter, err = bc.session.serializeControl(filter)
+		// Only AggregateViewKeys owns a prevalidated query restriction and
+		// its selected-key plan. Public aggregate filters are entry predicates.
+		if scoped != nil && scoped.selectedKeys != nil {
+			binFilter = append([]byte(nil), scoped.frame...)
+		} else {
+			binFilter, err = bc.session.serializeControl(filter)
+		}
 		if err != nil {
 			return zeroValue, err
 		}

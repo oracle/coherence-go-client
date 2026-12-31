@@ -114,6 +114,10 @@ func controlFields(raw []byte) (map[string]json.RawMessage, error) {
 }
 
 func (b *controlBudget) check(raw []byte, kind string, depth int) error {
+	return b.checkScope(raw, kind, depth, nil)
+}
+
+func (b *controlBudget) checkScope(raw []byte, kind string, depth int, scope *JSONQueryScope) error {
 	if depth >= 64 || *b <= 0 {
 		return errors.New("JSON control limit exceeded")
 	}
@@ -127,6 +131,9 @@ func (b *controlBudget) check(raw []byte, kind string, depth int) error {
 		return errors.New("JSON control requires @class")
 	}
 	name = strings.TrimPrefix(name, "util.")
+	if err := b.checkQueryScope(name, kind, fields, scope); err != nil {
+		return err
+	}
 	if err := checkWriteOperands(name, fields); err != nil {
 		return err
 	}
@@ -138,7 +145,7 @@ func (b *controlBudget) check(raw []byte, kind string, depth int) error {
 			return fmt.Errorf("%s requires an event subscription", name)
 		}
 	}
-	if kind == "event" {
+	if kind == "event" || kind == "query" {
 		kind = "filter"
 	}
 	category, _, _ := strings.Cut(name, ".")

@@ -8,6 +8,7 @@ package coherence
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
@@ -40,104 +41,124 @@ func (p *queryMembershipPeer) KeySet(context.Context, *pb.KeySetRequest, ...grpc
 func TestQueryMembership(t *testing.T) {
 	for _, proto := range []string{"v0", "v1"} {
 		for _, format := range []string{"json", "pof"} {
-			t.Run(proto+"/"+format, func(t *testing.T) {
-				s, calls := scriptedSession(t, proto, false, nil, WithFormat(format))
-				invalid := ErrInvalidJSONKey
-				if format == "pof" {
-					s.pofCodec = pof.NewCodec(nil)
-					invalid = pof.ErrUnsupported
+			for _, encoding := range []string{"typed", "encoded"} {
+				if encoding == "encoded" && format == "pof" {
+					continue
 				}
-				m, err := GetNamedMap[string, int32](s, "selected")
-				if err != nil {
-					t.Fatal(err)
-				}
-				bc := m.getBaseClient()
-				peer := new(queryMembershipPeer)
-				if proto == "v0" {
-					bc.client = peer
-				}
-				for _, e := range StreamEntries(t.Context(), m, filters.InKeySet[string](nil)) {
-					t.Fatalf("empty result %v", e)
-				}
-				if peer.calls != 0 {
-					t.Fatal("sent empty request")
-				}
-				row := func(k string) *pb.Entry {
-					key, e := bc.keySerializer.Serialize(k)
-					if e != nil {
-						t.Fatal(e)
+				t.Run(proto+"/"+format+"/"+encoding, func(t *testing.T) {
+					s, calls := scriptedSession(t, proto, false, nil, WithFormat(format))
+					invalid := ErrInvalidJSONKey
+					if format == "pof" {
+						s.pofCodec = pof.NewCodec(nil)
+						invalid = pof.ErrUnsupported
 					}
-					v, e := bc.valueSerializer.Serialize(0)
-					if e != nil {
-						t.Fatal(e)
+					m, err := GetNamedMap[string, int32](s, "selected")
+					if err != nil {
+						t.Fatal(err)
 					}
-					return &pb.Entry{Key: key, Value: v}
-				}
-				a, b, x := row("a"), row("b"), row("x")
-				repeated := row("a")
-				if format == "json" {
-					repeated.Key = []byte("\x15\"\\u0061\"")
-				}
-				scope := filters.InKeySet(nil, "a", "b")
-				for _, mode := range []string{"entries", "values", "keys"} {
-					for _, tc := range []struct {
-						rows  []*pb.Entry
-						count int
-						fail  bool
-					}{
-						{[]*pb.Entry{x}, 0, true}, {[]*pb.Entry{a, repeated}, 1, true}, {[]*pb.Entry{a, x}, 1, true}, {[]*pb.Entry{repeated, b}, 2, false}, {[]*pb.Entry{a}, 1, false},
-					} {
-						peer.rows = tc.rows
-						n := 0
-						done := runListenerOp(func() error {
-							switch mode {
-							case "entries":
-								for _, e := range StreamEntries(t.Context(), m, scope) {
-									if e != nil {
-										return e
-									}
-									n++
-								}
-							case "keys":
-								for _, e := range StreamKeys(t.Context(), m, scope) {
-									if e != nil {
-										return e
-									}
-									n++
-								}
-							case "values":
-								for _, e := range StreamValues(t.Context(), m, scope) {
-									if e != nil {
-										return e
-									}
-									n++
-								}
-							}
-							return nil
-						})
-						if proto == "v1" {
-							call := receiveListener(t, calls)
-							want := pb1.NamedCacheRequestType_QueryEntries
-							if mode == "keys" {
-								want = pb1.NamedCacheRequestType_QueryKeys
-							}
-							if call.request != want {
-								t.Fatalf("expected keyed response, got %s", call.request)
-							}
-							for _, v := range tc.rows {
-								if e := call.row(v.Key, v.Value); e != nil {
-									t.Fatal(e)
-								}
-							}
-							call.send(t, "ack")
+					bc := m.getBaseClient()
+					peer := new(queryMembershipPeer)
+					if proto == "v0" {
+						bc.client = peer
+					}
+					marshals := 0
+					selector := func(keys ...string) filters.Filter {
+						if encoding == "typed" {
+							return filters.InKeySet(nil, keys...)
 						}
-						err := receiveListener(t, done)
-						if n != tc.count || tc.fail && !errors.Is(err, invalid) || !tc.fail && err != nil {
-							t.Fatalf("%s: %d rows, %v", mode, n, err)
+						raw, err := json.Marshal(append([]string{}, keys...))
+						if err != nil {
+							t.Fatal(err)
+						}
+						return encodedGuard{calls: &marshals, data: `{"@class":"util.filter.InKeySetFilter","filter":{"@class":"filter.AlwaysFilter"},"keys":` + string(raw) + `}`}
+					}
+					for _, e := range StreamEntries(t.Context(), m, selector()) {
+						t.Fatalf("empty result %v", e)
+					}
+					if peer.calls != 0 {
+						t.Fatal("sent empty request")
+					}
+					row := func(k string) *pb.Entry {
+						key, e := bc.keySerializer.Serialize(k)
+						if e != nil {
+							t.Fatal(e)
+						}
+						v, e := bc.valueSerializer.Serialize(0)
+						if e != nil {
+							t.Fatal(e)
+						}
+						return &pb.Entry{Key: key, Value: v}
+					}
+					a, b, x := row("a"), row("b"), row("x")
+					repeated := row("a")
+					if format == "json" {
+						repeated.Key = []byte("\x15\"\\u0061\"")
+					}
+					scope := selector("a", "b")
+					for _, mode := range []string{"entries", "values", "keys"} {
+						for _, tc := range []struct {
+							rows  []*pb.Entry
+							count int
+							fail  bool
+						}{
+							{[]*pb.Entry{x}, 0, true}, {[]*pb.Entry{a, repeated}, 1, true}, {[]*pb.Entry{a, x}, 1, true}, {[]*pb.Entry{repeated, b}, 2, false}, {[]*pb.Entry{a}, 1, false},
+						} {
+							before := marshals
+							peer.rows = tc.rows
+							n := 0
+							done := runListenerOp(func() error {
+								switch mode {
+								case "entries":
+									for _, e := range StreamEntries(t.Context(), m, scope) {
+										if e != nil {
+											return e
+										}
+										n++
+									}
+								case "keys":
+									for _, e := range StreamKeys(t.Context(), m, scope) {
+										if e != nil {
+											return e
+										}
+										n++
+									}
+								case "values":
+									for _, e := range StreamValues(t.Context(), m, scope) {
+										if e != nil {
+											return e
+										}
+										n++
+									}
+								}
+								return nil
+							})
+							if proto == "v1" {
+								call := receiveListener(t, calls)
+								want := pb1.NamedCacheRequestType_QueryEntries
+								if mode == "keys" {
+									want = pb1.NamedCacheRequestType_QueryKeys
+								}
+								if call.request != want {
+									t.Fatalf("expected keyed response, got %s", call.request)
+								}
+								for _, v := range tc.rows {
+									if e := call.row(v.Key, v.Value); e != nil {
+										t.Fatal(e)
+									}
+								}
+								call.send(t, "ack")
+							}
+							err := receiveListener(t, done)
+							if encoding == "encoded" && marshals != before+1 {
+								t.Fatalf("query encoded %d times", marshals-before)
+							}
+							if n != tc.count || tc.fail && !errors.Is(err, invalid) || !tc.fail && err != nil {
+								t.Fatalf("%s: %d rows, %v", mode, n, err)
+							}
 						}
 					}
-				}
-			})
+				})
+			}
 		}
 	}
 }

@@ -73,7 +73,7 @@ func (s *Session) serializeControl(value any) ([]byte, error) {
 	if f, ok := value.(filters.Filter); ok && (filters.IsQueryOnly(f) || filters.IsEventSelector(f)) {
 		return nil, s.queryOnlyError()
 	}
-	return s.encodeControl(value)
+	return s.encodeControlAs(value, jsonControlRole(value))
 }
 
 func (s *Session) serializeIndexExtractor(extractor any) ([]byte, error) {
@@ -102,7 +102,33 @@ func jsonControlRole(value any) string {
 }
 
 func (s *Session) encodeControl(value any) ([]byte, error) {
-	return s.encodeControlAs(value, jsonControlRole(value))
+	role := jsonControlRole(value)
+	if f, ok := value.(filters.Filter); ok && filters.IsQueryOnly(f) {
+		role = "query"
+	}
+	if _, ok := value.(*pageFilter); ok {
+		role = "query"
+	}
+	return s.encodeControlAs(value, role)
+}
+
+// Query admission follows the final bytes, including application encoders
+// that replace an otherwise ordinary filter with a known key restriction.
+func (s *Session) encodeQueryControl(value filters.Filter) ([]byte, controls.JSONQueryScope, error) {
+	var scope controls.JSONQueryScope
+	if s.sessOpts.Format == "pof" {
+		frame, err := s.pofCodec.MarshalControl(value)
+		return frame, scope, err
+	}
+	frame, err := s.genericSerializer.Serialize(value)
+	if err != nil {
+		return nil, scope, err
+	}
+	if len(frame) < 2 || frame[0] != jsonSerializationPrefix {
+		return nil, scope, errors.New("invalid JSON query frame")
+	}
+	scope, err = controls.ValidateJSONQuery(frame[1:])
+	return frame, scope, err
 }
 
 // The caller knows which role a generic extractor or comparator must fill,

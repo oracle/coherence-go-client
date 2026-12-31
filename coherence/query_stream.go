@@ -161,18 +161,25 @@ func filteredQueryFrames[K comparable, V, R any](ctx context.Context, bc *baseCl
 	if err != nil {
 		return failedStream(row(nil, nil, err))
 	}
-	// Use the encoder's duplicate set as the remaining allowed replies.
-	// Never run an application key marshaler again to reconstruct the request.
+	// POF records exact typed key frames while encoding. JSON derives the
+	// selection from final bytes, including custom filter encoders. Neither
+	// path runs application key marshalers again to reconstruct the request.
 	var selected *bulkRows[K]
 	if sel, ok := predicate.(interface {
 		WithQueryKeys(ctl.KeySet) filters.Filter
-	}); ok {
+	}); ok && bc.format == "pof" {
 		selected = &bulkRows[K]{keys: bc.keySerializer, ids: make(encodedKeySet), explicit: true}
 		predicate = sel.WithQueryKeys(ctl.KeySet(selected.ids))
 	}
-	filter, err := bc.session.encodeControl(predicate)
+	filter, scope, err := bc.session.encodeQueryControl(predicate)
 	if err != nil {
 		return failedStream(row(nil, nil, err))
+	}
+	if bc.format != "pof" {
+		partitionScoped = scope.PartitionScoped
+		if scope.Keys != nil {
+			selected = &bulkRows[K]{keys: bc.keySerializer, ids: encodedKeySet(scope.Keys), explicit: true}
+		}
 	}
 	var order []byte
 	if comparator != nil {

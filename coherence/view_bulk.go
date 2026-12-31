@@ -72,7 +72,7 @@ func AggregateViewKeys[K comparable, V, R any](ctx context.Context, view SourceV
 		if len(unique) > 0 {
 			restriction = filters.InKeySet(c.predicate, unique...)
 		}
-		frame, err := c.bc.session.encodeControl(restriction)
+		frame, _, err := c.bc.session.encodeQueryControl(restriction)
 		if err != nil {
 			return nil, err
 		}
