@@ -885,6 +885,15 @@ func ensureKeyOrFilterGrpcV1(binKey []byte, binFilter []byte) *pb1.KeyOrFilter {
 	return keyOrFilter
 }
 
+// Only an invocation requires a processor. Other control positions, such
+// as the optional JSON index comparator, may carry an explicit null.
+func (s *Session) serializeProcessor(proc processors.Processor) ([]byte, error) {
+	if s.sessOpts.Format != "pof" && controls.Missing(proc) {
+		return nil, errors.New("invocation requires a processor")
+	}
+	return s.serializeControl(proc)
+}
+
 // executeInvoke executes the Invoke operation against a baseClient.
 func executeInvoke[K comparable, V any, R any](ctx context.Context, bc *baseClient[K, V], key K, proc processors.Processor) (*R, error) {
 	newCtx, cancel := bc.session.ensureContext(ctx)
@@ -906,7 +915,7 @@ func executeInvoke[K comparable, V any, R any](ctx context.Context, bc *baseClie
 		return zeroValue, err
 	}
 
-	binProcessor, err = bc.session.serializeControl(proc)
+	binProcessor, err = bc.session.serializeProcessor(proc)
 	if err != nil {
 		return zeroValue, err
 	}
@@ -976,7 +985,7 @@ func invokeAllStream[K comparable, V, R, T any](ctx context.Context, bc *baseCli
 		return fail(err)
 	}
 
-	if binProcessor, err = bc.session.serializeControl(proc); err != nil {
+	if binProcessor, err = bc.session.serializeProcessor(proc); err != nil {
 		return fail(err)
 	}
 

@@ -14,7 +14,6 @@ import (
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
-	"github.com/oracle/coherence-go-client/v2/internal/controls"
 	"github.com/oracle/coherence-go-client/v2/internal/jsonresult"
 )
 
@@ -69,9 +68,6 @@ func (s *Session) queryOnlyError() error {
 }
 
 func (s *Session) serializeControl(value any) ([]byte, error) {
-	if s.sessOpts.Format != "pof" && controls.Missing(value) {
-		return nil, errors.New("required JSON control is missing")
-	}
 	if f, ok := value.(filters.Filter); ok && (filters.IsQueryOnly(f) || filters.IsEventSelector(f)) {
 		return nil, s.queryOnlyError()
 	}

@@ -7,9 +7,15 @@
 package coherence
 
 import (
+	"context"
+	"testing"
+
+	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/processors"
-	"testing"
+	pb "github.com/oracle/coherence-go-client/v2/proto"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func TestNestedValidation(t *testing.T) {
@@ -49,5 +55,31 @@ func TestNestedValidation(t *testing.T) {
 	}
 	if bc.nearCache.Get(0) == nil {
 		t.Fatal("invalid invocation evicted resident")
+	}
+}
+
+type optionalComparatorClient struct {
+	pb.NamedCacheServiceClient
+	comparator []byte
+}
+
+func (c *optionalComparatorClient) AddIndex(_ context.Context, r *pb.AddIndexRequest, _ ...grpc.CallOption) (*emptypb.Empty, error) {
+	c.comparator = r.Comparator
+	return &emptypb.Empty{}, nil
+}
+
+func TestOptionalIndexComparator(t *testing.T) {
+	s, _ := newListenerSession(t, "v0", false)
+	m, err := GetNamedMap[int, string](s, "index")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rpc := &optionalComparatorClient{}
+	m.getBaseClient().client = rpc
+	if err = AddIndex(t.Context(), m, extractors.Identity[string](), true); err != nil {
+		t.Fatal(err)
+	}
+	if string(rpc.comparator) != "\x15null" {
+		t.Fatalf("unexpected JSON comparator %x", rpc.comparator)
 	}
 }
