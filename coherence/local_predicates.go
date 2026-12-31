@@ -7,12 +7,12 @@
 package coherence
 
 import (
-	"cmp"
 	"errors"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/internal/controls"
+	"github.com/oracle/coherence-go-client/v2/internal/localscalar"
 )
 
 // LocalValueView provides ordered reads of one committed image. Full-value,
@@ -50,15 +50,12 @@ func compareLocal[V filters.LocalScalar](a, b *V) int {
 	case b == nil:
 		return 1
 	}
-	if x, ok := any(*a).(string); ok {
-		return compareJavaStrings(x, any(*b).(string))
-	}
-	return cmp.Compare(*a, *b)
+	return localscalar.Compare(*a, *b)
 }
 
 // SelectLocalEntries filters and orders a detached, committed view image.
-// Selectors can read the whole key, the scalar value or a direct struct
-// field. See [filters.CompileLocalEntry]. Nulls sort first in ascending
+// Selectors can read the whole key, the scalar value or a bounded struct
+// field path. See [filters.CompileLocalEntry]. Nulls sort first in ascending
 // order and last in descending order. Ties retain ascending encoded key
 // order in either direction. This is a local scan with no backing query.
 func SelectLocalEntries[K comparable, V any, E filters.LocalScalar](view LocalValueView[K, V], predicate filters.Filter, orderBy extractors.ValueExtractor[any, E], ascending bool) ([]Entry[K, *V], error) {

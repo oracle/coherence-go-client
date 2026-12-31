@@ -38,9 +38,10 @@ rows, err := coherence.SelectLocal(view, scope, true)
 The final argument requests ascending order when true and descending
 order when false. Null comes first in ascending order and last in
 descending order. Equal values always use ascending serialized-key
-order. Strings follow Java UTF-16 code units. Only `int32`, `int64` and
-`string` are supported. The identity extractor and literals must match
-the exact value type.
+order. Strings follow Java UTF-16 code units, and Boolean `false` sorts
+before `true`. Supported exact types are `bool`, `int8`, `int16`, `int32`,
+`int64` and `string`. The identity extractor and literals must match the
+exact value type; named numeric types and mixed widths are unsupported.
 
 Use `Always`, `Never`, equality and ordered comparisons, `Between`
 with endpoint options, `In`, `IsNil`, `IsNotNil`, and the usual logical
@@ -80,18 +81,22 @@ scope := filters.And(filters.In(key, []string{"a", "b"}), filters.Greater(score,
 rows, err := coherence.SelectLocalEntries(view, scope, score, false)
 ```
 
-* Use Key for the entire key, Identity for a scalar value or Extract for
-  one direct exported struct field. Field names use the JSON tag, falling
+* Use Key for the entire scalar key, Identity for a scalar value or Extract
+  for an exported struct field path such as `child.score`. Each step must
+  be a direct field. Field names use the JSON tag, falling
   back to the Go name, even for POF sessions. Selection reads the decoded
   struct. Missing encoded properties therefore use the decoded field value.
-  Unknown names, ambiguous names, ignored fields, embedded fields, nested
-  paths, methods and POF indexes are unsupported.
-* Selectors use exact int32, int64 or string types. Fields can also be
-  pointers to these types. Strings compare in Java UTF-16 order. Null sorts
+  Parent fields may be structs or pointers to structs. Paths and nested
+  chain wrappers each have a 64-step limit. `Universal("child.score")`
+  instead selects a literal dotted field tag. Unknown or ambiguous names,
+  ignored or embedded fields, maps, slices, methods and POF indexes are
+  unsupported.
+* Selectors use the exact scalar types above. Fields can also be pointers
+  to these types. Strings compare in Java UTF-16 order. Null sorts
   first ascending and last descending. Ties always use ascending serialized
   key order.
 * A missing key contributes no row. A mapped null keeps its key. Its
-  properties and nil pointer fields compare as null. IsNil and NotEqual
+  properties, nil parent pointers and nil scalar fields compare as null. IsNil and NotEqual
   to a non-null scalar match null. Ordered comparisons and In do not.
 * Use the comparisons, membership, ranges, null tests and logical groups
   supported by filters.CompileLocal. All branches are checked before
@@ -103,6 +108,12 @@ For an existing property index, pass the function returned by
 as the residual predicate. That call uses the index ranges for ordering.
 The scan above neither creates nor requires an index. Changing a returned
 row does not update the view or the backing cache.
+
+These selectors operate on decoded local values. They do not add serializer
+types, remote property support or proposed-write admission rules. In
+particular, the POF codec's existing primitive subset is unchanged; a local
+projection must still round trip through its configured serializer. General
+collection predicates and indexed POF navigation remain outside this compiler.
 
 ## Watch a selection
 

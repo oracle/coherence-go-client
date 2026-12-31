@@ -10,14 +10,18 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+
+	"github.com/oracle/coherence-go-client/v2/internal/localscalar"
 )
 
 // LocalAccessor compiles a selector on a detached view row. Key and Identity
-// require an exact scalar type. Extract resolves one direct exported field
-// by JSON name (or Go name if untagged), on the decoded struct. A nil
-// record or nil field yields nil. The function can return a pointer into
-// the supplied row and does not perform any serialization or remote access.
-func LocalAccessor[K comparable, V any, E int32 | int64 | string](selector ValueExtractor[any, E]) (func(K, *V) *E, error) {
+// require an exact scalar type. Extract and Chained resolve up to 64 direct
+// exported struct fields by JSON name (or Go name if untagged). Universal
+// treats its name literally, including dots. Nil records, parent pointers
+// and fields yield nil. Methods, maps, slices and embedded fields are not
+// supported. The function can return a pointer into the supplied row and
+// does not perform any serialization or remote access.
+func LocalAccessor[K comparable, V any, E localscalar.Value](selector ValueExtractor[any, E]) (func(K, *V) *E, error) {
 	switch x := selector.(type) {
 	case *identityExtractor[any, E]:
 		if x != nil && reflect.TypeFor[V]() == reflect.TypeFor[E]() {
@@ -29,18 +33,45 @@ func LocalAccessor[K comparable, V any, E int32 | int64 | string](selector Value
 				return func(key K, _ *V) *E { return any(&key).(*E) }, nil
 			}
 		}
-	case *universalExtractor[any, E]:
-		if name, _, ok := ProposalProperty(selector, "json"); ok {
-			return localField[K, V, E](name)
-		}
+	}
+	var names []string
+	if path, ok := selector.(localPath); ok && path.localFields(&names, 0) {
+		return localFields[K, V, E](names)
 	}
 	return nil, fmt.Errorf("unsupported local extractor %T for key %v and value %v", selector, reflect.TypeFor[K](), reflect.TypeFor[V]())
 }
 
-func localField[K comparable, V, E any](name string) (func(K, *V) *E, error) {
-	t := reflect.TypeFor[V]()
+// Only built-in property and chained extractors implement this private
+// interface. Copy names now; later mutation of an extractor cannot retarget
+// an already compiled selection. Both nesting and total steps are bounded.
+type localPath interface {
+	localFields(*[]string, int) bool
+}
+
+func (e *universalExtractor[T, E]) localFields(names *[]string, depth int) bool {
+	if depth > 64 || len(*names) >= 64 || e == nil || e.Type != universalExtractorType || !e.viewStep() {
+		return false
+	}
+	*names = append(*names, e.Name)
+	return true
+}
+
+func (e *compositeExtractor[T, E]) localFields(names *[]string, depth int) bool {
+	if depth >= 64 || e == nil || e.Type != chainedExtractorType || len(e.Extractors) == 0 || len(e.Extractors) > 64-len(*names) {
+		return false
+	}
+	for _, part := range e.Extractors {
+		path, ok := part.(localPath)
+		if !ok || !path.localFields(names, depth+1) {
+			return false
+		}
+	}
+	return true
+}
+
+func localFieldIndex(t reflect.Type, name string) (int, error) {
 	if t.Kind() != reflect.Struct {
-		return nil, fmt.Errorf("field %q requires a struct, got %v", name, t)
+		return 0, fmt.Errorf("field %q requires a struct, got %v", name, t)
 	}
 	index := -1
 	for i := 0; i < t.NumField(); i++ {
@@ -54,24 +85,49 @@ func localField[K comparable, V, E any](name string) (func(K, *V) *E, error) {
 		}
 		if label == name {
 			if index >= 0 {
-				return nil, fmt.Errorf("ambiguous field %q in %v", name, t)
+				return 0, fmt.Errorf("ambiguous field %q in %v", name, t)
 			}
 			index = i
 		}
 	}
 	if index < 0 {
-		return nil, fmt.Errorf("unknown local field %q in %v", name, t)
+		return 0, fmt.Errorf("unknown local field %q in %v", name, t)
 	}
-	ft := t.Field(index).Type
-	pointer := ft == reflect.TypeFor[*E]()
-	if !pointer && ft != reflect.TypeFor[E]() {
-		return nil, fmt.Errorf("local field %q has type %v, expected %v or pointer", name, ft, reflect.TypeFor[E]())
+	return index, nil
+}
+
+func localFields[K comparable, V, E any](names []string) (func(K, *V) *E, error) {
+	t := reflect.TypeFor[V]()
+	indexes := make([]int, len(names))
+	for i, name := range names {
+		index, err := localFieldIndex(t, name)
+		if err != nil {
+			return nil, err
+		}
+		indexes[i] = index
+		t = t.Field(index).Type
+		if i < len(names)-1 && t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+	}
+	pointer := t == reflect.TypeFor[*E]()
+	if !pointer && t != reflect.TypeFor[E]() {
+		return nil, fmt.Errorf("local path %v has type %v, expected %v or pointer", names, t, reflect.TypeFor[E]())
 	}
 	return func(_ K, v *V) *E {
 		if v == nil {
 			return nil
 		}
-		field := reflect.ValueOf(v).Elem().Field(index)
+		field := reflect.ValueOf(v).Elem()
+		for _, index := range indexes {
+			if field.Kind() == reflect.Pointer {
+				if field.IsNil() {
+					return nil
+				}
+				field = field.Elem()
+			}
+			field = field.Field(index)
+		}
 		if !pointer {
 			field = field.Addr()
 		}
