@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"slices"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
@@ -96,15 +97,13 @@ func Extractor[E any](property string) Processor {
 }
 
 // InvokeAccessor invokes an accessor method on an entry. The specified method will
-// be invoked with the specified arguments. It returns a Processor that can be used
-// for further composition.
+// be invoked with a copy of the argument list. The individual objects are shared.
 func InvokeAccessor(method string, args ...interface{}) Processor {
 	return newMethodInvocationProcessor(method, false, args)
 }
 
 // InvokeMutator invokes a mutator method. The specified method will
-// be invoked with the specified arguments. It returns a Processor that can be used
-// for further composition.
+// be invoked with a copy of the argument list. The individual objects are shared.
 func InvokeMutator(method string, args ...interface{}) Processor {
 	return newMethodInvocationProcessor(method, true, args)
 }
@@ -397,7 +396,7 @@ func newMethodInvocationProcessor(property string, isMutator bool, args []interf
 	ep := &methodInvocationProcessor{
 		MethodName: property,
 		IsMutator:  isMutator,
-		Args:       args,
+		Args:       slices.Clone(args),
 	}
 	ep.abstractProcessor = newAbstractProcessor(methodInvocationProcessorType, ep)
 

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
@@ -49,7 +50,9 @@ const (
 	xorFilterType           = filterPackage + "XorFilter"
 )
 
-// Filter interface defines the common operations on all Filters.
+// Filter defines the common operations on filters. All, Any, In,
+// ContainsAll and ContainsAny copy their input lists. They share the
+// elements, so finish configuring nested objects before use.
 type Filter interface {
 	// And returns a composed filter that represents a short-circuiting logical
 	// AND of this filter and another.  When evaluating the composed
@@ -316,7 +319,7 @@ type arrayOfFilters struct {
 func newArrayOfFiltersHolder(typeName string, filters []Filter, delegate Filter) *arrayOfFilters {
 	af := &arrayOfFilters{
 		Type:     typeName,
-		Filters:  filters,
+		Filters:  slices.Clone(filters),
 		delegate: delegate,
 	}
 
@@ -431,7 +434,7 @@ func newComparisonFilterNil[V any](typeName string, extractor extractors.ValueEx
 }
 
 func newComparisonFilterValues[V any](typeName string, extractor extractors.ValueExtractor[any, V], values []V, delegate Filter) *comparisonFilterValues[V] {
-	compFilter := &comparisonFilterValues[V]{Value: values, delegate: delegate}
+	compFilter := &comparisonFilterValues[V]{Value: slices.Clone(values), delegate: delegate}
 	compFilter.extractorFilter = newExtractorFilter[any, V](typeName, extractor, delegate)
 	return compFilter
 }
