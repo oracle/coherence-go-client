@@ -92,7 +92,7 @@ func (u *universalUpdater) POFControl() ctl.Object {
 }
 
 func (m propertyManipulator) POFControl() ctl.Object {
-	if !validProperty(m.Name) {
+	if !m.valid() {
 		return ctl.Object{}
 	}
 	return ctl.New(99, m.Name, ctl.PrimitiveBool(m.UseIsPrefix))
