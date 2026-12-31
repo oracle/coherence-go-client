@@ -297,6 +297,7 @@ func (p putAllEntries[K, V]) MarshalJSON() ([]byte, error) {
 		Key   json.RawMessage `json:"key"`
 		Value V               `json:"value"`
 	}
+	// Java reads an explicit entries array even when the map is empty.
 	entries := make([]entry, len(p.Entries))
 	seen := make(jsonkey.Set, len(entries))
 	for i, e := range p.Entries {
@@ -307,7 +308,7 @@ func (p putAllEntries[K, V]) MarshalJSON() ([]byte, error) {
 		entries[i] = entry{raw, e.Value}
 	}
 	return json.Marshal(struct {
-		Entries []entry `json:"entries,omitempty"`
+		Entries []entry `json:"entries"`
 	}{entries})
 }
 
