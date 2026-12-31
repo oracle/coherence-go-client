@@ -130,3 +130,33 @@ become visible while the caller decodes the captured image.
 
 Keys-only views have no resident values. Their `GetAllFromSource(ctx, keys)`
 continues to perform a fresh filtered read.
+
+## Filtering a keys-only view at the source
+
+Use `StreamKeysFromSource`, `StreamEntriesFromSource` or
+`StreamValuesFromSource` on a continuous key set to query current source
+rows. Each iteration sends one query combining the view's frozen predicate
+with an additional stateless filter. Pass `filters.Always()` to include
+the whole view scope. The service may already have changes that the local
+image has yet to receive. None of these reads populates the local view
+with values.
+
+For a source with int32 values, this reads matching entries in ascending
+value order on a server qualified for sorted queries.
+
+```go
+positive := filters.Greater(extractors.Identity[int32](), int32(0))
+order := coherence.OrderBy(extractors.Safe[int32](true))
+for row, err := range members.StreamEntriesFromSource(ctx, positive, order) {
+    if err != nil {
+        return err
+    }
+    fmt.Println(row.Key, *row.Value)
+}
+```
+
+Key queries are unordered. Entries and values accept at most one
+`OrderBy`. Equal ranks have no guaranteed relative order. A mapped null
+yields a nil value pointer. A transport error can follow rows you already
+received. Breaking the loop cancels that query. A gap, close or mode change
+interrupts the iterator and later generations do not resume it.

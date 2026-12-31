@@ -52,21 +52,27 @@ func sourceRead[K comparable, V, R any](ctx context.Context, c *ContinuousQueryC
 	stop := context.AfterFunc(g.ctx, cancel)
 	defer stop()
 	result, err := read(ctx)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if stateErr := c.readErrorLocked(); stateErr != nil {
+	if stateErr := c.sourceReadError(ctx, g); stateErr != nil {
 		return zero, stateErr
-	}
-	if c.active != g {
-		return zero, ErrViewUnavailable
-	}
-	if cause := context.Cause(ctx); cause != nil {
-		return zero, cause
 	}
 	if err != nil {
 		return zero, err
 	}
 	return result, nil
+}
+
+// Check each source reply against the generation that admitted the call.
+// Callers release the lock before invoking application code.
+func (c *ContinuousQueryCache[K, V]) sourceReadError(ctx context.Context, g *viewGeneration[K, V]) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.readErrorLocked(); err != nil {
+		return err
+	}
+	if c.active != g {
+		return ErrViewUnavailable
+	}
+	return context.Cause(ctx)
 }
 
 // AggregateView runs one remote aggregation on the source entries currently
