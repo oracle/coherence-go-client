@@ -641,13 +641,17 @@ func failedStream[T any](failure T) <-chan T {
 // executeGetAll streams hits first. Stage only admitted misses and publish
 // them to the near cache after a clean EOF (v0) or matching Complete (v1).
 func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V], keys []K) <-chan *StreamedEntry[K, V] {
+	return getAllRows(ctx, bc, keys, makeStreamedEntry[K, V])
+}
+
+func getAllRows[K comparable, V, T any](ctx context.Context, bc *baseClient[K, V], keys []K, row func(*K, *V, error) *StreamedEntry[K, T]) <-chan *StreamedEntry[K, T] {
 	ctx, cancel := bc.session.ensureContext(ctx)
 	generation := bc.nearGeneration()
 	if err := bc.ensureClientConnectionContext(ctx); err != nil {
 		if cancel != nil {
 			cancel()
 		}
-		return failedStream(&StreamedEntry[K, V]{Err: err})
+		return failedStream(&StreamedEntry[K, T]{Err: err})
 	}
 	batch, binKeys, err := bc.prepareNearBatch(generation, keys)
 	if err != nil {
@@ -655,15 +659,15 @@ func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 		if cancel != nil {
 			cancel()
 		}
-		return failedStream(&StreamedEntry[K, V]{Err: err})
+		return failedStream(&StreamedEntry[K, T]{Err: err})
 	}
-	out := make(chan *StreamedEntry[K, V], 1)
+	out := make(chan *StreamedEntry[K, T], 1)
 	go func() {
 		defer close(out)
 		if cancel != nil {
 			defer cancel()
 		}
-		send := func(row *StreamedEntry[K, V]) error {
+		send := func(row *StreamedEntry[K, T]) error {
 			select {
 			case out <- row:
 				return nil
@@ -672,7 +676,7 @@ func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 			}
 		}
 		for k, v := range batch.hits {
-			if err := send(&StreamedEntry[K, V]{Key: k, Value: *v}); err != nil {
+			if err := send(row(&k, v, nil)); err != nil {
 				batch.finish(ctx, bc, false)
 				sendEntryError(ctx, out, err)
 				return
@@ -682,7 +686,7 @@ func executeGetAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 			return
 		}
 		err := bc.fetchNearBatch(ctx, binKeys, batch, func(key *K, value *V) error {
-			return send(makeStreamedEntry(key, value, nil))
+			return send(row(key, value, nil))
 		})
 		batch.finish(ctx, bc, err == nil)
 		if err != nil {
@@ -933,12 +937,16 @@ func invokePrepared[K comparable, V, R any](newCtx context.Context, bc *baseClie
 
 // executeInvokeAll executes the InvokeAll operation with filter or keys, against a baseClient.
 func executeInvokeAllFilterOrKeys[K comparable, V any, R any](ctx context.Context, bc *baseClient[K, V], fltr filters.Filter, keys []K, proc processors.Processor) <-chan *StreamedEntry[K, R] {
+	return invokeAllStream(ctx, bc, fltr, keys, proc, makeStreamedEntry[K, R])
+}
+
+func invokeAllStream[K comparable, V, R, T any](ctx context.Context, bc *baseClient[K, V], fltr filters.Filter, keys []K, proc processors.Processor, row func(*K, *R, error) *StreamedEntry[K, T]) <-chan *StreamedEntry[K, T] {
 	ctx, cancel := bc.session.ensureContext(ctx)
-	fail := func(err error) <-chan *StreamedEntry[K, R] {
+	fail := func(err error) <-chan *StreamedEntry[K, T] {
 		if cancel != nil {
 			cancel()
 		}
-		return failedStream(&StreamedEntry[K, R]{Err: err})
+		return failedStream(&StreamedEntry[K, T]{Err: err})
 	}
 	var (
 		err          = bc.ensureClientConnectionContext(ctx)
@@ -967,7 +975,7 @@ func executeInvokeAllFilterOrKeys[K comparable, V any, R any](ctx context.Contex
 		}
 	}
 
-	out := make(chan *StreamedEntry[K, R], 1)
+	out := make(chan *StreamedEntry[K, T], 1)
 	targets := bc.session.nearTargets(bc.name)
 	finish := targets.fence(binKeys...)
 	go func() {
@@ -977,7 +985,7 @@ func executeInvokeAllFilterOrKeys[K comparable, V any, R any](ctx context.Contex
 		}
 		err := invokeRows(ctx, bc, targets, binProcessor, binKeys, binFilter, func(key *K, value *R) error {
 			select {
-			case out <- makeStreamedEntry(key, value, nil):
+			case out <- row(key, value, nil):
 				return nil
 			case <-ctx.Done():
 				return context.Cause(ctx)
