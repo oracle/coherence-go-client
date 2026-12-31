@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
@@ -658,8 +659,10 @@ func Nop() Processor {
 }
 
 // PropertyManipulator selects a JavaBean getter and setter. Name is the
-// property suffix (for example, "Score" for getScore and setScore).
-// UseIsPrefix selects isName in place of getName.
+// JavaBean suffix (for example, "Score" for getScore and setScore).
+// Dotted paths such as "Child.Score" use getChild on the parent and
+// getScore/setScore on the child. UseIsPrefix selects isScore on the
+// leaf only. Every segment must be present and accessible on the server.
 type PropertyManipulator struct {
 	Name        string
 	UseIsPrefix bool
@@ -669,6 +672,23 @@ type propertyManipulator struct {
 	Type        string `json:"@class"`
 	Name        string `json:"name"`
 	UseIsPrefix bool   `json:"useIsPrefix"`
+}
+
+func (m propertyManipulator) valid() bool {
+	for part := range strings.SplitSeq(m.Name, ".") {
+		if !validProperty(part) || strings.IndexFunc(part, unicode.IsSpace) >= 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func (m propertyManipulator) MarshalJSON() ([]byte, error) {
+	if !m.valid() {
+		return nil, fmt.Errorf("invalid JavaBean property path %q", m.Name)
+	}
+	type wire propertyManipulator
+	return json.Marshal(wire(m))
 }
 
 func (m PropertyManipulator) binding() propertyManipulator {

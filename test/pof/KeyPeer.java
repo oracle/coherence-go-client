@@ -54,6 +54,29 @@ public final class KeyPeer {
         }
     }
 
+    /** Local test model. Distinct values at each depth expose writes to a wrong parent. */
+    public static final class Bean implements com.tangosol.io.pof.PortableObject {
+        private int score;
+        private Bean child;
+
+        public Bean() {}
+        Bean(int score, Bean child) { this.score = score; this.child = child; }
+        public Bean getChild() { return child; }
+        public int getScore() { return score; }
+        public int isScore() { return score + 10; }
+        public void setScore(int value) { score = value; }
+
+        public void readExternal(com.tangosol.io.pof.PofReader reader) throws java.io.IOException {
+            score = reader.readInt(0);
+            child = reader.readObject(1);
+        }
+
+        public void writeExternal(com.tangosol.io.pof.PofWriter writer) throws java.io.IOException {
+            writer.writeInt(0, score);
+            writer.writeObject(1, child);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         var barrier = new SnapshotBarrier();
         LiveMemberFixture.run((factory, line) -> {
@@ -94,6 +117,25 @@ public final class KeyPeer {
             if ("route".equals(fields[0]) && fields.length == 4
                     && fields[1].matches("(pof|java)-assoc-[a-f0-9-]+")) {
                 return route(factory.ensureCache(fields[1], KeyPeer.class.getClassLoader()), fields);
+            }
+            if ("bean".equals(fields[0]) && fields.length == 3
+                    && fields[1].matches("(pof|java)-bean-[a-f0-9-]+")) {
+                if (fields[1].startsWith("java-")) {
+                    // The S2 Java serializer does not register the test-only portable bean.
+                    NamedCache<String, java.util.Map.Entry<Integer, java.util.Map.Entry<Integer, Integer>>> cache =
+                            factory.ensureCache(fields[1], KeyPeer.class.getClassLoader());
+                    if ("seed".equals(fields[2])) {
+                        cache.put("a", new java.util.AbstractMap.SimpleEntry<>(4, new java.util.AbstractMap.SimpleEntry<>(2, 3)));
+                    }
+                    var entry = cache.get("a");
+                    return "INTEROP BEAN " + entry.getKey() + " " + entry.getValue().getKey() + " " + entry.getValue().getValue();
+                }
+                NamedCache<String, Bean> cache = factory.ensureCache(fields[1], KeyPeer.class.getClassLoader());
+                if ("seed".equals(fields[2])) {
+                    cache.put("a", new Bean(4, new Bean(2, new Bean(3, null))));
+                }
+                Bean bean = cache.get("a");
+                return "INTEROP BEAN " + bean.score + " " + bean.child.score + " " + bean.child.child.score;
             }
             if ("scores".equals(fields[0]) && fields.length == 2
                     && fields[1].matches("(pof|java)-processors-[a-f0-9-]+")) {

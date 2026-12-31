@@ -20,3 +20,16 @@ Review callers and any existing maps before migrating. Use UpdateLiteral
 to retain that single-name behavior. Indexed POF updates still use
 NewPofUpdater. Server-side property access requires a suitable object or
 map and serializer on the service.
+
+## JavaBean manipulators
+
+For a Java class with getChild(), getScore() and setScore(), use
+`processors.IncrementWith(processors.PropertyManipulator{Name: "Child.Score"}, int32(1))`.
+The same path works with MultiplyWith. The processor follows getChild()
+and updates Score on that child. UseIsPrefix changes only the final getter
+to isScore(). A true post-operation flag requests the earlier value.
+
+Use property suffixes without whitespace, parentheses or commas. Empty
+names and empty segments are invalid. Each parent must exist and the
+service must permit the selected accessors. For a map key containing a
+dot use the literal helpers above.

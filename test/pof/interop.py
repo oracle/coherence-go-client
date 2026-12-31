@@ -249,6 +249,9 @@ def main():
         item = ET.SubElement(types, ns + "user-type")
         ET.SubElement(item, ns + "type-id").text = "10005"
         ET.SubElement(item, ns + "class-name").text = "grpc.client.interop.KeyPeer$Item"
+        item = ET.SubElement(types, ns + "user-type")
+        ET.SubElement(item, ns + "type-id").text = "10009"
+        ET.SubElement(item, ns + "class-name").text = "grpc.client.interop.KeyPeer$Bean"
         ET.register_namespace("", "http://xmlns.oracle.com/coherence/coherence-pof-config")
         ET.register_namespace("xsi", "http://www.w3.org/2001/XMLSchema-instance")
         config.chmod(0o600)  # The temporary copy can inherit a read-only checkout mode.
@@ -285,6 +288,7 @@ def main():
                         "TestLiveProcessors", "TestLiveConditionalOperands", "TestLiveProcessorBranches", "TestLiveArgumentOwnership", "TestLiveNestedProperties", "TestLiveNearRefresh", "TestLiveNearPOF", "TestLiveValueTypes", "TestLiveVersionedValues",
                         "TestLiveExtendControls", "TestLiveNearPresent", "TestLiveNullableView", "TestLiveNearReaders", "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
             required.update({"TestLiveProposedWrites", "TestLiveAggregateShapes", "TestLiveProposalExpiry", "TestLiveReadOnlyView", "TestLiveGuardedExpiry"})
+            required.add("TestLiveBeanPaths")
             if limit_pages:
                 env["GO_POF_TEST_LIMIT"] = "1"
                 required.add("TestLiveQueryPager")
@@ -316,7 +320,7 @@ def main():
                             kind = {"route": "PLAN" if line.rstrip().endswith(" plan") else "ROUTE",
                                     "exchange": "KEY", "snapshot": "SNAPSHOT", "recovery": "RECOVERY",
                                     "expiry": "EXPIRY", "observe": "VALUE", "lifetime": "LIFETIME",
-                                    "account": "ACCOUNT", "arrays": "ARRAYS", "scores": "SCORES"}[command]
+                                    "account": "ACCOUNT", "arrays": "ARRAYS", "scores": "SCORES", "bean": "BEAN"}[command]
                             reply = storage.request(line[5:].strip(), kind)
                             print(reply, file=process.stdin, flush=True)
                     if process.wait(timeout=10):
