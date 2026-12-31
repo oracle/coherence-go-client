@@ -23,7 +23,13 @@ type LocalScalar interface{ int32 | int64 | string }
 // Strings use Java UTF-16 ordering. Widths must match V. Compilation rejects
 // more than 64 levels or 65,536 total filter occurrences and membership values.
 func CompileLocal[V LocalScalar](predicate Filter) (func(*V) bool, error) {
-	c := localCompiler[V]{remaining: 65536}
+	c := localCompiler[*V]{remaining: localLimit, leaf: func(f Filter, remaining *int) func(*V) bool {
+		x, test := scalarLeaf[V](f, remaining)
+		if controls.Missing(x) || reflect.TypeOf(x) != reflect.TypeOf(extractors.Identity[V]()) {
+			return nil
+		}
+		return test
+	}}
 	test := c.compile(predicate, 0)
 	if test == nil {
 		return nil, errors.New("unsupported, malformed or excessive local scalar predicate")
@@ -31,37 +37,42 @@ func CompileLocal[V LocalScalar](predicate Filter) (func(*V) bool, error) {
 	return test, nil
 }
 
-type localCompiler[V LocalScalar] struct{ remaining int }
+const localLimit = 65536
 
-func (c *localCompiler[V]) compile(f Filter, depth int) func(*V) bool {
+type localCompiler[T any] struct {
+	remaining int
+	leaf      func(Filter, *int) func(T) bool
+}
+
+func (c *localCompiler[T]) compile(f Filter, depth int) func(T) bool {
 	if depth >= 64 || c.remaining <= 0 || controls.Missing(f) {
 		return nil
 	}
 	c.remaining--
 	switch p := f.(type) {
 	case *alwaysFilter:
-		return func(*V) bool { return true }
+		return func(T) bool { return true }
 	case *neverFilter:
-		return func(*V) bool { return false }
+		return func(T) bool { return false }
 	case *notFilter:
 		test := c.compile(p.Filter, depth+1)
 		if test == nil {
 			return nil
 		}
-		return func(v *V) bool { return !test(v) }
-	case *allFilter, *betweenFilter[V], *anyFilter, *orFilter, *xorFilter:
+		return func(v T) bool { return !test(v) }
+	case *allFilter, *betweenFilter[int32], *betweenFilter[int64], *betweenFilter[string], *anyFilter, *orFilter, *xorFilter:
 		return c.group(f, depth)
 	default:
-		return c.leaf(f)
+		return c.leaf(f, &c.remaining)
 	}
 }
 
-func (c *localCompiler[V]) group(f Filter, depth int) func(*V) bool {
+func (c *localCompiler[T]) group(f Filter, depth int) func(T) bool {
 	parts := f.(interface{ predicates() []Filter }).predicates()
 	if len(parts) == 0 || len(parts) > c.remaining {
 		return nil
 	}
-	tests := make([]func(*V) bool, len(parts))
+	tests := make([]func(T) bool, len(parts))
 	for i, child := range parts {
 		tests[i] = c.compile(child, depth+1)
 		if tests[i] == nil {
@@ -72,14 +83,14 @@ func (c *localCompiler[V]) group(f Filter, depth int) func(*V) bool {
 		if len(tests) != 2 {
 			return nil
 		}
-		return func(v *V) bool { return tests[0](v) != tests[1](v) }
+		return func(v T) bool { return tests[0](v) != tests[1](v) }
 	}
 	all := false
 	switch f.(type) {
-	case *allFilter, *betweenFilter[V]:
+	case *allFilter, *betweenFilter[int32], *betweenFilter[int64], *betweenFilter[string]:
 		all = true
 	}
-	return func(v *V) bool {
+	return func(v T) bool {
 		for _, test := range tests {
 			if test(v) != all {
 				return !all
@@ -89,44 +100,76 @@ func (c *localCompiler[V]) group(f Filter, depth int) func(*V) bool {
 	}
 }
 
-func (c *localCompiler[V]) leaf(f Filter) func(*V) bool {
-	identity := func(x any) bool {
-		return !controls.Missing(x) && reflect.TypeOf(x) == reflect.TypeOf(extractors.Identity[V]())
-	}
+func scalarLeaf[V LocalScalar](f Filter, remaining *int) (extractors.ValueExtractor[any, V], func(*V) bool) {
 	switch p := f.(type) {
 	case *isNilFilter[V]:
-		if identity(p.Extractor) {
-			return func(v *V) bool { return v == nil }
-		}
+		return p.Extractor, func(v *V) bool { return v == nil }
 	case *isNotNilFilter[V]:
-		if identity(p.Extractor) {
-			return func(v *V) bool { return v != nil }
-		}
+		return p.Extractor, func(v *V) bool { return v != nil }
 	case *inFilter[V]:
-		if !identity(p.Extractor) || len(p.Value) > c.remaining {
-			return nil
+		if len(p.Value) > *remaining {
+			return nil, nil
 		}
-		c.remaining -= len(p.Value)
+		*remaining -= len(p.Value)
 		allowed := make(map[V]bool, len(p.Value))
 		for _, v := range p.Value {
 			if !validProposal(v) {
-				return nil
+				return nil, nil
 			}
 			allowed[v] = true
 		}
-		return func(v *V) bool { return v != nil && allowed[*v] }
+		return p.Extractor, func(v *V) bool { return v != nil && allowed[*v] }
 	default:
 		operand, test := proposalOperand[V](f)
-		if operand == nil || !identity(operand.Extractor) {
-			return nil
+		if operand == nil {
+			return nil, nil
 		}
 		_, unequal := f.(*notEqualsFilter[V])
-		return func(v *V) bool {
+		return operand.Extractor, func(v *V) bool {
 			if v == nil {
 				return unequal
 			}
 			return test(*v)
 		}
 	}
-	return nil
+}
+
+type localRow[K comparable, V any] struct {
+	key   K
+	value *V
+}
+
+// CompileLocalEntry snapshots a predicate for detached entries, including
+// mixed key, scalar value and direct field comparisons. See [CompileLocal]
+// for the operation and size limits and [extractors.LocalAccessor] for the
+// selector rules. Even unreachable branches must be supported.
+func CompileLocalEntry[K comparable, V any](predicate Filter) (func(K, *V) bool, error) {
+	c := localCompiler[localRow[K, V]]{remaining: localLimit, leaf: entryLeaf[K, V]}
+	test := c.compile(predicate, 0)
+	if test == nil {
+		return nil, errors.New("unsupported, malformed or excessive local entry predicate")
+	}
+	return func(k K, v *V) bool { return test(localRow[K, V]{k, v}) }, nil
+}
+
+func entryLeaf[K comparable, V any](f Filter, remaining *int) func(localRow[K, V]) bool {
+	if t := entryComparison[K, V, int32](f, remaining); t != nil {
+		return t
+	}
+	if t := entryComparison[K, V, int64](f, remaining); t != nil {
+		return t
+	}
+	return entryComparison[K, V, string](f, remaining)
+}
+
+func entryComparison[K comparable, V any, E LocalScalar](f Filter, remaining *int) func(localRow[K, V]) bool {
+	x, match := scalarLeaf[E](f, remaining)
+	if match == nil {
+		return nil
+	}
+	read, err := extractors.LocalAccessor[K, V](x)
+	if err != nil {
+		return nil
+	}
+	return func(r localRow[K, V]) bool { return match(read(r.key, r.value)) }
 }
