@@ -519,7 +519,7 @@ func executeIsEmpty[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 		}
 		result = &wrapperspb.BoolValue{Value: isEmpty}
 	} else {
-		emptyRequest := pb.IsEmptyRequest{Cache: bc.name}
+		emptyRequest := pb.IsEmptyRequest{Cache: bc.name, Scope: bc.sessionOpts.Scope}
 
 		result, err = bc.client.IsEmpty(newCtx, &emptyRequest)
 		if err != nil {
@@ -1547,7 +1547,7 @@ func executeSize[K comparable, V any](ctx context.Context, bc *baseClient[K, V])
 		return int(size), nil
 	}
 
-	sizeRequest := pb.SizeRequest{Cache: bc.name}
+	sizeRequest := pb.SizeRequest{Cache: bc.name, Scope: bc.sessionOpts.Scope}
 
 	size, err := bc.client.Size(newCtx, &sizeRequest)
 	if err != nil {
@@ -1572,7 +1572,7 @@ func executeIsReady[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 		return bc.session.v1StreamManagerCache.isReady(newCtx, bc.name)
 	}
 
-	isReadyRequest := pb.IsReadyRequest{Cache: bc.name}
+	isReadyRequest := pb.IsReadyRequest{Cache: bc.name, Scope: bc.sessionOpts.Scope}
 
 	isReady, err := bc.client.IsReady(newCtx, &isReadyRequest)
 
