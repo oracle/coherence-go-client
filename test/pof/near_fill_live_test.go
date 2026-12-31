@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,8 +32,9 @@ import (
 // listener events on the same stream while a Complete is held.
 type nearBarrier struct {
 	gapRelay
-	next  chan chan func() error
-	event chan chan func() error
+	next   chan chan func() error
+	event  chan chan func() error
+	writes atomic.Bool
 }
 
 type nearStream struct {
@@ -56,6 +58,10 @@ func (s *nearStream) SendMsg(msg any) error {
 	switch s.method {
 	case v0.NamedCacheService_Get_FullMethodName:
 		return s.hold(msg, s.barrier.next)
+	case v0.NamedCacheService_Put_FullMethodName, v0.NamedCacheService_PutAll_FullMethodName, v0.NamedCacheService_ReplaceMapping_FullMethodName:
+		if s.barrier.writes.Load() {
+			return s.hold(msg, s.barrier.next)
+		}
 	case v0.NamedCacheService_Events_FullMethodName:
 		if s.barrier.event != nil {
 			resp := new(v0.MapListenerResponse)

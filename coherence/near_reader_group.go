@@ -137,10 +137,10 @@ func (bc *baseClient[K, V]) beginNearWrite(raw [][]byte) func() {
 	keys := bc.readerKeys(raw)
 	g := &bc.readers
 	id, keys := g.begin(keys)
-	bc.invalidateHandle(raw)
+	bc.evictHandle(raw)
 	return func() {
 		g.finish(id, keys)
-		bc.invalidateHandle(raw)
+		bc.evictHandle(raw)
 	}
 }
 
