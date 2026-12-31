@@ -56,6 +56,35 @@ stream successfully. Use a proxy with the
 [terminal error fix](https://github.com/oracle/coherence/issues/253) for
 reliable failure reporting. The fix provides no rollback.
 
+## Previous values on guarded writes
+
+Use `PutReturning(ctx, key, value)` or `RemoveReturning(ctx, key)` on a writable,
+updating or proposed view to get a `ViewWriteResult[V]`. Check the error first.
+One entry processor tests membership and captures the previous value before
+applying the mutation under the same entry lock. The local image may lag.
+
+| Applied | PreviousPresent | Previous | Meaning |
+| --- | --- | --- | --- |
+| false | false | nil | Guard rejected the operation |
+| true | false | nil | New mapping, or an accepted proposal replaced an excluded mapping |
+| true | true | nil | Previous member held a mapped null |
+| true | true | non-nil | Previous member had this value |
+
+A raw POF binding preserves a present null frame. A proposal outside the
+admission rule returns `ErrViewProposal` before dispatch. The current-entry
+policy and removals require a matching existing entry. No excluded value
+is returned. A missing, malformed or failed response can follow a committed
+write. Discard the result on error. The client reconciles a lost response
+without replay or rollback.
+
+Returning puts reject a nonzero source expiry or explicit nonzero expiry
+with `ErrGuardedExpiry` before dispatch. Use
+`PutReturningWithExpiry(ctx, key, value, 0)` to select storage expiry explicitly.
+The entry processor cannot atomically set a custom TTL. Existing boolean
+key and current-entry writes keep storage expiry semantics. A pure proposal
+without a key condition still supports nonzero expiry through the boolean
+`Put` and `PutWithExpiry` methods.
+
 ## Related operations
 
 Use [scoped writes](scoped-writes.md) to update existing matches, apply

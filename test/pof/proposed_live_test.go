@@ -129,6 +129,10 @@ func checkRecordProposals(t *testing.T, ctx context.Context, name, format string
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	g.Expect(w.Remove(ctx, "new")).To(gomega.BeFalse())
 	g.Expect(w.Put(ctx, "new", valid)).To(gomega.BeTrue())
+	replacement := proposedProduct{"Ada", 19}
+	g.Expect(w.PutReturning(ctx, "new", replacement)).To(gomega.Equal(c.ViewWriteResult[proposedProduct]{Applied: true, PreviousPresent: true, Previous: &valid}))
+	g.Expect(w.RemoveReturning(ctx, "new")).To(gomega.Equal(c.ViewWriteResult[proposedProduct]{Applied: true, PreviousPresent: true, Previous: &replacement}))
+	g.Expect(peer.ContainsKey(ctx, "new")).To(gomega.BeFalse())
 }
 
 func mustProposalMap(t *testing.T, s *c.Session, name string) c.NamedMap[string, proposedProduct] {

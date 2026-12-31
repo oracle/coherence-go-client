@@ -74,11 +74,7 @@ func (w *WritableQueryCache[K, V]) putAll(ctx context.Context, entries []Entry[K
 		}
 		var value any = row.Value
 		if proposals != nil {
-			if bc.format == "pof" {
-				value = ctl.FrozenOperand(proposals[i][1:])
-			} else {
-				value = json.RawMessage(proposals[i][1:])
-			}
+			value = frozenViewOperand(bc.format, proposals[i])
 		}
 		update := processors.ConditionalPut[any](guard, value)
 		agents[i], err = bc.session.serializeControl(processors.Nop().When(guard).AndThen(update))
@@ -167,4 +163,11 @@ func InvokeViewFilter[K comparable, V, R any](ctx context.Context, w *WritableQu
 func (w *WritableQueryCache[K, V]) Clear(ctx context.Context) error {
 	_, err := InvokeViewFilter[K, V, any](ctx, w, filters.Always(), processors.ConditionalRemove(filters.Always(), false))
 	return err
+}
+
+func frozenViewOperand(format string, frame []byte) any {
+	if format == "pof" {
+		return ctl.FrozenOperand(frame[1:])
+	}
+	return json.RawMessage(frame[1:])
 }

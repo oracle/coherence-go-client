@@ -102,7 +102,7 @@ func (w *ProposedQueryCache[K, V]) Put(ctx context.Context, key K, value V) (boo
 
 // ErrGuardedExpiry indicates that the entry-side processor cannot set an
 // explicit expiry atomically with its key check.
-var ErrGuardedExpiry = errors.New("a key-guarded proposal cannot set a nonzero expiry")
+var ErrGuardedExpiry = errors.New("a guarded view processor cannot set a nonzero expiry")
 
 // PutWithExpiry overrides the handle default. Zero selects ordinary server
 // expiry. Use ExpiryNever for no expiry. A nonzero TTL requires a pure
@@ -130,7 +130,6 @@ func (w *ProposedQueryCache[K, V]) put(ctx context.Context, entries []Entry[K, V
 	if ttl != 0 && !w.unguarded {
 		return nil, ErrGuardedExpiry
 	}
-	bc := w.writer.view.bc
 	// Freeze the exact operands before any key marshaler or RPC runs.
 	batch := make([]Entry[K, V], len(entries))
 	frames := make([][]byte, len(entries))
@@ -138,18 +137,26 @@ func (w *ProposedQueryCache[K, V]) put(ctx context.Context, entries []Entry[K, V
 		if err := context.Cause(ctx); err != nil {
 			return nil, err
 		}
-		if w.accept != nil && !w.accept(row.Value) {
-			return nil, fmt.Errorf("%w at index %d", ErrViewProposal, i)
-		}
-		frame, err := bc.valueSerializer.Serialize(row.Value)
+		frame, err := w.proposal(row.Value)
 		if err != nil {
-			return nil, err
-		}
-		if w.acceptFrame != nil && !w.acceptFrame(frame) {
-			return nil, fmt.Errorf("%w at index %d", ErrViewProposal, i)
+			return nil, fmt.Errorf("%w at index %d", err, i)
 		}
 		frames[i] = frame
 		batch[i] = row
 	}
 	return w.writer.putAll(ctx, batch, w.guard, frames, ttl)
+}
+
+func (w *ProposedQueryCache[K, V]) proposal(value V) ([]byte, error) {
+	if w.accept != nil && !w.accept(value) {
+		return nil, ErrViewProposal
+	}
+	frame, err := w.writer.view.bc.valueSerializer.Serialize(value)
+	if err != nil {
+		return nil, err
+	}
+	if w.acceptFrame != nil && !w.acceptFrame(frame) {
+		return nil, ErrViewProposal
+	}
+	return frame, nil
 }
