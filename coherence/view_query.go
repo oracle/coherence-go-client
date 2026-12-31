@@ -40,6 +40,55 @@ func selectRows[K comparable, V, E any](c *ContinuousQueryCache[K, V], codec Ser
 	if ordered {
 		slices.SortFunc(frames, func(a, b Entry[string, string]) int { return cmp.Compare(a.Key, b.Key) })
 	}
+	return decodeViewRows(c, codec, frames, match)
+}
+
+// GetAll returns detached matches from one committed local image, in first
+// request order. Duplicate serialized keys coalesce. A mapped null has a nil
+// Value and missing keys have no row. It never contacts the backing cache.
+func (c *ContinuousQueryCache[K, V]) GetAll(keys []K) ([]Entry[K, *V], error) {
+	return localViewRows(c, c.bc.valueSerializer, keys)
+}
+
+// GetAll returns resident projections or extracted values with the same
+// membership and ordering rules as [ContinuousQueryCache.GetAll]. It does
+// not re-run the projection or extract from the source.
+func (s *ProjectedQueryCache[K, V, E]) GetAll(keys []K) ([]Entry[K, *E], error) {
+	return localViewRows(s.view, s.codec, keys)
+}
+
+func localViewRows[K comparable, V, E any](c *ContinuousQueryCache[K, V], codec Serializer[E], keys []K) ([]Entry[K, *E], error) {
+	// User codecs can invoke view methods. Only copy frame references under
+	// the lock, with all encoding and decoding outside the critical section.
+	seen := make(map[string]struct{}, len(keys))
+	order := make([]string, 0, len(keys))
+	for _, key := range keys {
+		raw, err := c.bc.keySerializer.Serialize(key)
+		if err != nil {
+			return nil, err
+		}
+		k := string(raw)
+		if _, dup := seen[k]; !dup {
+			seen[k] = struct{}{}
+			order = append(order, k)
+		}
+	}
+	c.mu.Lock()
+	if err := c.readErrorLocked(); err != nil {
+		c.mu.Unlock()
+		return nil, err
+	}
+	frames := make([]Entry[string, string], 0, min(len(order), len(c.image.rows)))
+	for _, k := range order {
+		if value, ok := c.image.rows[k]; ok {
+			frames = append(frames, Entry[string, string]{Key: k, Value: value})
+		}
+	}
+	c.mu.Unlock()
+	return decodeViewRows(c, codec, frames, nil)
+}
+
+func decodeViewRows[K comparable, V, E any](c *ContinuousQueryCache[K, V], codec Serializer[E], frames []Entry[string, string], match func(K, *E) bool) ([]Entry[K, *E], error) {
 	rows := make([]Entry[K, *E], 0, len(frames))
 	for _, frame := range frames {
 		key, err := c.bc.valueKey(frame.Key)
