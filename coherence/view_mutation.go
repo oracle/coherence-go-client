@@ -42,7 +42,21 @@ func (w *WritableQueryCache[K, V]) putGuard() filters.Filter {
 // Each returned bool corresponds to one confirmed Put decision. On error,
 // the returned prefix is complete, the failed request may have committed,
 // and subsequent requests have not been sent. There is no rollback or replay.
+// A nonzero source default returns [ErrGuardedExpiry] before dispatch.
 func (w *WritableQueryCache[K, V]) PutAll(ctx context.Context, entries []Entry[K, V]) ([]bool, error) {
+	return w.guardedPutAll(ctx, entries, nil)
+}
+
+// PutAllWithExpiry overrides the source default for every guarded put.
+// Only zero is supported. An unsupported expiry rejects the entire batch.
+func (w *WritableQueryCache[K, V]) PutAllWithExpiry(ctx context.Context, entries []Entry[K, V], ttl time.Duration) ([]bool, error) {
+	return w.guardedPutAll(ctx, entries, &ttl)
+}
+
+func (w *WritableQueryCache[K, V]) guardedPutAll(ctx context.Context, entries []Entry[K, V], override *time.Duration) ([]bool, error) {
+	if err := w.checkGuardedExpiry(ctx, override); err != nil {
+		return nil, err
+	}
 	return w.putAll(ctx, entries, w.putGuard(), nil, 0)
 }
 

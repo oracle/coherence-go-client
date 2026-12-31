@@ -44,13 +44,17 @@ without replay.
 
 ## Expiry
 
-These operations use the processor's normal storage expiry semantics.
-The stock conditional processor has a predicate and a value but no
-per-entry TTL. Touch cannot install an arbitrary expiry. A separate
-cache put with TTL cannot enforce the same view guard in that atomic
-step. The view therefore offers no per-call expiry or guarantee of
-preserving the old absolute expiry. Use a storage-side processor with
-explicit expiry semantics if a deployment requires that contract.
+On key-guarded and current-value views, `Put`, `PutAll` and `PutReturning`
+inherit the source cache's default. A nonzero default, including
+`coherence.ExpiryNever`, returns `coherence.ErrGuardedExpiry` before
+any entry is sent. Earlier versions silently ignored this default in
+`Put` and `PutAll`. To request ordinary processor expiry explicitly,
+pass zero to `PutWithExpiry`, `PutAllWithExpiry` or `PutReturningWithExpiry`.
+
+The stock conditional processor tests the predicate and changes the value
+in one invocation. It cannot set an explicit timer or guarantee that a
+previous absolute expiry survives. A separate cache put could overwrite
+an intervening change. Go never follows the guarded operation with one.
 
 ## Checking proposed values
 

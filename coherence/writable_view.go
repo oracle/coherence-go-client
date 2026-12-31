@@ -9,6 +9,7 @@ package coherence
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/processors"
@@ -47,7 +48,21 @@ func (w *WritableQueryCache[K, V]) Close() { w.view.Close() }
 // present entry whose current value matches. False with no error
 // means the predicate rejected the write. A transport failure after dispatch
 // can leave the outcome unknown. The client never replays a write.
+// A nonzero source default returns [ErrGuardedExpiry] before dispatch.
 func (w *WritableQueryCache[K, V]) Put(ctx context.Context, key K, value V) (bool, error) {
+	return w.guardedPut(ctx, key, value, nil)
+}
+
+// PutWithExpiry overrides the source default. Pass zero to accept ordinary
+// processor expiry. The guard and change must execute in one operation.
+func (w *WritableQueryCache[K, V]) PutWithExpiry(ctx context.Context, key K, value V, ttl time.Duration) (bool, error) {
+	return w.guardedPut(ctx, key, value, &ttl)
+}
+
+func (w *WritableQueryCache[K, V]) guardedPut(ctx context.Context, key K, value V, override *time.Duration) (bool, error) {
+	if err := w.checkGuardedExpiry(ctx, override); err != nil {
+		return false, err
+	}
 	guard := w.putGuard()
 	// An interface operand keeps false, zero and empty string in JSON.
 	return w.apply(ctx, key, guard, processors.ConditionalPut[any](guard, value))
