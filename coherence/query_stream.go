@@ -16,6 +16,7 @@ import (
 
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
+	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 	pb "github.com/oracle/coherence-go-client/v2/proto"
 	pb1 "github.com/oracle/coherence-go-client/v2/proto/v1"
 	"google.golang.org/protobuf/types/known/wrapperspb"
@@ -154,6 +155,15 @@ func filteredQuery[K comparable, V, R any](ctx context.Context, bc *baseClient[K
 	if err != nil {
 		return failedStream(row(nil, nil, err))
 	}
+	// Use the encoder's duplicate set as the remaining allowed replies.
+	// Never run an application key marshaler again to reconstruct the request.
+	var selected *bulkRows[K]
+	if sel, ok := predicate.(interface {
+		WithQueryKeys(ctl.KeySet) filters.Filter
+	}); ok {
+		selected = &bulkRows[K]{keys: bc.keySerializer, ids: make(encodedKeySet), explicit: true}
+		predicate = sel.WithQueryKeys(ctl.KeySet(selected.ids))
+	}
 	filter, err := bc.session.encodeControl(predicate)
 	if err != nil {
 		return failedStream(row(nil, nil, err))
@@ -164,8 +174,12 @@ func filteredQuery[K comparable, V, R any](ctx context.Context, bc *baseClient[K
 			return failedStream(row(nil, nil, err))
 		}
 	}
-	ctx, cancel := bc.session.ensureContext(ctx)
 	out := make(chan R, 1)
+	if selected != nil && len(selected.ids) == 0 {
+		close(out)
+		return out
+	}
+	ctx, cancel := bc.session.ensureContext(ctx)
 	go func() {
 		defer close(out)
 		if cancel != nil {
@@ -182,9 +196,9 @@ func filteredQuery[K comparable, V, R any](ctx context.Context, bc *baseClient[K
 		var seen map[string]struct{}
 		if partitionScoped && bc.getProtocolVersion() == 0 {
 			seen = make(map[string]struct{})
-			if kind == pb1.NamedCacheRequestType_QueryValues {
-				wireKind = pb1.NamedCacheRequestType_QueryEntries
-			}
+		}
+		if (selected != nil || seen != nil) && kind == pb1.NamedCacheRequestType_QueryValues {
+			wireKind = pb1.NamedCacheRequestType_QueryEntries
 		}
 		emit := func(k, v []byte) error {
 			if seen != nil {
@@ -199,7 +213,11 @@ func filteredQuery[K comparable, V, R any](ctx context.Context, bc *baseClient[K
 			var key *K
 			var value *V
 			var err error
-			if kind != pb1.NamedCacheRequestType_QueryValues {
+			if selected != nil {
+				if key, err = selected.decode(k); err != nil {
+					return err
+				}
+			} else if kind != pb1.NamedCacheRequestType_QueryValues {
 				if key, err = bc.keySerializer.Deserialize(k); err != nil {
 					return err
 				}

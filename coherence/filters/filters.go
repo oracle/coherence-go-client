@@ -16,6 +16,7 @@ import (
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/internal/controls"
 	"github.com/oracle/coherence-go-client/v2/internal/jsonkey"
+	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
 
 const (
@@ -583,10 +584,22 @@ func newIsNotNilFilter[V any](extractor extractors.ValueExtractor[any, V]) *isNo
 type inKeySetFilter struct {
 	*singleFilterHolder
 	Keys []any `json:"keys"`
+	seen ctl.KeySet
+}
+
+// WithQueryKeys returns a request-local copy. The original can be reused
+// concurrently without sharing the set of remaining reply keys.
+func (f *inKeySetFilter) WithQueryKeys(seen ctl.KeySet) Filter {
+	copyFilter := *f
+	copyFilter.seen = seen
+	return &copyFilter
 }
 
 func (f *inKeySetFilter) MarshalJSON() ([]byte, error) {
-	seen := make(jsonkey.Set, len(f.Keys))
+	seen := jsonkey.Set(f.seen)
+	if seen == nil {
+		seen = make(jsonkey.Set, len(f.Keys))
+	}
 	keys := make([]json.RawMessage, len(f.Keys))
 	for i, k := range f.Keys {
 		raw, err := seen.Add(k)

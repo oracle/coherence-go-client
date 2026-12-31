@@ -83,21 +83,24 @@ func (w *writer) controlKeys(keys ctl.Keys, depth int) error {
 	if depth != 1 {
 		return fmt.Errorf("%w: InKeySetFilter must be the outermost filter", ErrUnsupported)
 	}
-	if err := w.consume(len(keys)); err != nil {
+	if err := w.consume(len(keys.Values)); err != nil {
 		return err
 	}
 	w.packed(tCollection)
-	w.packed(int64(len(keys)))
-	seen := make(map[string]bool, len(keys))
-	for _, key := range keys {
+	w.packed(int64(len(keys.Values)))
+	seen := keys.Seen
+	if seen == nil {
+		seen = make(ctl.KeySet, len(keys.Values))
+	}
+	for _, key := range keys.Values {
 		frame, err := w.controlKey(key)
 		if err != nil {
 			return err
 		}
-		if seen[string(frame)] {
+		if _, ok := seen[string(frame)]; ok {
 			return fmt.Errorf("%w: duplicate key in InKeySetFilter", ErrUnsupported)
 		}
-		seen[string(frame)] = true
+		seen[string(frame)] = struct{}{}
 		// Copy the exact root. Decoding and re-encoding could expand a
 		// compact true in a portable property into a boxed Boolean.
 		if err := w.appendRoot(frame[1:], depth+1); err != nil {

@@ -93,3 +93,15 @@ row. The limits cover encoded responses, not the heap size of decoded Go
 objects. On v0, each page has its own flow-controlled RPC. A slow reader
 can delay that RPC until its deadline. On either protocol a failed page
 ends the scan, even if it supplied a continuation cookie.
+
+## Restricting a stream to known keys
+
+An outer `filters.InKeySet` restricts keys, entries and values. An empty
+set completes locally after validation. Missing or nonmatching keys need
+no reply. A repeated or unrequested key ends the stream with an error
+before that row is exposed. Earlier valid rows remain visible.
+
+Restricted value queries request entries and discard keys after validation.
+This keeps distinct entries with equal values or mapped nulls. The client
+tracks only the requested identities. Ordinary unrestricted queries and
+v0 partition de-duplication keep their existing behavior.

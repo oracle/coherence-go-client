@@ -70,7 +70,7 @@ func (f *keyAssociatedFilter) POFControl() ctl.Object {
 }
 
 func (f *inKeySetFilter) POFControl() ctl.Object {
-	return ctl.New(72, ctl.Nested(f.Filter), ctl.Keys(f.Keys))
+	return ctl.New(72, ctl.Nested(f.Filter), ctl.Keys{Values: f.Keys, Seen: f.seen})
 }
 func (f *allFilter) POFControl() ctl.Object {
 	if f.and {

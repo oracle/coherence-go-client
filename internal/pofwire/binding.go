@@ -29,7 +29,15 @@ func Nested(value any) Child { return Child{value} }
 
 // Array is Java Object[], distinct from a collection of boxed operands.
 type Array []Child
-type Keys []any
+
+// KeySet captures the exact identities accepted by one query encoder.
+// JSON uses normalized tokens. POF keeps complete canonical key frames.
+type KeySet map[string]struct{}
+
+type Keys struct {
+	Values []any
+	Seen   KeySet
+}
 
 // Anchor uses the same canonical POF root as a standalone cache key.
 type Anchor struct{ Key any }

@@ -165,6 +165,9 @@ func (s *listenerServer) SubChannel(stream pb1.ProxyService_SubChannelServer) er
 		call := listenerCall{payload: cacheReq.Message, cacheID: cacheReq.GetCacheId(), request: cacheReq.Type, subscribe: op.Subscribe, lite: op.Lite, priming: op.Priming, synchronous: op.Synchronous, filterID: op.FilterId}
 		call.row = func(key, value []byte) error {
 			entry, err := anypb.New(&pb1.BinaryKeyAndValue{Key: key, Value: value})
+			if cacheReq.Type == pb1.NamedCacheRequestType_QueryKeys {
+				entry, err = anypb.New(wrapperspb.Bytes(key))
+			}
 			if err != nil {
 				return err
 			}
