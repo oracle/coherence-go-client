@@ -14,6 +14,7 @@ import (
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
+	"github.com/oracle/coherence-go-client/v2/coherence/processors"
 	"github.com/oracle/coherence-go-client/v2/internal/controls"
 	"github.com/oracle/coherence-go-client/v2/internal/jsonresult"
 )
@@ -93,11 +94,40 @@ func (s *Session) serializeIndexExtractor(extractor any) ([]byte, error) {
 	return raw, nil
 }
 
+func jsonControlRole(value any) string {
+	switch v := value.(type) {
+	case *filters.MapEventFilter, filters.MapEventFilter, *projectionFilter:
+		return "event"
+	case filters.Filter:
+		if filters.IsEventSelector(v) {
+			return "event"
+		}
+		return "filter"
+	case *pageComparator:
+		return "comparator"
+	case processors.Processor:
+		return "processor"
+	default:
+		return ""
+	}
+}
+
 func (s *Session) encodeControl(value any) ([]byte, error) {
 	if s.sessOpts.Format == "pof" {
 		return s.pofCodec.MarshalControl(value)
 	}
-	return s.genericSerializer.Serialize(value)
+	frame, err := s.genericSerializer.Serialize(value)
+	// A deliberately absent index comparator is optional. A supplied control
+	// that marshals to null must not become an absent predicate or processor.
+	if err == nil && value != nil {
+		if len(frame) < 2 || frame[0] != jsonSerializationPrefix {
+			return nil, errors.New("invalid JSON control frame")
+		}
+		if err = controls.ValidateJSON(frame[1:], jsonControlRole(value)); err != nil {
+			return nil, err
+		}
+	}
+	return frame, err
 }
 
 func sessionKeySerializer[K comparable](s *Session) Serializer[K] {
