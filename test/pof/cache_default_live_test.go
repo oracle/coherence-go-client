@@ -41,7 +41,10 @@ func TestLiveDefaultExpiry(t *testing.T) {
 				g.Expect(expiry).To(gomega.BeZero())
 			}
 		}
-		for _, ttl := range []time.Duration{time.Minute, 0, c.ExpiryNever} {
+		// Older services can retain an earlier timer when overwriting the same
+		// key. Observe each default and explicit override on a fresh mapping.
+		for i, ttl := range []time.Duration{time.Minute, 0, c.ExpiryNever} {
+			key, override := fmt.Sprintf("default%d", i), fmt.Sprintf("override%d", i)
 			cache, err := acquire(c.WithExpiry(ttl))
 			g.Expect(err).NotTo(gomega.HaveOccurred())
 			g.Expect(acquire()).To(gomega.BeIdenticalTo(cache))
@@ -52,12 +55,12 @@ func TestLiveDefaultExpiry(t *testing.T) {
 					g.Expect(err).To(gomega.HaveOccurred())
 				}
 			}
-			_, err = cache.Put(ctx, "default", 7)
+			_, err = cache.Put(ctx, key, 7)
 			g.Expect(err).NotTo(gomega.HaveOccurred())
-			check("default", ttl > 0)
-			_, err = cache.PutWithExpiry(ctx, "override", 31, 0)
+			check(key, ttl > 0)
+			_, err = cache.PutWithExpiry(ctx, override, 31, 0)
 			g.Expect(err).NotTo(gomega.HaveOccurred())
-			check("override", false)
+			check(override, false)
 			cache.Release()
 		}
 	})
