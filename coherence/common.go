@@ -906,15 +906,6 @@ func ensureKeyOrFilterGrpcV1(binKey []byte, binFilter []byte) *pb1.KeyOrFilter {
 	return keyOrFilter
 }
 
-// Only an invocation requires a processor. Other control positions, such
-// as the optional JSON index comparator, may carry an explicit null.
-func (s *Session) serializeProcessor(proc processors.Processor) ([]byte, error) {
-	if s.sessOpts.Format != "pof" && controls.Missing(proc) {
-		return nil, errors.New("invocation requires a processor")
-	}
-	return s.serializeControl(proc)
-}
-
 // executeInvoke executes the Invoke operation against a baseClient.
 func executeInvoke[K comparable, V any, R any](ctx context.Context, bc *baseClient[K, V], key K, proc processors.Processor) (*R, error) {
 	newCtx, cancel := bc.session.ensureContext(ctx)
@@ -924,7 +915,7 @@ func executeInvoke[K comparable, V any, R any](ctx context.Context, bc *baseClie
 	var (
 		err          = bc.ensureClientConnectionContext(newCtx)
 		binKey       []byte
-		binProcessor []byte
+		binProcessor preparedProcessor
 		zeroValue    *R
 	)
 	if err != nil {
@@ -947,12 +938,12 @@ func executeInvoke[K comparable, V any, R any](ctx context.Context, bc *baseClie
 // Prepared batches validate and freeze all keys and processors before the
 // first write. Dispatch exactly the validated frames, with the same fences
 // and result handling as an ordinary single-key invocation.
-func invokePrepared[K comparable, V, R any](newCtx context.Context, bc *baseClient[K, V], binKey, binProcessor []byte) (*R, error) {
-	decode := processorDecoder[R](bc.session)
+func invokePrepared[K comparable, V, R any](newCtx context.Context, bc *baseClient[K, V], binKey []byte, binProcessor preparedProcessor) (*R, error) {
+	decode := invocationDecoder[R](bc.session, binProcessor)
 	defer bc.session.fenceNear(bc.name, binKey)()
 	if bc.session.GetProtocolVersion() > 0 {
-		value, err := bc.session.v1StreamManagerCache.invokeOne(newCtx, bc.name, binKey, binProcessor)
-		if err != nil {
+		value, present, err := bc.session.v1StreamManagerCache.invokeOne(newCtx, bc.name, binKey, binProcessor.frame)
+		if err != nil || !present {
 			return nil, err
 		}
 		return decode(value)
@@ -960,7 +951,7 @@ func invokePrepared[K comparable, V, R any](newCtx context.Context, bc *baseClie
 
 	// gRPC v0
 	request := pb.InvokeRequest{Key: binKey, Cache: bc.name,
-		Format: bc.format, Scope: bc.sessionOpts.Scope, Processor: binProcessor}
+		Format: bc.format, Scope: bc.sessionOpts.Scope, Processor: binProcessor.frame}
 
 	result, err := bc.client.Invoke(newCtx, &request)
 	if err != nil {
@@ -998,7 +989,7 @@ func invokeAllStream[K comparable, V, R, T any](ctx context.Context, bc *baseCli
 	var (
 		err          = bc.ensureClientConnectionContext(ctx)
 		binFilter    = make([]byte, 0)
-		binProcessor = make([]byte, 0)
+		binProcessor preparedProcessor
 		binKeys      = make([][]byte, 0)
 	)
 
@@ -1050,10 +1041,10 @@ func invokeAllStream[K comparable, V, R, T any](ctx context.Context, bc *baseCli
 
 // Both ordinary streams and writable views must validate identities and
 // invalidate near entries even when a later result or the terminal fails.
-func invokeRows[K comparable, V, R any](ctx context.Context, bc *baseClient[K, V], targets nearTargets, binProcessor []byte, binKeys [][]byte, binFilter []byte, emit func(*K, *R) error) error {
-	decode := processorDecoder[R](bc.session)
+func invokeRows[K comparable, V, R any](ctx context.Context, bc *baseClient[K, V], targets nearTargets, binProcessor preparedProcessor, binKeys [][]byte, binFilter []byte, emit func(*K, *R) error) error {
+	decode := invocationDecoder[R](bc.session, binProcessor)
 	rows := newBulkRows(bc.keySerializer, binKeys)
-	return bc.streamInvokeAll(ctx, binProcessor, binKeys, binFilter, func(k, v []byte) error {
+	return bc.streamInvokeAll(ctx, binProcessor.frame, binKeys, binFilter, func(k, v []byte) error {
 		key, err := rows.decode(k)
 		if err != nil {
 			return err

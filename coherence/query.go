@@ -30,10 +30,10 @@ func (m *streamManagerV1) queryEntries(ctx context.Context, name string, filter,
 // the matching Complete before returning a provisional value and canceling
 // the request context. Late responses after cancellation use the same safe
 // route retirement as entry queries.
-func (m *streamManagerV1) invokeOne(ctx context.Context, name string, key, processor []byte) ([]byte, error) {
+func (m *streamManagerV1) invokeOne(ctx context.Context, name string, key, processor []byte) ([]byte, bool, error) {
 	req, err := m.newInvokeRequest(name, processor, ensureKeysOrFilterGrpcV1([][]byte{key}, nil))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var result []byte
 	received := false
@@ -48,9 +48,9 @@ func (m *streamManagerV1) invokeOne(ctx context.Context, name string, key, proce
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return result, nil
+	return result, received, nil
 }
 
 func (m *streamManagerV1) streamEntries(ctx context.Context, req *cacheRequest, kind pb1.NamedCacheRequestType, emit func([]byte, []byte) error) error {
