@@ -42,7 +42,9 @@ const (
 // Processor interface allows composition of Processors. An instance of a Processor
 // should be created using the various factory methods.
 type Processor interface {
-	// AndThen creates a Processor that executes the current Processor followed by the specified 'next' Processor.
+	// AndThen returns a new chain that runs this processor followed by next.
+	// Keep the returned chain. Existing chains retain their original steps.
+	// The steps themselves are shared, so finish configuring them before use.
 	AndThen(next Processor) Processor
 
 	// When creates a Processor that executes only if the specified Filter passes. If the underlying filter
@@ -186,18 +188,20 @@ type compositeProcessor struct {
 	Processors []Processor `json:"processors,omitempty"`
 }
 
-func newCompositeProcessor(left, right Processor) *compositeProcessor {
+func newCompositeProcessor(steps ...Processor) *compositeProcessor {
 	cp := &compositeProcessor{}
 	cp.abstractProcessor = newAbstractProcessor(compositeProcessorType, cp)
-	cp.Processors = []Processor{left, right}
+	cp.Processors = steps
 
 	return cp
 }
 
 // AndThen creates a Processor that executes the current Processor followed by the specified Processor.
 func (ap *compositeProcessor) AndThen(next Processor) Processor {
-	ap.Processors = append(ap.Processors, next)
-	return ap
+	steps := make([]Processor, len(ap.Processors)+1)
+	copy(steps, ap.Processors)
+	steps[len(ap.Processors)] = next
+	return newCompositeProcessor(steps...)
 }
 
 // A conditional processor runs against one entry at a time. Even when
