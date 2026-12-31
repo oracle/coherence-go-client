@@ -853,7 +853,10 @@ func GetNamedMap[K comparable, V any](session *Session, cacheName string, option
 //
 // If you wish to create a [NamedCache] that has the same expiry for each entry you can use the [coherence.WithExpiry] cache option.
 // Each call to Put will use the default expiry you have specified. If you use PutWithExpiry, this will override the default
-// expiry for that key.
+// expiry for that key. Reacquiring an active cache in the same session without
+// WithExpiry keeps its default. An explicit default, including zero or ExpiryNever,
+// must match the effective single-put duration. To change it, release the shared
+// handle first or use a different session.
 //
 //	namedCache, err := coherence.GetNamedCache[int, Person](session, "cache-expiry", coherence.WithExpiry(time.Duration(5)*time.Second))
 func GetNamedCache[K comparable, V any](session *Session, cacheName string, options ...func(session *CacheOptions)) (NamedCache[K, V], error) {

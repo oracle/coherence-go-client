@@ -569,10 +569,7 @@ func (nc *NamedCacheClient[K, V]) String() string {
 // getNamedCache gets a [NamedCache] of the generic type specified or if a cache already exists with the
 // same type parameters, it will return it otherwise it will create a new one.
 func getNamedCache[K comparable, V any](session *Session, name string, sOpts *SessionOptions, options ...func(cache *CacheOptions)) (*NamedCacheClient[K, V], error) {
-	var (
-		format        = sOpts.Format
-		existingCache interface{}
-	)
+	format := sOpts.Format
 
 	if session.IsClosed() {
 		return nil, ErrClosed
@@ -582,8 +579,14 @@ func getNamedCache[K comparable, V any](session *Session, name string, sOpts *Se
 	session.mapMutex.Lock()
 	defer session.mapMutex.Unlock()
 
-	cacheOptions := &CacheOptions{
-		DefaultExpiry: time.Duration(0),
+	existingCache := session.getNamedCacheClient(name)
+	existing, typed := existingCache.(*NamedCacheClient[K, V])
+	active := existingCache != nil && existingCache.(listenerHandle).listenerActive()
+	cacheOptions := &CacheOptions{}
+	// Start with the live default so that an omitted option and an explicit
+	// WithExpiry(0) remain distinguishable. Apply each option exactly once.
+	if active && typed {
+		cacheOptions.DefaultExpiry = existing.cacheOpts.DefaultExpiry
 	}
 
 	// apply any cache options
@@ -603,9 +606,8 @@ func getNamedCache[K comparable, V any](session *Session, name string, sOpts *Se
 	}
 
 	// check to see if we already have an entry for the cache
-	if existingCache = session.getNamedCacheClient(name); existingCache != nil && existingCache.(listenerHandle).listenerActive() {
-		existing, ok2 := existingCache.(*NamedCacheClient[K, V])
-		if !ok2 {
+	if active {
+		if !typed {
 			// the casting failed so return an error indicating the cache exists with different type mappings
 			return nil, getExistingError("NamedCache", name)
 		}
@@ -617,6 +619,9 @@ func getNamedCache[K comparable, V any](session *Session, name string, sOpts *Se
 			return nil, getExistingNearCacheError("NamedCache", name)
 		}
 
+		if current, requested := singlePutExpiry(existing.cacheOpts.DefaultExpiry), singlePutExpiry(cacheOptions.DefaultExpiry); current != requested {
+			return nil, fmt.Errorf("NamedCache %q already has default expiry %s, requested %s", name, current, requested)
+		}
 		session.debug("using existing NamedCache %v", existing)
 		return existing, nil
 	}
