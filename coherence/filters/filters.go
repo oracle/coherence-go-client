@@ -436,6 +436,10 @@ func newComparisonFilterNil[V any](typeName string, extractor extractors.ValueEx
 func newComparisonFilterValues[V any](typeName string, extractor extractors.ValueExtractor[any, V], values []V, delegate Filter) *comparisonFilterValues[V] {
 	compFilter := &comparisonFilterValues[V]{Value: slices.Clone(values), delegate: delegate}
 	compFilter.extractorFilter = newExtractorFilter[any, V](typeName, extractor, delegate)
+	// A Java collection operand must be present even for the empty set.
+	if compFilter.Value == nil {
+		compFilter.Value = []V{}
+	}
 	return compFilter
 }
 
@@ -471,6 +475,12 @@ type extractorFilter[T, E any] struct {
 
 // newExtractorFilter creates a new ExtractorFilter whose Evaluate() method delegates to another filter.
 func newExtractorFilter[T, E any](typeName string, extractor extractors.ValueExtractor[T, E], delegate Filter) *extractorFilter[T, E] {
+	// Constructors return a filter, so report missing operands at serialization.
+	// This also covers embedded comparisons, without changing optional fields
+	// elsewhere (for example an absent index comparator).
+	if controls.Missing(extractor) {
+		extractor = missingExtractor[T, E]{}
+	}
 	return &extractorFilter[T, E]{Type: typeName, Extractor: extractor, delegate: delegate}
 }
 
@@ -975,4 +985,17 @@ func keyPredicate(f Filter) bool {
 
 func (ef *extractorFilter[T, E]) keyOnly() bool {
 	return extractors.IsViewKeyExtractor(ef.Extractor)
+}
+
+// missingExtractor has no POF binding. JSON must reject the same filter
+// even when the supplied interface held a typed nil.
+type missingExtractor[T, E any] struct{}
+
+func (missingExtractor[T, E]) MarshalJSON() ([]byte, error) {
+	return nil, fmt.Errorf("filter requires a value extractor")
+}
+
+func (missingExtractor[T, E]) Extract(T) (E, error) {
+	var zero E
+	return zero, fmt.Errorf("filter requires a value extractor")
 }
