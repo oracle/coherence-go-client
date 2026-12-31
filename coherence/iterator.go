@@ -11,7 +11,6 @@ import (
 	"errors"
 	"io"
 	"iter"
-	"sync"
 
 	pb "github.com/oracle/coherence-go-client/v2/proto"
 )
@@ -100,41 +99,6 @@ func executeValuesNoFilter[K comparable, V any](ctx context.Context, bc *baseCli
 	})
 }
 
-// The transport can finish the current page while the caller processes a
-// row (including making a reentrant call on the same v1 stream). Only the
-// consumer starts a continuation. Never read ahead into another page.
-type pageBuffer struct {
-	mu    sync.Mutex
-	rows  []BinaryKeyAndValue
-	ready chan struct{}
-	// Written by the producer and read after it closes ready.
-	cookie []byte
-	header bool
-	err    error
-}
-
-func (p *pageBuffer) add(row BinaryKeyAndValue) {
-	if !p.header {
-		p.cookie, p.header = row.Cookie, true
-		return
-	}
-	p.mu.Lock()
-	p.rows = append(p.rows, row)
-	p.mu.Unlock()
-	select {
-	case p.ready <- struct{}{}:
-	default:
-	}
-}
-
-func (p *pageBuffer) take() []BinaryKeyAndValue {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	rows := p.rows
-	p.rows = nil
-	return rows
-}
-
 func (bc *baseClient[K, V]) walkPages(ctx context.Context, keysOnly bool, yield func(*K, *V) bool) error {
 	var cookie []byte
 	for {
@@ -153,32 +117,44 @@ func (bc *baseClient[K, V]) walkPage(parent context.Context, keysOnly bool, cook
 	// Stop the transport even if the consumer pauses on a decode error.
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	p := &pageBuffer{ready: make(chan struct{}, 1)}
+	// Hand rows directly to the consumer. A paused caller can hold up
+	// this producer, but cannot drain the bounded v1 inbox into a second
+	// queue. The v0 stream has its own transport flow control.
+	rows := make(chan BinaryKeyAndValue)
+	var terminal error
 	go func() {
-		defer close(p.ready)
-		p.err = bc.readPage(ctx, keysOnly, cookie, p.add)
+		defer close(rows)
+		terminal = bc.readPage(ctx, keysOnly, cookie, func(row BinaryKeyAndValue) {
+			select {
+			case rows <- row:
+			case <-ctx.Done():
+			}
+		})
 	}()
+	var next []byte
+	var header bool
 	for {
 		select {
 		case <-ctx.Done():
 			return nil, context.Cause(ctx)
-		case _, open := <-p.ready:
-			if !open {
-				if err := context.Cause(ctx); err != nil {
-					return nil, err
-				}
-				if p.err != nil {
-					return nil, p.err
-				}
-				if !p.header {
-					return nil, errors.New("missing page cookie")
-				}
-				return p.cookie, nil
-			}
-		}
-		for _, r := range p.take() {
+		case r, open := <-rows:
 			if err := context.Cause(ctx); err != nil {
 				return nil, err
+			}
+			if !open {
+				// Closing rows publishes terminal. Only a clean page
+				// permits use of the continuation, even with no data rows.
+				if terminal != nil {
+					return nil, terminal
+				}
+				if !header {
+					return nil, errors.New("missing page cookie")
+				}
+				return next, nil
+			}
+			if !header {
+				next, header = r.Cookie, true
+				continue
 			}
 			key, err := bc.keySerializer.Deserialize(r.Key)
 			if err != nil {
