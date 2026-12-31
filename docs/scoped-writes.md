@@ -67,8 +67,10 @@ applied, err := quotas.Put(ctx, "quota", 7)
 
 Use a homogeneous map of int32 or string values. Proposed values are
 non-null. Supported identity comparisons are equality, inequality,
-ordered comparisons and intervals, combined with AND and optional key
-predicates. String order follows Java UTF-16. Properties, mixed key/value
+ordered comparisons, intervals and nonempty In sets. Or and Any can group
+simple equality, inequality, ordered and In comparisons on the proposed
+value. Combine these tests with AND and optional key predicates. Set
+operands are copied at construction. String order follows Java UTF-16. Properties, mixed key/value
 OR and arbitrary predicates fail at construction.
 
 A missing, mapped-null, excluded or matching entry may receive a valid
@@ -130,3 +132,12 @@ conditional processor cannot set a requested TTL in that same operation.
 An explicit or inherited nonzero TTL then returns
 `coherence.ErrGuardedExpiry` before dispatch. There is no separate expiry
 request that might affect a concurrent writer's replacement.
+
+## Local nullable reads
+
+On the full view, use `value, present, err := view.Lookup(key)` when the
+zero value is meaningful. A null mapping yields a nil pointer with
+`present == true`. Use `view.NullableSnapshot()` for a detached map of
+pointers from one committed image. Both calls fail while the view is
+recovering or closed. The original `Get` and `Snapshot` continue to return
+the zero value for null. These local reads never fetch the source.
