@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
+	"github.com/oracle/coherence-go-client/v2/internal/controls"
 	pb "github.com/oracle/coherence-go-client/v2/proto/v1"
 )
 
@@ -100,10 +101,27 @@ func newListenerRegistry[K comparable, V any](session *Session, name string) *li
 	}
 }
 
+// Registration and removal must both be able to find the same identity.
+// A comparable struct can contain an interface holding a slice. Checking
+// the dynamic value also lets pointers to application objects work normally.
+func validListenerIdentity(id any) bool {
+	v := reflect.ValueOf(id)
+	return !controls.Missing(id) && v.Comparable() && v.Equal(v)
+}
+
 // A key is present even when it has the zero value. A nil key selects a
 // filter, which stays indexed by the caller's original filter instance.
 func (bc *baseClient[K, V]) changeListener(ctx context.Context, listener MapListener[K, V], key *K, filter filters.Filter, action listenerAction) error {
 	r := bc.listeners
+	if !validListenerIdentity(listener) {
+		return errors.New("map listener requires a non-nil, comparable identity")
+	}
+	if filter != nil && !validListenerIdentity(filter) {
+		return errors.New("listener filter requires a non-nil, comparable identity")
+	}
+	if key != nil && bc.format == "json" && !reflect.ValueOf(*key).Comparable() {
+		return ErrInvalidJSONKey
+	}
 	if filters.IsQueryOnly(filter) {
 		return bc.session.queryOnlyError()
 	}
