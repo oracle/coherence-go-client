@@ -304,7 +304,8 @@ func TopValuesBy[E any](extractor extractors.ValueExtractor[any, E], order extra
 func TopN[E, R any](extractor extractors.ValueExtractor[any, E], ascending bool, results int) Aggregator[[]R] {
 	aawe := &abstractTopNAggregatorWithExtractor[R, []R]{}
 	topN := &topNAggregator[E, R]{Results: results, abstractTopNAggregatorWithExtractor: aawe,
-		Comparator: extractors.NewSafeComparator[E](extractor, ascending)}
+		// TopN emits the greatest values first under its ranking comparator.
+		Comparator: extractors.NewSafeComparator[E](extractor, !ascending)}
 	topN.abstractAggregator = newAbstractAggregator[[]R](topAggregatorType, topN)
 	ue := extractors.Identity[R]()
 	topN.Extractor = &ue

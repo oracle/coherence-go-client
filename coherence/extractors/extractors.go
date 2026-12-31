@@ -66,26 +66,21 @@ func (ec *extractorComparator[T]) Compare(_ T, _ T) (int, error) {
 	return 0, nil
 }
 
-// NewSafeComparator returns a new safe Comparator.
-// The type parameter is E = the type of value that will be extracted.
+// NewSafeComparator orders extracted values in ascending order when ascending
+// is true and descending order otherwise. Earlier releases inverted the flag.
+// Use the opposite flag to preserve the former wire order.
 func NewSafeComparator[E any](extractor ValueExtractor[any, E], ascending bool) *SafeComparator[E] {
-	comparatorType := inverseComparatorType
-	if !ascending {
-		comparatorType = safeComparatorType
-	}
-	ec := &extractorComparator[E]{Type: extractorComparatorType, Extractor: &extractor}
-	return &SafeComparator[E]{Type: comparatorType, Comparator: ec}
-}
-
-// ExtractorComparator returns a [Comparator] which will compare the extracted value and sort the results
-// based upon the value of the ascending parameter.
-func ExtractorComparator[E any](extractor ValueExtractor[any, E], ascending bool) Comparator[E] {
 	comparatorType := safeComparatorType
 	if !ascending {
 		comparatorType = inverseComparatorType
 	}
 	ec := &extractorComparator[E]{Type: extractorComparatorType, Extractor: &extractor}
 	return &SafeComparator[E]{Type: comparatorType, Comparator: ec}
+}
+
+// ExtractorComparator returns the same ordering as [NewSafeComparator].
+func ExtractorComparator[E any](extractor ValueExtractor[any, E], ascending bool) Comparator[E] {
+	return NewSafeComparator(extractor, ascending)
 }
 
 type universalExtractor[T, E any] struct {
