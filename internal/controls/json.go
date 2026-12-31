@@ -149,6 +149,9 @@ func (b *controlBudget) checkScope(raw []byte, kind string, depth int, scope *JS
 			return fmt.Errorf("%s requires an event subscription", name)
 		}
 	}
+	if err := checkEventMasks(name, fields); err != nil {
+		return err
+	}
 	if kind == "event" || kind == "query" {
 		kind = "filter"
 	}

@@ -288,7 +288,7 @@ def main():
                         "TestLiveProcessors", "TestLiveOrderedQuery", "TestLiveConditionalOperands", "TestLiveProcessorBranches", "TestLiveArgumentOwnership", "TestLiveNestedProperties", "TestLiveNearRefresh", "TestLiveNearPOF", "TestLiveValueTypes", "TestLiveVersionedValues", "TestLiveEncodedWrites",
                         "TestLiveExtendControls", "TestLiveNearPresent", "TestLiveNullableView", "TestLiveNearReaders", "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
             required.update({"TestLiveFinalAggregates", "TestLiveProposedWrites", "TestLiveAggregateShapes", "TestLiveProposalExpiry", "TestLiveReadOnlyView", "TestLiveGuardedExpiry"})
-            required.update({"TestLiveBeanPaths", "TestLiveListenerInputs", "TestLiveListenerUnion"})
+            required.update({"TestLiveFinalEventMasks", "TestLiveBeanPaths", "TestLiveListenerInputs", "TestLiveListenerUnion"})
             if limit_pages:
                 env["GO_POF_TEST_LIMIT"] = "1"
                 required.add("TestLiveQueryPager")
