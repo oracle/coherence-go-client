@@ -96,7 +96,7 @@ func newPager[K comparable, V, T any](m NamedMap[K, V], f filters.Filter, size i
 	var order *pageComparator
 	var args []QueryOrder
 	if len(orders) == 1 {
-		frame, err := s.serializeControl(orders[0].comparator)
+		frame, err := s.encodeControlAs(orders[0].comparator, "comparator")
 		if err != nil {
 			return nil, err
 		}
