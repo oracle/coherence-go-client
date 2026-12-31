@@ -13,6 +13,7 @@ import (
 
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
+	"github.com/oracle/coherence-go-client/v2/internal/controls"
 	"github.com/oracle/coherence-go-client/v2/internal/jsonkey"
 	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
@@ -207,10 +208,23 @@ func (ap *compositeProcessor) AndThen(next Processor) Processor {
 // A conditional processor runs against one entry at a time. Even when
 // nested in a composite it cannot apply a partition or key-set restriction.
 func marshalConditional(f filters.Filter, wire any) ([]byte, error) {
+	if controls.Missing(f) {
+		return nil, fmt.Errorf("conditional processor requires a predicate")
+	}
 	if filters.IsQueryOnly(f) || filters.IsEventSelector(f) {
 		return nil, fmt.Errorf("key restrictions cannot be used as processor conditions")
 	}
 	return json.Marshal(wire)
+}
+
+func (p *compositeProcessor) MarshalJSON() ([]byte, error) {
+	for _, step := range p.Processors {
+		if controls.Missing(step) {
+			return nil, fmt.Errorf("composite processor requires a processor at each step")
+		}
+	}
+	type wire compositeProcessor
+	return json.Marshal((*wire)(p))
 }
 
 type conditionalProcessor struct {
@@ -220,6 +234,9 @@ type conditionalProcessor struct {
 }
 
 func (p *conditionalProcessor) MarshalJSON() ([]byte, error) {
+	if controls.Missing(p.Processor) {
+		return nil, fmt.Errorf("conditional processor requires a processor")
+	}
 	type wire conditionalProcessor
 	return marshalConditional(p.Filter, (*wire)(p))
 }
