@@ -9,6 +9,7 @@ package aggregators
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/oracle/coherence-go-client/v2/internal/controls"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
@@ -90,7 +91,7 @@ type comparableAggregator[E any] struct {
 }
 
 func (a *comparableAggregator[E]) valid() bool {
-	return a.Extractor != nil && extractors.IsValueComparator(a.Comparator)
+	return !controls.Missing(a.Extractor) && extractors.IsValueComparator(a.Comparator)
 }
 
 func (a *comparableAggregator[E]) POFControl() ctl.Object {

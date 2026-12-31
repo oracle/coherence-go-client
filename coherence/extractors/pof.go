@@ -6,11 +6,14 @@
 
 package extractors
 
-import ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
+import (
+	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
+	"strings"
+)
 
 func (*identityExtractor[T, E]) POFControl() ctl.Object { return ctl.New(52) }
 func (e *universalExtractor[T, E]) POFControl() ctl.Object {
-	if e.Name == "" {
+	if strings.TrimSpace(e.Name) == "" {
 		return ctl.Object{}
 	}
 	return ctl.New(192, e.Name)

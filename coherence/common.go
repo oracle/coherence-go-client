@@ -781,6 +781,9 @@ func makeStreamedEntry[K comparable, V any](key *K, value *V, err error) *Stream
 }
 
 func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClient[K, V], keys []K, filter filters.Filter, aggr aggregators.Aggregator[R]) (*R, error) {
+	if controls.Missing(aggr) {
+		return nil, fmt.Errorf("aggregation requires an aggregator")
+	}
 	newCtx, cancel := bc.session.ensureContext(ctx)
 	if cancel != nil {
 		defer cancel()

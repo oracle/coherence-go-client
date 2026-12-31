@@ -7,8 +7,8 @@
 package aggregators
 
 import (
-	"encoding/json"
 	"fmt"
+	"github.com/oracle/coherence-go-client/v2/internal/controls"
 	"math/big"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
@@ -182,8 +182,11 @@ func (a *groupByAggregatorImpl[G, T]) MarshalJSON() ([]byte, error) {
 	if filters.IsQueryOnly(a.Fltr) || filters.IsEventSelector(a.Fltr) {
 		return nil, fmt.Errorf("key restrictions cannot be used as group conditions")
 	}
+	if controls.Missing(a.Agg) {
+		return nil, fmt.Errorf("group requires an aggregator")
+	}
 	type wire groupByAggregatorImpl[G, T]
-	return json.Marshal((*wire)(a))
+	return marshalExtracting((*wire)(a), a.Extractor)
 }
 
 type maxAggregator[E processors.Number, R processors.Number] struct {
@@ -407,7 +410,7 @@ type Entry[K comparable, V any] struct {
 // support and admit the filter and aggregator.
 func SupportsContinuous[R any](a Aggregator[R]) bool {
 	_, ok := a.(interface{ continuous() })
-	return ok
+	return ok && !controls.Missing(a)
 }
 
 func (*countAggregator) continuous()          {}
