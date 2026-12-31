@@ -82,8 +82,9 @@ type listenerGroup[K comparable, V any] struct {
 }
 
 type pendingListener[K comparable, V any] struct {
-	cancel context.CancelCauseFunc
-	events []mapEvent[K, V]
+	listener MapListener[K, V]
+	cancel   context.CancelCauseFunc
+	events   []mapEvent[K, V]
 }
 
 func newListenerRegistry[K comparable, V any](session *Session, name string) *listenerRegistry[K, V] {
@@ -280,7 +281,7 @@ func (bc *baseClient[K, V]) prepareListener(listener MapListener[K, V], key *K, 
 		return nil, false, nil
 	}
 	if !active {
-		group.pending = &pendingListener[K, V]{cancel: stop}
+		group.pending = &pendingListener[K, V]{listener: listener, cancel: stop}
 	}
 	return group, lite, nil
 }
@@ -514,18 +515,23 @@ func (bc *baseClient[K, V]) dispatchMapEvent(event *mapEvent[K, V], ids []int64)
 	r.mu.Lock()
 	var async []MapListener[K, V]
 	var local []MapListener[K, V]
+	// Union the matching groups for this notification only. Two separate
+	// notifications may carry the same key and values.
+	seen := make(map[MapListener[K, V]]struct{})
+	var pending *pendingListener[K, V]
 	collect := func(group *listenerGroup[K, V]) {
 		if group == nil {
 			return
 		}
-		if pending := group.pending; pending != nil {
-			if len(pending.events) == maxPendingEvents {
-				pending.cancel(errListenerOverflow)
-			} else {
-				pending.events = append(pending.events, *event)
-			}
+		// The change token permits only one in-flight registration.
+		if group.pending != nil {
+			pending = group.pending
 		}
 		for listener := range group.listeners {
+			if _, ok := seen[listener]; ok {
+				continue
+			}
+			seen[listener] = struct{}{}
 			if bc.isNearCacheListener(listener) {
 				local = append(local, listener)
 			} else {
@@ -552,6 +558,17 @@ func (bc *baseClient[K, V]) dispatchMapEvent(event *mapEvent[K, V], ids []int64)
 	for _, id := range ids {
 		for _, g := range r.byID[id] {
 			collect(g)
+		}
+	}
+	// Wait until all active groups have matched before staging early
+	// events. A listener already receiving this event needs no second copy.
+	if pending != nil {
+		if _, active := seen[pending.listener]; !active {
+			if len(pending.events) == maxPendingEvents {
+				pending.cancel(errListenerOverflow)
+			} else {
+				pending.events = append(pending.events, *event)
+			}
 		}
 	}
 	if len(async) != 0 {
