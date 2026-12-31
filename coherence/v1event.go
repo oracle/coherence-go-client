@@ -13,7 +13,7 @@ func newMapEventV1[K comparable, V any](source NamedMap[K, V], response *pb1.Map
 	return &mapEvent[K, V]{
 		source:        source,
 		transformed:   response.TransformationState == pb1.MapEventMessage_TRANSFORMED,
-		eventType:     eventTypeFromID(response.Id),
+		eventType:     listenerEventType(response.Id, response.Priming, response.Synthetic),
 		keyBytes:      &response.Key,
 		oldValueBytes: &response.OldValue,
 		newValueBytes: &response.NewValue,

@@ -299,7 +299,7 @@ def main():
             if not args.ce.startswith("14.1.2-"):
                 required.add("TestLiveVectors")
             required.update({"TestLiveNearSnapshot", "TestLivePropertyIndexes", "TestLiveEmptySelection", "TestLiveNestedValidation", "TestLiveMembershipOperands", "TestLiveMutationScope", "TestLiveBundledWrites", "TestLiveJSONAggregates", "TestLiveAggregateIdentity"})
-            required.add("TestLiveLocalEntryFilters")
+            required.update({"TestLiveLocalEntryFilters", "TestLiveKeyPriming"})
             pattern = "^(" + "|".join(sorted(required)) + ")$" if args.driver else (
                 "^Test(Live|JavaKeyExchange|JavaSnapshotBarrier|JavaAccountExample)"
             )

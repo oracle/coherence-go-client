@@ -272,6 +272,7 @@ func (s *Session) restoreCacheStream(ctx context.Context, sets map[*listenerSet]
 	}
 	for set := range sets {
 		for _, w := range set.routes {
+			w.restoreFlags()
 			if err := w.change(ctx, m, set.name, true); err != nil {
 				return &stream.listenerStream, stream.cancel, err
 			}
@@ -297,7 +298,8 @@ func (bc *baseClient[K, V]) restoreLegacy(ctx context.Context) (*listenerStream,
 	bc.mutex.Unlock()
 	for _, w := range bc.listeners.set.routes {
 		group := &listenerGroup[K, V]{key: w.key, filter: w.filter, filterID: w.filterID}
-		op, err := manager.sendListener(group, true, w.lite, w.priming)
+		w.restoreFlags()
+		op, err := manager.sendListener(group, true, w.installed.lite, w.installed.priming)
 		if err == nil {
 			err = op.wait(ctx)
 		}
