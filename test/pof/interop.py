@@ -281,7 +281,7 @@ def main():
                         "TestLiveScopedMutations", "TestLiveViewBulk", "TestLiveWritableViews", "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLivePathControls",
                         "TestLiveKeyIdentity", "TestLiveReducerKeys", "TestLiveReducerSelection", "TestLiveLike", "TestLivePrimitiveTypes", "TestLiveTaggedContainers",
                         "TestLiveCQC", "TestLiveLocalSelections", "TestLiveViewPredicates", "TestLiveRepairKeys", "TestLiveAssociatedQueries", "TestLiveEventMetadata",
-                        "TestLiveExtractedViews", "TestLiveQueryParity", "TestLiveContinuousAggregation", "TestLiveOrderedIndexes", "TestLiveAggregators", "TestLiveNumericAggregators", "TestLiveDecimalAggregators", "TestLiveQueryOptions",
+                        "TestLivePageFlow", "TestLiveExtractedViews", "TestLiveQueryParity", "TestLiveContinuousAggregation", "TestLiveOrderedIndexes", "TestLiveAggregators", "TestLiveNumericAggregators", "TestLiveDecimalAggregators", "TestLiveQueryOptions",
                         "TestLiveProcessors", "TestLiveNearRefresh", "TestLiveNearPOF", "TestLiveValueTypes",
                         "TestLiveExtendControls", "TestLiveNearPresent", "TestLiveNearReaders", "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
             required.update({"TestLiveProposedWrites", "TestLiveProposalExpiry"})

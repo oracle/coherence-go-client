@@ -82,3 +82,14 @@ a channel. Breaking out of a range over a query iterator cancels it for you.
 
 A failed processor stream can have partial effects. The client never
 replays it automatically.
+
+
+For unfiltered paging the page reader hands off one response at a time.
+There is no second queue of page rows or detached page batch. The v1 limit
+above applies to the inbox, including the page header until it is read.
+The current cookie, a response in delivery and the caller's decoded row
+are separate from that queue. Legacy channels can hold one more decoded
+row. The limits cover encoded responses, not the heap size of decoded Go
+objects. On v0, each page has its own flow-controlled RPC. A slow reader
+can delay that RPC until its deadline. On either protocol a failed page
+ends the scan, even if it supplied a continuation cookie.
