@@ -283,7 +283,7 @@ func (bc *baseClient[K, V]) readRepairs(ctx context.Context, predicate *viewPred
 				keys[i] = plan.want[raw]
 			}
 			var err error
-			frame, err = bc.session.encodeControl(filters.InKeySet(predicate, keys...))
+			frame, _, err = bc.session.encodeQueryControl(filters.InKeySet(predicate, keys...))
 			if err != nil {
 				return err
 			}

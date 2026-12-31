@@ -101,6 +101,23 @@ set completes locally after validation. Missing or nonmatching keys need
 no reply. A repeated or unrequested key ends the stream with an error
 before that row is exposed. Earlier valid rows remain visible.
 
+For JSON, the client derives this selection from the final encoded
+`InKeySetFilter`, including one emitted by an application marshaler. It
+normalizes string escapes while preserving numeric tokens and object field
+order, without marshaling the filter or its keys again. Duplicate identities
+and malformed selector operands fail locally. Known key, association and
+partition selectors are valid only at a query root; they cannot act as
+entry guards, nested predicates, listener predicates or public aggregate
+filters. Unknown application filter classes remain opaque.
+
+This reply check does not change request bytes or undo Java materialization.
+For example, the qualified Java JSON serializer reads a single escaped
+Unicode character such as `"\u0061"` as `Character`, while `"a"` is a
+`String`; they are different stored keys. The escaped multi-character
+string `"\u0061lpha"` remains the string `"alpha"`. Use the serializer's
+intended representation, and retain typed POF keys when Java key types
+must remain distinct.
+
 Restricted value queries request entries and discard keys after validation.
 This keeps distinct entries with equal values or mapped nulls. The client
 tracks only the requested identities. Ordinary unrestricted queries and
