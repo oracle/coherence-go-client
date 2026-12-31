@@ -89,3 +89,12 @@ make 9007199254740992 and 9007199254740993 equal. A concrete `int64`
 destination keeps both exact under either setting. POF, key identity, typed
 fields and the aggregate-specific rules above are unchanged. No option
 can restore digits that were rounded before the reply was serialized.
+
+### Wide numbers inside typed containers
+
+For an aggregate projection into `map[string]any`, a struct with an `any`
+field or a slice of such values, interface fields use the same aggregate
+number policy as a standalone `any`. A bare integer outside the safe range
+is a `json.Number`. Decode into a concrete `int64` when the field's type is
+known. A custom JSON or text decoder owns the representation it returns.
+This behavior is independent of the session option for ordinary reads.
