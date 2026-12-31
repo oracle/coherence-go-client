@@ -38,7 +38,7 @@ func SplitProposal[V int32 | string](predicate Filter) (Filter, func(V) bool, er
 		case *betweenFilter[V]:
 			children = p.Filters
 		default:
-			test := proposalComparison[V](f)
+			test := proposalCondition[V](f)
 			if test == nil {
 				return false
 			}
@@ -79,7 +79,53 @@ func validProposal[V int32 | int64 | string](v V) bool {
 	return !ok || utf8.ValidString(s)
 }
 
+// Disjunction is safe only inside the proposed-value test. Moving any
+// branch to the independent server key guard would change membership.
+func proposalCondition[V int32 | string](f Filter) func(V) bool {
+	var children []Filter
+	switch p := f.(type) {
+	case *anyFilter:
+		children = p.Filters
+	case *orFilter:
+		children = p.Filters
+	default:
+		return proposalComparison[V](f)
+	}
+	if len(children) == 0 {
+		return nil
+	}
+	tests := make([]func(V) bool, 0, len(children))
+	for _, child := range children {
+		test := proposalComparison[V](child)
+		if test == nil {
+			return nil
+		}
+		tests = append(tests, test)
+	}
+	return func(v V) bool {
+		for _, test := range tests {
+			if test(v) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
 func proposalComparison[V int32 | string](f Filter) func(V) bool {
+	if in, ok := f.(*inFilter[V]); ok {
+		if len(in.Value) == 0 || reflect.TypeOf(in.Extractor) != reflect.TypeOf(extractors.Identity[V]()) {
+			return nil
+		}
+		allowed := make(map[V]bool, len(in.Value))
+		for _, v := range in.Value {
+			if !validProposal(v) {
+				return nil
+			}
+			allowed[v] = true
+		}
+		return func(v V) bool { return allowed[v] }
+	}
 	p, test := proposalOperand[V](f)
 	if p == nil || reflect.TypeOf(p.Extractor) != reflect.TypeOf(extractors.Identity[V]()) {
 		return nil

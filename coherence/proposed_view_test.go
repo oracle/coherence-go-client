@@ -74,3 +74,33 @@ func TestProposalFailure(t *testing.T) {
 	default:
 	}
 }
+
+func TestProposalAlternatives(t *testing.T) {
+	id := extractors.Identity[string]()
+	allowed := []string{"one", "two"}
+	in := filters.In(id, allowed)
+	_, accept, err := filters.SplitProposal[string](filters.Any(in, filters.Equal(id, "three")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed[0] = "else"
+	if !accept("one") || !accept("two") || !accept("three") || accept("else") {
+		t.Fatal("unstable proposal set")
+	}
+	for _, p := range []filters.Filter{filters.In(id, []string{}), filters.In(id, []string{"\xff"}), filters.In(extractors.Extract[string]("owner"), allowed), filters.Or(in, filters.Equal(extractors.Key[string](), "one"))} {
+		if _, _, err = filters.SplitProposal[string](p); err == nil {
+			t.Fatalf("accepted %T", p)
+		}
+	}
+}
+
+func TestNullableViewUnavailable(t *testing.T) {
+	view, _ := viewBulkFixture(t)
+	view.status.State = ViewRecovering
+	if v, ok, err := view.Lookup("k"); ok || v != nil || !errors.Is(err, ErrViewUnavailable) {
+		t.Fatal(v, ok, err)
+	}
+	if snapshot, err := view.NullableSnapshot(); snapshot != nil || !errors.Is(err, ErrViewUnavailable) {
+		t.Fatal(snapshot, err)
+	}
+}

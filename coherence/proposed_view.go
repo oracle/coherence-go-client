@@ -32,8 +32,8 @@ type ProposedQueryCache[K comparable, V any] struct {
 
 // NewProposedQueryCache permits missing, null and excluded entries to
 // enter the view and matching entries to be replaced. The proposed value
-// must satisfy scalar identity comparisons (equal, unequal, ordered or
-// between), optionally conjoined with key predicates. The key condition
+// must satisfy scalar identity comparisons (equal, unequal, ordered,
+// between, In, or Or/Any of simple comparisons), optionally conjoined with key predicates. The key condition
 // executes at the entry during each put. There is no test of the previous
 // value and no compare-and-set guarantee. Use NewUpdatingQueryCache for
 // the separate policy that tests the current entry.

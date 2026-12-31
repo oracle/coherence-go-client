@@ -315,19 +315,47 @@ func (c *ContinuousQueryCache[K, V]) decode(frame string) (V, error) {
 	return *v, nil
 }
 
-// Get returns a detached value and an explicit membership flag.
-func (c *ContinuousQueryCache[K, V]) Get(key K) (V, bool, error) {
+// Lookup returns a detached local value and membership from one committed
+// image. A mapped null returns (nil, true, nil). No source read is made.
+func (c *ContinuousQueryCache[K, V]) Lookup(key K) (*V, bool, error) {
 	frame, present, err := c.lookup(key)
-	if !present || err != nil {
-		var zero V
-		return zero, false, err
+	if err != nil || !present {
+		return nil, false, err
 	}
-	value, err := c.decode(frame)
-	return value, err == nil, err
+	value, err := c.bc.valueSerializer.Deserialize([]byte(frame))
+	if err != nil {
+		return nil, false, err
+	}
+	return value, true, nil
 }
 
-// Snapshot returns a detached copy of one committed local image.
+// Get returns a detached value and an explicit membership flag.
+// A mapped null yields the zero value of V. Use [ContinuousQueryCache.Lookup]
+// to distinguish these values.
+func (c *ContinuousQueryCache[K, V]) Get(key K) (V, bool, error) {
+	v, ok, err := c.Lookup(key)
+	if v == nil {
+		var zero V
+		return zero, ok, err
+	}
+	return *v, ok, err
+}
+
+// NullableSnapshot returns one detached local image. A present key may have
+// a nil pointer. Test map membership to distinguish that key from a miss.
+func (c *ContinuousQueryCache[K, V]) NullableSnapshot() (map[K]*V, error) {
+	return viewSnapshot(c, func(frame string) (*V, error) {
+		return c.bc.valueSerializer.Deserialize([]byte(frame))
+	})
+}
+
+// Snapshot returns a detached copy of one committed local image. Nulls
+// become zero values. Use NullableSnapshot to retain them.
 func (c *ContinuousQueryCache[K, V]) Snapshot() (map[K]V, error) {
+	return viewSnapshot(c, c.decode)
+}
+
+func viewSnapshot[K comparable, V, T any](c *ContinuousQueryCache[K, V], decode func(string) (T, error)) (map[K]T, error) {
 	c.mu.Lock()
 	err := c.readErrorLocked()
 	rows := maps.Clone(c.image.rows)
@@ -335,13 +363,13 @@ func (c *ContinuousQueryCache[K, V]) Snapshot() (map[K]V, error) {
 	if err != nil {
 		return nil, err
 	}
-	result := make(map[K]V, len(rows))
+	result := make(map[K]T, len(rows))
 	for k, v := range rows {
 		key, err := c.bc.valueKey(k)
 		if err != nil {
 			return nil, err
 		}
-		value, err := c.decode(v)
+		value, err := decode(v)
 		if err != nil {
 			return nil, err
 		}
