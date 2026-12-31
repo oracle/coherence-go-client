@@ -45,26 +45,36 @@ func liveNearWrite(t *testing.T, address, format, store string) {
 	check(err)
 	defer func() { check(peer.Destroy(ctx)) }()
 	events := make(chan string, 64)
-	check(m.AddListener(ctx, c.NewMapListener[string, int32]().OnAny(func(e c.MapEvent[string, int32]) {
-		key, err := e.Key()
-		value, valueErr := e.NewValue()
-		if err != nil || valueErr != nil || key == nil {
-			events <- "invalid"
-		} else if value == nil {
-			events <- *key + ":absent"
-		} else {
-			events <- fmt.Sprintf("%s:%d", *key, *value)
-		}
-	})))
+	for i, cache := range []c.NamedMap[string, int32]{m, sibling} {
+		check(cache.AddListener(ctx, c.NewMapListener[string, int32]().OnAny(func(e c.MapEvent[string, int32]) {
+			key, err := e.Key()
+			value, valueErr := e.NewValue()
+			var event string
+			if err != nil || valueErr != nil || key == nil {
+				event = "invalid"
+			} else if value == nil {
+				event = *key + ":absent"
+			} else {
+				event = fmt.Sprintf("%s:%d", *key, *value)
+			}
+			events <- fmt.Sprintf("%d/%s", i, event)
+		})))
+	}
 	expect := func(want string) {
 		t.Helper()
-		select {
-		case got := <-events:
-			if got != want {
-				t.Fatalf("event %s, want %s", got, want)
+		// v0 handles have independent event streams. Wait for each
+		// callback before asserting either front's refreshed value.
+		pending := map[string]bool{"0/" + want: true, "1/" + want: true}
+		for range 2 {
+			select {
+			case got := <-events:
+				if !pending[got] {
+					t.Fatalf("unexpected or repeated event %s, want %s", got, want)
+				}
+				delete(pending, got)
+			case <-time.After(4 * time.Second):
+				t.Fatal("missing event", want)
 			}
-		case <-time.After(4 * time.Second):
-			t.Fatal("missing event", want)
 		}
 	}
 	put := func(key string, value int32) {
@@ -79,7 +89,7 @@ func liveNearWrite(t *testing.T, address, format, store string) {
 			got, err := cache.Get(ctx, key)
 			check(err)
 			if (got == nil) != (want == nil) || got != nil && *got != *want {
-				t.Fatalf("%s read %v, want %v", key, got, want)
+				t.Fatalf("%s read %s, want %s", key, nearWriteValue(got), nearWriteValue(want))
 			}
 		}
 	}
@@ -175,4 +185,11 @@ func liveNearWrite(t *testing.T, address, format, store string) {
 	if m.GetNearCacheStats().GetCacheHits()+sibling.GetNearCacheStats().GetCacheHits() != before+2 {
 		t.Fatal("peer event no longer refreshes resident entries")
 	}
+}
+
+func nearWriteValue(value *int32) string {
+	if value == nil {
+		return "absent"
+	}
+	return fmt.Sprint(*value)
 }
