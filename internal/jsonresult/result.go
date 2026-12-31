@@ -75,7 +75,7 @@ func Decode(raw []byte, out any) error {
 		}
 		return integer(n, s)
 	}
-	return json.Unmarshal(data, out)
+	return structured(data, out)
 }
 
 // DecodeNumbers decodes exactly one JSON value, preserving number tokens in
