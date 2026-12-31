@@ -21,8 +21,12 @@ func IndexByJavaString[K comparable, V any](ctx context.Context, c *ContinuousQu
 	if err != nil {
 		return nil, err
 	}
-	idx.compare = func(a, b string) int { return slices.Compare(utf16.Encode([]rune(a)), utf16.Encode([]rune(b))) }
+	idx.compare = compareJavaStrings
 	return idx, nil
+}
+
+func compareJavaStrings(a, b string) int {
+	return slices.Compare(utf16.Encode([]rune(a)), utf16.Encode([]rune(b)))
 }
 
 // IndexCondition describes a local index range. It remains usable only
