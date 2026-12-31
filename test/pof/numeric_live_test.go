@@ -62,7 +62,10 @@ func runAggregationCases(t *testing.T, suite string, check func(*testing.T, cont
 				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 				defer cancel()
 				g := gomega.NewWithT(t)
-				s, err := coherence.NewSession(ctx, coherence.WithAddress(address), coherence.WithPlainText(), coherence.WithFormat(format))
+				// These live cases exercise cache behavior after channel readiness.
+				// A v1 Init response may arrive before gRPC publishes Ready.
+				s, err := coherence.NewSession(ctx, coherence.WithAddress(address), coherence.WithPlainText(),
+					coherence.WithFormat(format), coherence.WithReadyTimeout(5*time.Second))
 				g.Expect(err).NotTo(gomega.HaveOccurred())
 				defer s.Close()
 				checkNegotiated(t, s, format)
