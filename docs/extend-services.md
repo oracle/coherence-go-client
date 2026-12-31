@@ -99,3 +99,8 @@ task cannot be represented by a cache processor.
 
 Neither proposal adds a public Go operation. Keep existing cache, queue
 and topic negotiation independent of any future service.
+
+The [managed remote-operation proposal](managed-remote-operations-proposal.md)
+details durable trigger ownership and reconciliation, the reasons to defer
+locking, and the separate status contract needed for registered proxy tasks.
+These remain upstream service requirements rather than implemented APIs.
