@@ -528,3 +528,40 @@ func TestEmptyInvocationIsLocal(t *testing.T) {
 		}
 	}
 }
+
+func TestMissingInvokeFilter(t *testing.T) {
+	type optionalFilter struct{ filters.Filter }
+	var typed *optionalFilter
+	m := invalidateTestMap(t, NearCacheOptions{HighUnits: 4})
+	bc := m.getBaseClient()
+	bc.nearCache.Put(0, "resident")
+	p := processors.ConditionalRemove(filters.Always())
+	for _, f := range []filters.Filter{nil, typed} {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		rows := InvokeAllFilter[int, string, string](ctx, m, f, p)
+		if r := <-rows; r == nil || !errors.Is(r.Err, ErrMissingInvokeFilter) {
+			t.Fatalf("channel: %+v", r)
+		}
+		if _, ok := <-rows; ok {
+			t.Fatal("extra channel result")
+		}
+		if err := InvokeAllFilterBlind(ctx, m, f, p); !errors.Is(err, ErrMissingInvokeFilter) {
+			t.Fatalf("blind: %v", err)
+		}
+		count := 0
+		for _, err := range StreamInvokeAllFilter[int, string, string](ctx, m, f, p) {
+			if !errors.Is(err, ErrMissingInvokeFilter) {
+				t.Fatal(err)
+			}
+			count++
+		}
+		if count != 1 || bc.nearCache.Get(0) == nil {
+			t.Fatal("invalid error count or evicted resident")
+		}
+		cancel()
+		if err := InvokeAllFilterBlind(ctx, m, f, p); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancellation lost: %v", err)
+		}
+	}
+}

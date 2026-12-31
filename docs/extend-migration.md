@@ -27,6 +27,12 @@ comparable struct for object keys. The dynamic `any` decoder supports
 scalar keys. A key mapping that drops an identifying field, even through
 a custom marshaler, can fail before dispatch.
 
+For a filtered processor, supply an explicit predicate. A nil or typed-nil
+filter used to select every entry. `InvokeAllFilter`, `InvokeAllFilterBlind`
+and `StreamInvokeAllFilter` now return `ErrMissingInvokeFilter` before
+dispatch. Use `filters.Always()` or `InvokeAll` for a deliberate whole-cache
+mutation. Read-only queries retain their existing nil-filter behavior.
+
 An explicit nil or empty key slice selects no entries. `InvokeAllKeys`
 and `InvokeAllKeysBlind` complete locally without invalidating the near
 cache. `AggregateKeys` uses a never-matching filter so the server computes
