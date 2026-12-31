@@ -108,6 +108,8 @@ func liveNearOwnership[E byte | int32](t *testing.T, address, store, format stri
 	check(cache.PutAll(ctx, map[string][]E{"a": local}))
 	local[0] = 93
 	observed(4)
-	read(4, mode == coherence.ListenAll)
+	// Local writes fence every near strategy through completion. Refill
+	// from storage before asserting detached ownership of the cached value.
+	read(4, false)
 	read(4, true)
 }

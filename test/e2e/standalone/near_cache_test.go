@@ -278,10 +278,14 @@ func RunTestNearCacheRemoves(t *testing.T, namedMap coherence.NamedMap[int, util
 	g.Expect(namedMap.GetNearCacheStats().Size()).To(gomega.Equal(1))
 	g.Expect(*value).To(gomega.Equal(person1))
 
-	// execute remove mapping which should not succeed, and near cache should not be emptied
+	// Even a rejected mutation fences the front; refill the unchanged mapping.
 	removed, err = namedMap.RemoveMapping(ctx, 1, person2)
 	g.Expect(err).ShouldNot(gomega.HaveOccurred())
 	g.Expect(removed).Should(gomega.Equal(false))
+	g.Expect(namedMap.GetNearCacheStats().Size()).To(gomega.Equal(0))
+	value, err = namedMap.Get(ctx, 1)
+	g.Expect(err).ShouldNot(gomega.HaveOccurred())
+	g.Expect(value).To(gomega.HaveValue(gomega.Equal(person1)))
 	g.Expect(namedMap.GetNearCacheStats().Size()).To(gomega.Equal(1))
 
 	// execute remove mapping which succeeds, the near cache should be removed
@@ -807,21 +811,25 @@ func RunTestNearCacheReplaces(t *testing.T, namedMap coherence.NamedMap[int, uti
 	g.Expect(namedMap.GetNearCacheStats().Size()).To(gomega.Equal(1))
 	g.Expect(*value).To(gomega.Equal(person1))
 
-	// execute replace which should succeed as there is a value and near cache should be updated
+	// Replace returns the previous value but leaves the front fenced.
 	value, err = namedMap.Replace(ctx, 1, person2)
 	g.Expect(err).ShouldNot(gomega.HaveOccurred())
 	g.Expect(*value).Should(gomega.Equal(person1))
-	g.Expect(namedMap.GetNearCacheStats().Size()).To(gomega.Equal(1))
+	g.Expect(namedMap.GetNearCacheStats().Size()).To(gomega.Equal(0))
 
 	hits := namedMap.GetNearCacheStats().GetCacheHits()
 
-	// sleep enough time for near cache to be updated
+	// A delayed event cannot populate an entry evicted by a local write.
 	utils.Sleep(5)
 
-	// execute get from near cache and it should be there
+	// Refill from storage, then verify the next read is a near-cache hit.
 	value, err = namedMap.Get(ctx, 1)
 	g.Expect(err).ShouldNot(gomega.HaveOccurred())
 	g.Expect(*value).To(gomega.Equal(person2))
+	g.Expect(namedMap.GetNearCacheStats().GetCacheHits()).To(gomega.Equal(hits))
+	value, err = namedMap.Get(ctx, 1)
+	g.Expect(err).ShouldNot(gomega.HaveOccurred())
+	g.Expect(value).To(gomega.HaveValue(gomega.Equal(person2)))
 	g.Expect(namedMap.GetNearCacheStats().GetCacheHits()).To(gomega.Equal(hits + 1))
 
 	// clear the cache
@@ -842,11 +850,11 @@ func RunTestNearCacheReplaces(t *testing.T, namedMap coherence.NamedMap[int, uti
 	g.Expect(namedMap.GetNearCacheStats().Size()).To(gomega.Equal(1))
 	g.Expect(*value).To(gomega.Equal(person1))
 
-	// execute replace mapping which succeeds, the near cache should be updated
+	// A successful conditional replacement also requires an authoritative refill.
 	removed, err = namedMap.ReplaceMapping(ctx, 1, person1, person2)
 	g.Expect(err).ShouldNot(gomega.HaveOccurred())
 	g.Expect(removed).Should(gomega.Equal(true))
-	g.Expect(namedMap.GetNearCacheStats().Size()).To(gomega.Equal(1))
+	g.Expect(namedMap.GetNearCacheStats().Size()).To(gomega.Equal(0))
 
 	utils.Sleep(5)
 

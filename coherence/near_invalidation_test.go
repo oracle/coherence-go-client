@@ -315,32 +315,35 @@ func TestNearInvalidateClosedBeforeAck(t *testing.T) {
 }
 
 func TestNearInvalidateReleaseAndReuse(t *testing.T) {
-	s, calls := newListenerSession(t, "v1", false)
-	open := func() NamedCache[int, string] {
-		var c NamedCache[int, string]
-		done := runListenerOp(func() error {
-			var err error
-			c, err = GetNamedCache[int, string](s, "same", WithNearCache(&NearCacheOptions{
-				HighUnits: 5, InvalidationStrategy: ListenAllInvalidate,
-			}))
-			return err
-		})
+	for _, strategy := range []InvalidationStrategyType{ListenAll, ListenAllInvalidate} {
+		s, calls := newListenerSession(t, "v1", false)
+		open := func() NamedCache[int, string] {
+			var c NamedCache[int, string]
+			done := runListenerOp(func() error {
+				var err error
+				c, err = GetNamedCache[int, string](s, "same", WithNearCache(&NearCacheOptions{
+					HighUnits: 5, InvalidationStrategy: strategy,
+				}))
+				return err
+			})
+			receiveListener(t, calls).send(t, "ack")
+			requireListenerSuccess(t, done)
+			return c
+		}
+		old := open()
+		finish := s.fenceNear("same")
+		done := runListenerOp(func() error { old.Release(); return nil })
 		receiveListener(t, calls).send(t, "ack")
 		requireListenerSuccess(t, done)
-		return c
-	}
-	old := open()
-	finish := s.fenceNear("same")
-	done := runListenerOp(func() error { old.Release(); return nil })
-	receiveListener(t, calls).send(t, "ack")
-	requireListenerSuccess(t, done)
-	current := open()
-	l := current.getBaseClient().nearCache
-	l.Put(0, "current")
-	old.Release()
-	finish()
-	if s.getNamedCacheClient("same") != current || l.Get(0) == nil {
-		t.Fatal("late cleanup affected replacement")
+		current := open()
+		l := current.getBaseClient().nearCache
+		l.Put(0, "current")
+		old.Release()
+		finish()
+		if s.getNamedCacheClient("same") != current || l.Get(0) == nil {
+			t.Fatal("late cleanup affected replacement")
+		}
+
 	}
 }
 

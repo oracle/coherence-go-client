@@ -1122,12 +1122,10 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 	if cancel != nil {
 		defer cancel()
 	}
-	generation := bc.nearGeneration()
 	var (
-		err       = bc.ensureClientConnectionContext(newCtx)
-		binKey    []byte
-		binValue  []byte
-		nearCache = bc.nearCache
+		err      = bc.ensureClientConnectionContext(newCtx)
+		binKey   []byte
+		binValue []byte
 	)
 	if err != nil {
 		return err
@@ -1137,12 +1135,6 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 		return err
 	}
 
-	// Keep legacy JSON v0 write-through. POF refresh uses only the
-	// original server event so a late write reply cannot replace it.
-	var refreshKeys []K
-	if bc.format == "json" && generation != nil && bc.session.GetProtocolVersion() == 0 && !nearCache.invalidates() {
-		refreshKeys = make([]K, 0, len(entries))
-	}
 	e := make([]*pb.Entry, len(entries))
 	counterPutAll := 0
 	seen := make(encodedKeySet, len(entries))
@@ -1160,9 +1152,6 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 		if err != nil {
 			return err
 		}
-		if refreshKeys != nil {
-			refreshKeys = append(refreshKeys, k)
-		}
 		e[counterPutAll] = &pb.Entry{Key: binKey, Value: binValue}
 		counterPutAll++
 	}
@@ -1176,12 +1165,6 @@ func executePutAll[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 	}
 	if err = bc.putAllEncoded(newCtx, e, ttl); err != nil {
 		return err
-	}
-
-	// if we have near cache and the entry exists then update (gRPC v0)
-	for i, k := range refreshKeys {
-		v := entries[k]
-		bc.withNearCache(generation, func() { nearCache.change(k, &v, e[i].Value) })
 	}
 
 	return nil
@@ -1258,13 +1241,11 @@ func executePutWithExpiry[K comparable, V any](ctx context.Context, bc *baseClie
 	if cancel != nil {
 		defer cancel()
 	}
-	generation := bc.nearGeneration()
 	var (
 		binKey    []byte
 		binValue  []byte
 		err       = bc.ensureClientConnectionContext(newCtx)
 		zeroValue *V
-		nearCache = bc.nearCache
 	)
 
 	ttl = singlePutExpiry(ttl)
@@ -1290,11 +1271,6 @@ func executePutWithExpiry[K comparable, V any](ctx context.Context, bc *baseClie
 	result, err := bc.putFrame(newCtx, binKey, binValue, ttl)
 	if err != nil {
 		return nil, err
-	}
-
-	// Only JSON v0 applies the request payload on acknowledgement.
-	if bc.format == "json" && bc.session.GetProtocolVersion() == 0 && nearCache != nil && !nearCache.invalidates() {
-		bc.withNearCache(generation, func() { nearCache.change(key, &value, binValue) })
 	}
 
 	return bc.valueSerializer.Deserialize(result.Value)
@@ -1484,7 +1460,6 @@ func executeReplaceMapping[K comparable, V any](ctx context.Context, bc *baseCli
 	if cancel != nil {
 		defer cancel()
 	}
-	generation := bc.nearGeneration()
 	var (
 		result       *wrapperspb.BoolValue
 		err          = bc.ensureClientConnectionContext(newCtx)
@@ -1492,7 +1467,6 @@ func executeReplaceMapping[K comparable, V any](ctx context.Context, bc *baseCli
 		binPrevValue []byte
 		binNewValue  []byte
 		replaced     bool
-		nearCache    = bc.nearCache
 	)
 
 	if err != nil {
@@ -1531,9 +1505,6 @@ func executeReplaceMapping[K comparable, V any](ctx context.Context, bc *baseCli
 		}
 	}
 
-	if bc.format == "json" && bc.session.GetProtocolVersion() == 0 && nearCache != nil && !nearCache.invalidates() && result.Value {
-		bc.withNearCache(generation, func() { nearCache.change(key, &newValue, binNewValue) })
-	}
 	return result.Value, nil
 }
 

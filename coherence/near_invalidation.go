@@ -169,7 +169,16 @@ func (bc *baseClient[K, V]) invalidateNear(keys [][]byte) {
 
 func (bc *baseClient[K, V]) invalidateHandle(keys [][]byte) {
 	l := bc.nearCache
-	if !l.invalidates() || !bc.listenerActive() {
+	if l.invalidates() {
+		bc.evictHandle(keys)
+	}
+}
+
+// Local writes fence refresh fronts too. Only server events may refresh a
+// resident; an acknowledgement carries no authoritative replacement value.
+func (bc *baseClient[K, V]) evictHandle(keys [][]byte) {
+	l := bc.nearCache
+	if l == nil || !bc.listenerActive() {
 		return
 	}
 	if len(keys) == 0 {

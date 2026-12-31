@@ -22,6 +22,15 @@ caching again. Acknowledgement establishes the new subscription. It does
 not replay changes during the gap. See the [fill tests](../coherence/near_fill_test.go)
 and [present-key tests](../coherence/near_present_test.go).
 
+Local mutations evict their target entries before dispatch and again when
+the call completes, including errors and failed conditions. This applies to
+refresh fronts as well as invalidating fronts, and to both map and cache
+handles sharing the name in the session. An acknowledgement does not admit
+the request payload: a later peer write, a trigger or an expiry may already
+have changed the mapping. The next read fetches the current value. Peer
+events continue to refresh resident entries outside those local write
+fences. A filtered mutation has unknown key scope and clears the front.
+
 ### Logical invalidation
 
 The [C++](https://github.com/oracle/coherence-cpp-extend-client/blob/7e496a1f9b077fd79966e16470776262f3fd12f8/src/coherence/net/cache/CachingMap.cpp#L1633-L1650)
