@@ -27,6 +27,9 @@ func DecodeSelectedPOFResult[R any](a Aggregator[R], codec *pof.Codec, data []by
 		return recorder.decodeRecord(data)
 	}
 	v, err := codec.DecodeReduction(data, reductionPlan(a, allowed))
+	if err == nil {
+		err = checkPOFShape(a, v)
+	}
 	if err != nil || v == nil {
 		return nil, err
 	}

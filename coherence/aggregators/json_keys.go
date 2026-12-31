@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"reflect"
 
 	"github.com/oracle/coherence-go-client/v2/internal/jsonkey"
 )
@@ -24,7 +25,7 @@ func ValidateJSONResult(a any, raw []byte, result any) error {
 // ValidateSelectedJSONResult restricts reducer keys to canonical JSON tokens.
 // A nil set allows any key. Omitted rows are valid.
 func ValidateSelectedJSONResult(a any, raw []byte, result any, allowed map[string]struct{}) error {
-	if check := keyCheck(a); check != nil {
+	if check := jsonCheck(a); check != nil {
 		return check(raw, result, allowed)
 	}
 	return nil
@@ -48,37 +49,34 @@ func (seen returnedKeys) add(wire []byte, allowed map[string]struct{}, cause err
 	return nil
 }
 
-func keyCheck(a any) resultCheck {
-	if part, ok := a.(interface{ keyCheck() resultCheck }); ok {
-		return part.keyCheck()
+func jsonCheck(a any) resultCheck {
+	if part, ok := a.(interface{ jsonCheck() resultCheck }); ok {
+		return part.jsonCheck()
 	}
 	return nil
 }
 
-func (*projection[K, V]) keyCheck() resultCheck              { return checkReduction[K]() }
-func (*reducerAggregator[K]) keyCheck() resultCheck          { return checkReduction[K]() }
-func (p *priorityAggregator[R]) keyCheck() resultCheck       { return keyCheck(p.Aggregator) }
-func (g *groupByAggregatorImpl[G, T]) keyCheck() resultCheck { return checkGroups(g.Agg) }
-func (g *tupleAggregator[T]) keyCheck() resultCheck          { return checkGroups(g.Aggregator) }
+func (*projection[K, V]) jsonCheck() resultCheck              { return checkReduction[K]() }
+func (*reducerAggregator[K]) jsonCheck() resultCheck          { return checkReduction[K]() }
+func (p *priorityAggregator[R]) jsonCheck() resultCheck       { return jsonCheck(p.Aggregator) }
+func (g *groupByAggregatorImpl[G, T]) jsonCheck() resultCheck { return checkGroups(g.Agg, 0) }
+func (g *tupleAggregator[T]) jsonCheck() resultCheck          { return checkGroups(g.Aggregator, g.width) }
 
-func (c *orderedComposite) keyCheck() resultCheck {
+func (c *orderedComposite) jsonCheck() resultCheck {
 	var checks map[int]resultCheck
 	for i, child := range c.Aggregators {
-		if check := keyCheck(child); check != nil {
+		if check := jsonCheck(child); check != nil {
 			if checks == nil {
 				checks = make(map[int]resultCheck)
 			}
 			checks[i] = check
 		}
 	}
-	if len(checks) == 0 {
-		return nil
-	}
 	return func(data []byte, result any, allowed map[string]struct{}) error {
 		var raw []json.RawMessage
 		values, ok := result.([]any)
 		if !ok || json.Unmarshal(data, &raw) != nil || len(raw) != len(c.Aggregators) || len(values) != len(raw) {
-			return jsonkey.ErrInvalid
+			return fmt.Errorf("%w: expected %d composite results", jsonkey.ErrInvalid, len(c.Aggregators))
 		}
 		for i, check := range checks {
 			if err := check(raw[i], values[i], allowed); err != nil {
@@ -89,13 +87,38 @@ func (c *orderedComposite) keyCheck() resultCheck {
 	}
 }
 
-func checkGroups(child any) resultCheck {
-	check := keyCheck(child)
-	if check == nil {
+func (a *topNAggregator[E, R]) jsonCheck() resultCheck   { return checkList(a.Results) }
+func (*distinctAggregator[E, R]) jsonCheck() resultCheck { return checkList(0) }
+
+// At the top level lists are typed slices. A composite decodes its children
+// dynamically, so their element types need not match those of a typed slice.
+func checkList(limit int) resultCheck {
+	return func(data []byte, result any, _ map[string]struct{}) error {
+		// encoding/json also accepts a base64 string for a byte slice.
+		if raw := bytes.TrimSpace(data); len(raw) == 0 || raw[0] != '[' {
+			return fmt.Errorf("expected a JSON aggregate array")
+		}
+		v := reflect.ValueOf(result)
+		if v.Kind() != reflect.Slice || v.IsNil() || (limit > 0 && v.Len() > limit) {
+			return fmt.Errorf("invalid aggregate list or result limit exceeded")
+		}
 		return nil
 	}
+}
+
+func checkGroups(child any, width int) resultCheck {
+	check := jsonCheck(child)
 	return func(data []byte, result any, allowed map[string]struct{}) error {
-		return visitRows(data, result, func(row jsonEntry, _, value any) error {
+		return visitRows(data, result, func(row jsonEntry, key, value any) error {
+			if width > 0 {
+				parts, ok := key.([]any)
+				if !ok || len(parts) != width {
+					return fmt.Errorf("expected a group key with %d fields", width)
+				}
+			}
+			if check == nil {
+				return nil
+			}
 			return check(row.Value, value, allowed)
 		})
 	}
@@ -150,14 +173,22 @@ func (r TupleGroups[T]) rowCount() int                 { return len(r.Entries) }
 func (r TupleGroups[T]) row(i int) (any, any)          { return r.Entries[i].Key, r.Entries[i].Value }
 
 func visitRows(data []byte, result any, visit func(jsonEntry, any, any) error) error {
-	var raw struct{ Entries []jsonEntry }
+	var raw struct{ Entries []*jsonEntry }
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return fmt.Errorf("%w: %w", jsonkey.ErrInvalid, err)
+	}
+	if raw.Entries == nil {
+		return fmt.Errorf("%w: expected an entries array", jsonkey.ErrInvalid)
+	}
+	for _, item := range raw.Entries {
+		if item == nil {
+			return fmt.Errorf("%w: expected an entry object", jsonkey.ErrInvalid)
+		}
 	}
 	if rows, ok := result.(resultRows); ok && rows.rowCount() == len(raw.Entries) {
 		for i, item := range raw.Entries {
 			k, v := rows.row(i)
-			if err := visit(item, k, v); err != nil {
+			if err := visit(*item, k, v); err != nil {
 				return err
 			}
 		}
@@ -174,7 +205,7 @@ func visitRows(data []byte, result any, visit func(jsonEntry, any, any) error) e
 		if !ok {
 			return jsonkey.ErrInvalid
 		}
-		if err := visit(item, pair["key"], pair["value"]); err != nil {
+		if err := visit(*item, pair["key"], pair["value"]); err != nil {
 			return err
 		}
 	}
