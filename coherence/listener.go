@@ -52,6 +52,7 @@ type listenerRegistry[K comparable, V any] struct {
 // per encoded selector. Each handle retains its own typed callback groups.
 type listenerSet struct {
 	destroying atomic.Bool
+	refreshing atomic.Pointer[subscription]
 	name       string
 	changes    chan struct{}
 	routes     map[selector]*subscription
@@ -59,14 +60,36 @@ type listenerSet struct {
 }
 type selector struct{ key, filter string }
 type subscription struct {
-	key, filter                []byte
-	filterID                   int64
-	members                    int
-	lite, synchronous, priming bool
+	key, filter []byte
+	filterID    int64
+	installed   listenerFlags
+	owners      map[listenerOwner]listenerFlags
+}
+
+// Handles with different type parameters can share a v1 subscription.
+// Include the group and selector so a key and a set can overlap independently.
+type listenerOwner struct {
+	group, listener any
+	filter          filters.Filter
+}
+
+type listenerFlags struct{ synchronous, priming, lite bool }
+
+// Teardown uses the registration actually installed on this stream.
+// A replacement stream needs only the options of surviving registrations.
+func (w *subscription) restoreFlags() {
+	// Full payloads stay enabled through recovery until the last owner
+	// leaves, including after a public listener upgraded a near reader.
+	flags := listenerFlags{lite: w.installed.lite}
+	for _, owner := range w.owners {
+		flags.priming = flags.priming || owner.priming
+		flags.synchronous = flags.synchronous || owner.synchronous
+	}
+	w.installed = flags
 }
 
 func (w *subscription) change(ctx context.Context, m *streamManagerV1, name string, subscribe bool) error {
-	op, err := m.sendListener(ctx, name, subscribe, ensureKeyOrFilterGrpcV1(w.key, w.filter), w.lite, w.synchronous, w.priming, w.filterID)
+	op, err := m.sendListener(ctx, name, subscribe, ensureKeyOrFilterGrpcV1(w.key, w.filter), w.installed.lite, w.installed.synchronous, w.installed.priming, w.filterID)
 	if err != nil {
 		return err
 	}
@@ -81,13 +104,14 @@ type listenerGroup[K comparable, V any] struct {
 	key, filter    []byte
 	filterID       int64
 	representative K
-	listeners      map[MapListener[K, V]]struct{}
-	lite           bool
+	lite           bool // payload mode for dedicated view streams
+	listeners      map[listenerOwner]listenerFlags
 	pending        *pendingListener[K, V]
 }
 
 type pendingListener[K comparable, V any] struct {
 	listener MapListener[K, V]
+	priming  bool
 	cancel   context.CancelCauseFunc
 	events   []mapEvent[K, V]
 }
@@ -128,7 +152,14 @@ func (bc *baseClient[K, V]) changeListener(ctx context.Context, listener MapList
 	if key != nil && bc.format == "json" && !reflect.ValueOf(*key).Comparable() {
 		return ErrInvalidJSONKey
 	}
-	if filters.IsQueryOnly(filter) {
+	var selection bool
+	var keys []any
+	if key == nil && listener.IsPriming() {
+		keys, selection = filters.PrimingKeys(filter)
+		if !selection {
+			return errors.New("priming requires a key or an unconditional InKeySet")
+		}
+	} else if filters.IsQueryOnly(filter) {
 		return bc.session.queryOnlyError()
 	}
 	if filter == nil {
@@ -162,39 +193,76 @@ func (bc *baseClient[K, V]) changeListener(ctx context.Context, listener MapList
 	if !r.set.recovery.available() {
 		return ErrListenerUnavailable
 	}
+	if selection {
+		return bc.changePrimingSet(ctx, listener, filter, keys, action, &compensating)
+	}
+	return bc.changeOne(ctx, listener, key, nil, filter, action, &compensating)
+}
+
+// The caller holds the change token through the acknowledgement or undo.
+func (bc *baseClient[K, V]) changeOne(ctx context.Context, listener MapListener[K, V], key *K, frame []byte, filter filters.Filter, action listenerAction, compensating *bool) error {
+	r := bc.listeners
 	requestCtx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	group, lite, err := bc.prepareListener(listener, key, filter, action, stop)
+	flags := listenerFlags{synchronous: listener.IsSynchronous(), priming: listener.IsPriming()}
+	// Prime with values. A later repeat can then use a lite request.
+	flags.lite = action == addLite && !flags.priming
+	group, err := bc.prepareListener(listener, key, frame, filter, action, flags.priming, stop)
 	if err != nil || group == nil {
 		return err
 	}
-
 	subscribe := action != removeListener
-	// Both Java proxies support an in-place upgrade from lite to full.
-	// Leave existing subscribers active during an upgrade or removal.
 	wire := r.set.routes[group.selector()]
-	if !subscribe && wire != nil {
-		lite = wire.lite
+	installed := flags
+	if wire != nil {
+		installed = wire.installed
 	}
 	var op *pendingAck
-	if wire == nil || (subscribe && wire.lite && !lite) || (!subscribe && wire.members == 1) {
-		op, err = bc.sendListener(requestCtx, group, listener, subscribe, lite)
-		if err == nil {
-			err = op.wait(requestCtx)
+	send := func(opts listenerFlags) error {
+		var sendErr error
+		op, sendErr = bc.sendListener(requestCtx, group, opts, subscribe)
+		if sendErr != nil {
+			return sendErr
+		}
+		return op.wait(requestCtx)
+	}
+	if wire == nil || !subscribe && len(wire.owners) == 1 {
+		err = send(installed)
+	} else if subscribe {
+		// A full repeat may register a second physical priming listener.
+		// Upgrade payloads separately, preserving the original listener kind.
+		syncUpgrade := flags.synchronous && !installed.synchronous && bc.getProtocolVersion() > 0
+		if (installed.lite && !flags.lite) || (syncUpgrade && !flags.priming) {
+			upgrade := listenerFlags{synchronous: installed.synchronous || flags.synchronous, lite: installed.priming}
+			err = send(upgrade)
+			if err == nil {
+				wire.installed.lite = false
+				wire.installed.synchronous = upgrade.synchronous
+			}
+		}
+		if err == nil && flags.priming {
+			r.set.refreshing.Store(wire)
+			defer r.set.refreshing.Store(nil)
+			err = send(listenerFlags{priming: true, lite: true, synchronous: flags.synchronous || wire.installed.synchronous})
 		}
 	}
-	empty, err := bc.finishListener(requestCtx, group, listener, key, filter, subscribe, lite, err)
+	empty, err := bc.finishListener(requestCtx, group, listener, key, filter, subscribe, flags, err)
+	if op != nil && err != nil && requestCtx.Err() != nil && subscribe && wire != nil {
+		// A late acknowledgement on a shared key cannot be correlated with
+		// its untagged priming event. Recover only the surviving owners.
+		r.set.recovery.disconnect()
+	}
 	if op != nil && err != nil && requestCtx.Err() != nil && ((empty && wire == nil) || !subscribe) {
 		// Cancellation doesn't tell us whether the server applied the change.
 		// Restore the previous state before a retry can see old key events
 		// (which carry no registration ID). Don't hold up the canceled caller.
 		// Capture the cache ID before a failed constructor can release it.
-		undo, sendErr := bc.listenerUndo(group, listener, !subscribe, lite)
+		undo, sendErr := bc.listenerUndo(group, installed, !subscribe)
 		if sendErr != nil {
 			r.set.recovery.disconnect()
 			return errors.Join(err, sendErr)
 		}
-		compensating = true
+		*compensating = true
 		go func() {
 			defer func() { <-r.set.changes }()
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), bc.session.GetRequestTimeout())
@@ -208,62 +276,60 @@ func (bc *baseClient[K, V]) changeListener(ctx context.Context, listener MapList
 	return err
 }
 
-// prepareListener returns a group only when the proxy needs to see a
-// change. The change token excludes other writers. The receiver reads the
+// The change token excludes other writers. The receiver reads the
 // routing tables under mu, including while the wire request is in flight.
-func (bc *baseClient[K, V]) prepareListener(listener MapListener[K, V], key *K, filter filters.Filter, action listenerAction, stop context.CancelCauseFunc) (*listenerGroup[K, V], bool, error) {
+func (bc *baseClient[K, V]) prepareListener(listener MapListener[K, V], key *K, encodedKey []byte, filter filters.Filter, action listenerAction, priming bool, stop context.CancelCauseFunc) (*listenerGroup[K, V], error) {
 	r := bc.listeners
 	group := r.filters[filter]
-	var encodedKey []byte
 	if key != nil {
 		// Validate before indexing. An interface key can contain a slice
 		// or a record whose identity would change on the wire.
 		var err error
-		encodedKey, err = bc.keySerializer.Serialize(*key)
+		if encodedKey == nil {
+			encodedKey, err = bc.keySerializer.Serialize(*key)
+		}
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		if bc.format == "json" {
 			// The retained representative must be detached from the caller.
 			// Decode dynamic numbers using the same rules as incoming events.
 			key, err = bc.keySerializer.Deserialize(encodedKey)
 			if err != nil {
-				return nil, false, err
+				return nil, err
 			}
 			if key == nil || !reflect.ValueOf(*key).Comparable() {
-				return nil, false, ErrInvalidJSONKey
+				return nil, ErrInvalidJSONKey
 			}
 			group = r.byJSON[string(encodedKey[1:])]
 		} else {
 			group = r.keys[*key]
 		}
 		if group != nil && encodedKey != nil && !bytes.Equal(group.key, encodedKey) {
-			return nil, false, errors.New("listener key encoding changed")
+			return nil, errors.New("listener key encoding changed")
 		}
 	}
 	if group == nil {
 		if action == removeListener {
-			return nil, false, nil
+			return nil, nil
 		}
 		var err error
 		group, err = bc.newListenerGroup(key, encodedKey, filter)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	_, active := group.listeners[listener]
+	_, active := group.listeners[listenerOwner{group, listener, filter}]
 	if action == removeListener {
-		if !active || len(group.listeners) > 1 {
-			delete(group.listeners, listener)
-			return nil, false, nil
+		if !active {
+			return nil, nil
 		}
-		return group, group.lite, nil
+		return group, nil
 	}
 
-	lite := action == addLite
 	if len(group.listeners) == 0 {
 		if key != nil {
 			group.representative = *key
@@ -278,21 +344,16 @@ func (bc *baseClient[K, V]) prepareListener(listener MapListener[K, V], key *K, 
 			}
 			r.byID[group.filterID] = append(r.byID[group.filterID], group)
 		}
-	} else if lite || !group.lite {
-		// Lite is a hint. Keep a full wire subscription until the last
-		// removal to avoid a gap while switching payload modes.
-		group.listeners[listener] = struct{}{}
-		return nil, false, nil
 	}
-	if !active {
-		group.pending = &pendingListener[K, V]{listener: listener, cancel: stop}
+	if !active || priming {
+		group.pending = &pendingListener[K, V]{listener: listener, priming: priming, cancel: stop}
 	}
-	return group, lite, nil
+	return group, nil
 }
 
 // finishListener commits the acknowledged change, or discards just the
 // pending member. A failed upgrade or removal preserves existing members.
-func (bc *baseClient[K, V]) finishListener(ctx context.Context, group *listenerGroup[K, V], listener MapListener[K, V], key *K, filter filters.Filter, subscribe, lite bool, err error) (bool, error) {
+func (bc *baseClient[K, V]) finishListener(ctx context.Context, group *listenerGroup[K, V], listener MapListener[K, V], key *K, filter filters.Filter, subscribe bool, flags listenerFlags, err error) (bool, error) {
 	r := bc.listeners
 	r.mu.Lock()
 	pending := group.pending
@@ -306,17 +367,13 @@ func (bc *baseClient[K, V]) finishListener(ctx context.Context, group *listenerG
 			id := group.selector()
 			wire := r.set.routes[id]
 			if wire == nil {
-				wire = &subscription{key: group.key, filter: group.filter, filterID: group.filterID, lite: lite}
+				wire = &subscription{key: group.key, filter: group.filter, filterID: group.filterID,
+					installed: flags, owners: make(map[listenerOwner]listenerFlags)}
 				r.set.routes[id] = wire
 			}
-			if len(group.listeners) == 0 {
-				wire.members++
-			}
-			wire.lite = wire.lite && lite
-			wire.synchronous = wire.synchronous || listener.IsSynchronous()
-			wire.priming = wire.priming || listener.IsPriming()
-			group.listeners[listener] = struct{}{}
-			group.lite = wire.lite
+			owner := listenerOwner{group, listener, filter}
+			group.listeners[owner] = flags
+			wire.owners[owner] = flags
 			if pending != nil && len(pending.events) > 0 {
 				early = &listenerDelivery[K, V]{listeners: []MapListener[K, V]{listener}, events: pending.events}
 				if !bc.isNearCacheListener(listener) {
@@ -325,8 +382,9 @@ func (bc *baseClient[K, V]) finishListener(ctx context.Context, group *listenerG
 				}
 			}
 		} else {
-			delete(group.listeners, listener)
-			r.set.drop(group.selector())
+			owner := listenerOwner{group, listener, filter}
+			delete(group.listeners, owner)
+			r.set.drop(group.selector(), owner)
 		}
 	}
 	empty := len(group.listeners) == 0
@@ -356,7 +414,7 @@ func (bc *baseClient[K, V]) finishListener(ctx context.Context, group *listenerG
 }
 
 func (bc *baseClient[K, V]) newListenerGroup(key *K, encodedKey []byte, filter filters.Filter) (*listenerGroup[K, V], error) {
-	group := &listenerGroup[K, V]{listeners: make(map[MapListener[K, V]]struct{})}
+	group := &listenerGroup[K, V]{listeners: make(map[listenerOwner]listenerFlags)}
 	var err error
 	if key != nil {
 		group.key = encodedKey
@@ -397,10 +455,10 @@ func (d listenerDelivery[K, V]) dispatch() {
 	}
 }
 
-func (set *listenerSet) drop(id selector) {
+func (set *listenerSet) drop(id selector, owner listenerOwner) {
 	if w := set.routes[id]; w != nil {
-		w.members--
-		if w.members == 0 {
+		delete(w.owners, owner)
+		if len(w.owners) == 0 {
 			delete(set.routes, id)
 		}
 	}
@@ -424,8 +482,10 @@ func (bc *baseClient[K, V]) detachListeners(release bool) {
 	detach := func(g *listenerGroup[K, V]) {
 		id := g.selector()
 		wire := r.set.routes[id]
-		r.set.drop(id)
-		if !notify || wire == nil || wire.members > 0 || !r.set.recovery.available() {
+		for owner := range g.listeners {
+			r.set.drop(id, owner)
+		}
+		if !notify || wire == nil || len(wire.owners) > 0 || !r.set.recovery.available() {
 			return
 		}
 		if err := wire.change(ctx, bc.session.v1StreamManagerCache, bc.name, false); err != nil {
@@ -526,10 +586,21 @@ func (bc *baseClient[K, V]) dispatchMapEvent(event *mapEvent[K, V], ids []int64)
 			return
 		}
 		// The change token permits only one in-flight registration.
-		if group.pending != nil {
+		if group.pending != nil && (!event.isPriming || group.pending.priming) {
 			pending = group.pending
 		}
-		for listener := range group.listeners {
+		if event.isPriming {
+			// Only the pending subscriber requested this refresh. Recovery
+			// primes all active owners, including those on a sibling handle.
+			if w := r.set.refreshing.Load(); w != nil && bytes.Equal(w.key, group.key) {
+				return
+			}
+		}
+		for owner, flags := range group.listeners {
+			if event.isPriming && !flags.priming {
+				continue
+			}
+			listener := owner.listener.(MapListener[K, V])
 			if _, ok := seen[listener]; ok {
 				continue
 			}
@@ -633,11 +704,11 @@ func (op *pendingAck) wait(ctx context.Context) error {
 	}
 }
 
-func (bc *baseClient[K, V]) sendListener(ctx context.Context, group *listenerGroup[K, V], listener MapListener[K, V], subscribe, lite bool) (*pendingAck, error) {
+func (bc *baseClient[K, V]) sendListener(ctx context.Context, group *listenerGroup[K, V], flags listenerFlags, subscribe bool) (*pendingAck, error) {
 	if bc.getProtocolVersion() == 0 {
-		return bc.eventManager.sendListener(group, subscribe, lite, listener.IsPriming())
+		return bc.eventManager.sendListener(group, subscribe, flags.lite, flags.priming)
 	}
-	return bc.session.v1StreamManagerCache.sendListener(ctx, bc.name, subscribe, ensureKeyOrFilterGrpcV1(group.key, group.filter), lite, listener.IsSynchronous(), listener.IsPriming(), group.filterID)
+	return bc.session.v1StreamManagerCache.sendListener(ctx, bc.name, subscribe, ensureKeyOrFilterGrpcV1(group.key, group.filter), flags.lite, flags.synchronous, flags.priming, group.filterID)
 }
 
 // The constructor holds session.mapMutex until this cleanup finishes.
@@ -651,16 +722,16 @@ func (bc *baseClient[K, V]) rollbackListenerSetup() {
 
 // Prepare the compensating change synchronously, but do not make a canceled
 // listener wait for a blocked v1 writer. The change token covers both ACKs.
-func (bc *baseClient[K, V]) listenerUndo(group *listenerGroup[K, V], listener MapListener[K, V], subscribe, lite bool) (func(context.Context) error, error) {
+func (bc *baseClient[K, V]) listenerUndo(group *listenerGroup[K, V], flags listenerFlags, subscribe bool) (func(context.Context) error, error) {
 	if bc.getProtocolVersion() == 0 {
-		op, err := bc.eventManager.sendListener(group, subscribe, lite, listener.IsPriming())
+		op, err := bc.eventManager.sendListener(group, subscribe, flags.lite, flags.priming)
 		if err != nil {
 			return nil, err
 		}
 		return op.wait, nil
 	}
 	m := bc.session.v1StreamManagerCache
-	req, err := m.newMapListenerRequest(bc.name, subscribe, ensureKeyOrFilterGrpcV1(group.key, group.filter), group.filterID, lite, listener.IsSynchronous(), listener.IsPriming(), nil)
+	req, err := m.newMapListenerRequest(bc.name, subscribe, ensureKeyOrFilterGrpcV1(group.key, group.filter), group.filterID, flags.lite, flags.synchronous, flags.priming, nil)
 	if err != nil {
 		return nil, err
 	}

@@ -268,7 +268,7 @@ func newMapEvent[K comparable, V any](source NamedMap[K, V], response *proto.Map
 	return &mapEvent[K, V]{
 		source:        source,
 		transformed:   response.TransformationState == proto.MapEventResponse_TRANSFORMED,
-		eventType:     eventTypeFromID(response.Id),
+		eventType:     listenerEventType(response.Id, response.Priming, response.Synthetic),
 		isPriming:     response.Priming,
 		isSynthetic:   response.Synthetic,
 		keyBytes:      &response.Key,
@@ -513,9 +513,9 @@ type MapListener[K comparable, V any] interface {
 	// SetSynchronous sets this [MapListener] as synchronous.
 	SetSynchronous()
 
-	// SetPriming requests the current mapping when a new key subscription
-	// is established. Set it before adding the listener. Listeners sharing
-	// an existing subscription do not each trigger a fresh request.
+	// SetPriming requests the current mapping on each add and on recovery.
+	// Set it before registration. Use a key or InKeySet with Always.
+	// Key sets register one key at a time. See docs/listener-priming.md.
 	SetPriming()
 
 	// IsSynchronous indicates this [MapListener] is synchronous.
@@ -828,4 +828,13 @@ func eventTypeFromID(id int32) MapEventType {
 	default:
 		return "Zero"
 	}
+}
+
+// A repeat can carry Java MapEventMessage's synthetic and priming bits
+// in the update ID as well as in the two explicit metadata fields.
+func listenerEventType(id int32, priming, synthetic bool) MapEventType {
+	if priming && synthetic && id == 2|8|64 {
+		return EntryUpdated
+	}
+	return eventTypeFromID(id)
 }

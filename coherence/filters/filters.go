@@ -616,7 +616,7 @@ func (f *inKeySetFilter) MarshalJSON() ([]byte, error) {
 
 // InKeySet restricts a query to the supplied keys and the original predicate.
 // Use it as the outermost filter. An empty key set matches no entries.
-// It is not a listener filter.
+// A priming key listener can use an outer InKeySet with Always.
 func InKeySet[K comparable](predicate Filter, keys ...K) Filter {
 	if predicate == nil {
 		predicate = Always()
@@ -627,6 +627,19 @@ func InKeySet[K comparable](predicate Filter, keys ...K) Filter {
 	}
 	f.singleFilterHolder = newSingleFilterHolder(inKeySetFilterType, predicate, f)
 	return f
+}
+
+// PrimingKeys returns a copy of the explicit keys when the filter has
+// no additional predicate. A priming subscription cannot evaluate one.
+func PrimingKeys(f Filter) ([]any, bool) {
+	set, ok := f.(*inKeySetFilter)
+	if !ok || set == nil {
+		return nil, false
+	}
+	if always, ok := set.Filter.(*alwaysFilter); !ok || always == nil {
+		return nil, false
+	}
+	return append([]any(nil), set.Keys...), true
 }
 
 // IsQueryOnly reports whether f contains a restriction that requires

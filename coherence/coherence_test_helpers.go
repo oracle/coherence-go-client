@@ -194,7 +194,7 @@ func GetKeyListenerGroupListeners[K comparable, V any](namedMap NamedMap[K, V], 
 	listenerGroupMap := r.keys
 	if listeners, ok := listenerGroupMap[key]; ok {
 		for k := range listeners.listeners {
-			mapListeners = append(mapListeners, k)
+			mapListeners = append(mapListeners, k.listener.(MapListener[K, V]))
 		}
 	}
 
@@ -219,7 +219,7 @@ func GetFilterListenerGroupListeners[K comparable, V any](namedMap NamedMap[K, V
 	listenerGroupMap := r.filters
 	if listeners, ok := listenerGroupMap[f]; ok {
 		for k := range listeners.listeners {
-			mapListeners = append(mapListeners, k)
+			mapListeners = append(mapListeners, k.listener.(MapListener[K, V]))
 		}
 	}
 

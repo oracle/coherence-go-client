@@ -180,24 +180,23 @@ func (bc *baseClient[K, V]) detachMaintenance(listener MapListener[K, V], key *K
 		r.mu.Unlock()
 		return
 	}
-	if _, active := group.listeners[listener]; !active || len(group.listeners) > 1 {
-		delete(group.listeners, listener)
+	if _, active := group.listeners[listenerOwner{group, listener, defaultFilter}]; !active {
 		r.mu.Unlock()
 		return
 	}
 	r.mu.Unlock()
 	wire := set.routes[group.selector()]
 	var err error
-	if wire != nil && wire.members == 1 && set.recovery.available() {
+	if wire != nil && len(wire.owners) == 1 && set.recovery.available() {
 		ctx, cancel := context.WithTimeout(context.Background(), bc.session.GetRequestTimeout())
 		defer cancel()
 		var op *pendingAck
-		op, err = bc.sendListener(ctx, group, listener, false, wire.lite)
+		op, err = bc.sendListener(ctx, group, wire.installed, false)
 		if err == nil {
 			err = op.wait(ctx)
 		}
 	}
-	_, _ = bc.finishListener(context.Background(), group, listener, key, defaultFilter, false, false, nil)
+	_, _ = bc.finishListener(context.Background(), group, listener, key, defaultFilter, false, listenerFlags{}, nil)
 	if err != nil {
 		set.recovery.disconnect()
 	}
