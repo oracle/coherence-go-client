@@ -47,6 +47,7 @@ var requiredChildren = map[string][]string{
 	"filter.RegexFilter":               {"extractor"},
 	"extractor.KeyExtractor":           {"extractor"},
 	"extractor.ConditionalExtractor":   {"filter", "extractor"},
+	"extractor.CompositeUpdater":       {"extractor", "updater"},
 	"comparator.ExtractorComparator":   {"extractor"},
 	"aggregator.GroupAggregator":       {"extractor", "aggregator"},
 	"aggregator.PriorityAggregator":    {"aggregator"},
@@ -137,6 +138,9 @@ func (b *controlBudget) checkScope(raw []byte, kind string, depth int, scope *JS
 	if err := checkWriteOperands(name, fields); err != nil {
 		return err
 	}
+	if err := b.checkOperationOperands(name, fields, depth); err != nil {
+		return err
+	}
 	// An application filter may emit a built-in event class. Only an
 	// event subscription or its transformer can evaluate one.
 	switch name {
@@ -148,17 +152,14 @@ func (b *controlBudget) checkScope(raw []byte, kind string, depth int, scope *JS
 	if kind == "event" || kind == "query" {
 		kind = "filter"
 	}
-	category, _, _ := strings.Cut(name, ".")
-	if name == "NullEntryProcessor" {
-		category = "processor"
-	}
+	category := controlCategory(name, kind)
 	switch category {
-	case "processor", "filter", "extractor", "aggregator", "comparator", "transformer":
+	case "processor", "filter", "extractor", "aggregator", "comparator", "transformer", "updater", "manipulator":
 		if kind != "" && kind != category {
 			return fmt.Errorf("expected JSON %s, got %s", kind, name)
 		}
 	}
-	if err := b.checkOrder(name, kind, fields, depth); err != nil {
+	if err := b.checkOrder(name, fields, depth); err != nil {
 		return err
 	}
 	for _, field := range requiredChildren[name] {
@@ -194,12 +195,8 @@ func (b *controlBudget) checkScope(raw []byte, kind string, depth int, scope *JS
 
 // Natural order omits the delegate. A supplied comparator, including one
 // nested in a frozen page or an aggregate, must survive encoding intact.
-func (b *controlBudget) checkOrder(name, kind string, fields map[string]json.RawMessage, depth int) error {
+func (b *controlBudget) checkOrder(name string, fields map[string]json.RawMessage, depth int) error {
 	switch name {
-	case "extractor.UniversalUpdater", "extractor.CompositeUpdater", "extractor.ReflectionUpdater", "extractor.PofUpdater":
-		if kind == "extractor" {
-			return fmt.Errorf("%s cannot read a value", name)
-		}
 	case "extractor.UniversalExtractor":
 		var property string
 		if json.Unmarshal(fields["name"], &property) != nil || strings.TrimSpace(property) == "" {
