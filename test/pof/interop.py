@@ -279,7 +279,7 @@ def main():
             required = {"TestLiveStreamIsolation", "TestLiveBinaryProcessors", "TestLiveBinaryPutAll", "TestLiveBundledReads", "TestLivePOF", "TestLiveRawValues", "TestJavaSnapshotBarrier", "TestJavaKeyExchange",
                         "TestJavaAccountExample", "TestLivePOFEvolution", "TestLivePortableHierarchy", "TestLivePOFExpiry", "TestLiveCacheExpiry",
                         "TestLiveScopedMutations", "TestLiveViewBulk", "TestLiveWritableViews", "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLivePathControls",
-                        "TestLivePageFrames", "TestLiveKeyIdentity", "TestLiveReducerKeys", "TestLiveReducerSelection", "TestLiveLike", "TestLivePrimitiveTypes", "TestLiveTaggedContainers",
+                        "TestLiveKeyIdentity", "TestLiveReducerKeys", "TestLiveReducerSelection", "TestLiveLike", "TestLivePrimitiveTypes", "TestLiveTaggedContainers",
                         "TestLiveCQC", "TestLiveLocalSelections", "TestLiveViewPredicates", "TestLiveRepairKeys", "TestLiveAssociatedQueries", "TestLiveEventMetadata",
                         "TestLiveExtractedViews", "TestLiveQueryParity", "TestLiveContinuousAggregation", "TestLiveOrderedIndexes", "TestLiveAggregators", "TestLiveNumericAggregators", "TestLiveDecimalAggregators", "TestLiveQueryOptions",
                         "TestLiveProcessors", "TestLiveNearRefresh", "TestLiveNearPOF", "TestLiveValueTypes",
@@ -288,6 +288,7 @@ def main():
             if limit_pages:
                 env["GO_POF_TEST_LIMIT"] = "1"
                 required.add("TestLiveQueryPager")
+            required.add("TestLivePageFrames")
             if not args.ce.startswith("14.1.2-"):
                 required.add("TestLiveVectors")
             required.update({"TestLivePropertyIndexes", "TestLiveEmptySelection", "TestLiveBundledWrites", "TestLiveJSONAggregates", "TestLiveAggregateIdentity"})
