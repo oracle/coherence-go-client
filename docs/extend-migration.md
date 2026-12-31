@@ -405,3 +405,11 @@ fail at the service for either empty group. Check the length before a
 bulk mutation if an empty list should leave the cache unchanged. Use
 `filters.Never()` to select nothing explicitly. An empty key selection
 on `InvokeAllKeys` still selects nothing.
+
+## Listener predicates
+
+Pass a map event filter directly to a listener. For ordinary queries, page
+constructors, aggregations or processor conditions, use its value predicate
+instead. Event selectors do not become value predicates under a logical
+operator. For example, use `filters.Not(active)` in a query and
+`filters.NewEventFilter(filters.MaskInserted, active)` on a listener.

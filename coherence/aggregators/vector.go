@@ -96,8 +96,7 @@ func (a *similaritySearch) POFControl() ctl.Object {
 	var predicate any
 	var brute any = ctl.PrimitiveBool(opt.BruteForce)
 	if opt.Filter != nil {
-		switch opt.Filter.(type) {
-		case filters.MapEventFilter, *filters.MapEventFilter:
+		if filters.IsQueryOnly(opt.Filter) || filters.IsEventSelector(opt.Filter) {
 			return ctl.Object{}
 		}
 		f, ok := opt.Filter.(ctl.Encoder)

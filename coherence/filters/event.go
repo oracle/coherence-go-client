@@ -125,6 +125,12 @@ func (f *semiLite) POFControl() ctl.Object {
 	return ctl.New(88, ctl.Nested(f.Filter), ctl.Nested(semiLiteTransformer{}))
 }
 
+// A map event is a listener root. Its inner filter runs on ordinary values.
+// A value receiver covers both public forms of the legacy selector.
+func (f MapEventFilter) validEvent() bool {
+	return f.singleFilterHolder != nil && (f.Filter == nil || !restricted(f.Filter, true, 0))
+}
+
 type eventSelector interface{ validEvent() bool }
 
 // IsEventSelector reports whether f is a standalone server event control.
