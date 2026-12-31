@@ -97,7 +97,18 @@ func (s *Session) encodeControl(value any) ([]byte, error) {
 	if s.sessOpts.Format == "pof" {
 		return s.pofCodec.MarshalControl(value)
 	}
-	return s.genericSerializer.Serialize(value)
+	frame, err := s.genericSerializer.Serialize(value)
+	// A deliberately absent index comparator is optional. A supplied control
+	// that marshals to null must not become an absent predicate or processor.
+	if err == nil && value != nil {
+		if len(frame) < 2 || frame[0] != jsonSerializationPrefix {
+			return nil, errors.New("invalid JSON control frame")
+		}
+		if err = controls.ValidateJSON(frame[1:]); err != nil {
+			return nil, err
+		}
+	}
+	return frame, err
 }
 
 func sessionKeySerializer[K comparable](s *Session) Serializer[K] {
