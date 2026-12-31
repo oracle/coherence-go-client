@@ -293,7 +293,7 @@ func newConditionalPutAllProcessor[K comparable, V any](filter filters.Filter, e
 type conditionalPutProcessor[V any] struct {
 	*abstractProcessor
 	Filter     filters.Filter `json:"filter,omitempty"`
-	Value      V              `json:"value,omitempty"`
+	Value      V              `json:"value"`
 	RetCurrent bool           `json:"return"`
 }
 
