@@ -8,6 +8,7 @@ package coherence
 
 import (
 	"errors"
+	"iter"
 	"testing"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
@@ -119,6 +120,29 @@ func TestPOFBulkResponses(t *testing.T) {
 						t.Fatal("extra reply")
 					}
 				}
+			}
+			for _, stream := range []iter.Seq2[Entry[any, *string], error]{
+				StreamGetAll(ctx, m, keys), StreamInvokeAllKeys[any, string, string](ctx, m, keys, proc), StreamInvokeAllFilter[any, string, string](ctx, m, filters.Always(), proc),
+			} {
+				done := runListenerOp(func() error {
+					count := 0
+					for row, err := range stream {
+						count++
+						if count == 1 && err == nil && row.Key == keys[0] && row.Value != nil && *row.Value == "valid" {
+							continue
+						}
+						if count == 2 && errors.Is(err, pof.ErrUnsupported) {
+							continue
+						}
+						return errors.New("wrong nullable stream result")
+					}
+					if count != 2 {
+						return errors.New("missing prefix or error")
+					}
+					return nil
+				})
+				respond(value, keys[0], keys[0])
+				requireListenerSuccess(t, done)
 			}
 			var reader *NearReader[any, string]
 			done := runListenerOp(func() error { var err error; reader, err = NewNearReader(ctx, m); return err })
