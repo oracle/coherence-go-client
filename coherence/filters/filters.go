@@ -119,7 +119,7 @@ func ContainsAll[V any](extractor extractors.ValueExtractor[any, V], values ...V
 
 // ContainsAny creates a filter that tests a collection or array value returned from
 // a method invocation based on the given property for containment of
-// the given values.
+// the given values. Byte operands form a collection of JSON numbers.
 func ContainsAny[V any](extractor extractors.ValueExtractor[any, V], values ...V) Filter {
 	return newContainsAnyFilter[V](extractor, values...)
 }
@@ -415,9 +415,25 @@ type comparisonFilterNil[V any] struct {
 	delegate Filter
 }
 
+// A membership operand is a Java collection, including when V is a byte.
+// Encode each byte separately to avoid encoding/json's binary slice rule.
+// A binary element inside a collection still uses its ordinary encoding.
+type membership[V any] []V
+
+func (values membership[V]) MarshalJSON() ([]byte, error) {
+	if reflect.TypeFor[V]().Kind() != reflect.Uint8 {
+		return json.Marshal([]V(values))
+	}
+	items := make([]*V, len(values))
+	for i := range values {
+		items[i] = &values[i]
+	}
+	return json.Marshal(items)
+}
+
 type comparisonFilterValues[V any] struct {
 	*extractorFilter[any, V]
-	Value    []V `json:"value"`
+	Value    membership[V] `json:"value"`
 	delegate Filter
 }
 
