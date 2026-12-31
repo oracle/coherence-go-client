@@ -291,7 +291,7 @@ def main():
             required.add("TestLivePageFrames")
             required.add("TestLiveRecorderValidation")
             required.update({"TestLiveLogicalIdentities", "TestLiveComparatorDirection"})
-            required.add("TestLiveLocalGetAll")
+            required.update({"TestLiveLocalGetAll", "TestLiveRequiredExtractors"})
             if not args.ce.startswith("14.1.2-"):
                 required.add("TestLiveVectors")
             required.update({"TestLiveNearSnapshot", "TestLivePropertyIndexes", "TestLiveEmptySelection", "TestLiveNestedValidation", "TestLiveMembershipOperands", "TestLiveMutationScope", "TestLiveBundledWrites", "TestLiveJSONAggregates", "TestLiveAggregateIdentity"})

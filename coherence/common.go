@@ -239,7 +239,7 @@ func executeAddIndex[K comparable, V, T, E any](ctx context.Context, bc *baseCli
 		return err
 	}
 
-	binExtractor, err = bc.session.serializeControl(extractor)
+	binExtractor, err = bc.session.serializeIndexExtractor(extractor)
 	if err != nil {
 		return err
 	}
@@ -276,7 +276,7 @@ func executeRemoveIndex[K comparable, V, T, E any](ctx context.Context, bc *base
 		return err
 	}
 
-	binExtractor, err = bc.session.serializeControl(extractor)
+	binExtractor, err = bc.session.serializeIndexExtractor(extractor)
 	if err != nil {
 		return err
 	}

@@ -395,6 +395,25 @@ type extractorProcessor[E any] struct {
 	Target    int                               `json:"target,omitempty"` //1 for Key extractor, 0 for value extractor
 }
 
+func (p *extractorProcessor[E]) MarshalJSON() ([]byte, error) {
+	if controls.Missing(p.Extractor) {
+		return nil, fmt.Errorf("extraction requires an extractor")
+	}
+	raw, err := json.Marshal(p.Extractor)
+	if err != nil {
+		return nil, err
+	}
+	if string(raw) == "null" {
+		return nil, fmt.Errorf("extractor encoded as null")
+	}
+	// Embed the checked bytes so an application extractor runs only once.
+	type wire extractorProcessor[E]
+	return json.Marshal(struct {
+		*wire
+		Extractor json.RawMessage `json:"extractor"`
+	}{(*wire)(p), raw})
+}
+
 func newExtractorProcessor[E any](property string) *extractorProcessor[E] {
 	ep := &extractorProcessor[E]{Name: property, Extractor: extractors.Extract[E](property)}
 	ep.abstractProcessor = newAbstractProcessor(extractorProcessorType, ep)
