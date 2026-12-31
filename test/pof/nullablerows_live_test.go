@@ -53,7 +53,8 @@ func TestLiveNullableRows(t *testing.T) {
 				t.Fatalf("%s missing %v", name, want)
 			}
 		}
-		for range c.StreamInvokeAllKeys[string, int32, int32](ctx, r, nil, proc) {
+		for _, err := range c.StreamInvokeAllKeys[string, int32, int32](ctx, r, nil, proc) {
+			check(err)
 			t.Fatal("empty invocation produced a row")
 		}
 		for _, err := range c.StreamGetAll(ctx, r, keys) {
