@@ -387,9 +387,7 @@ type listenerDelivery[K comparable, V any] struct {
 func (d listenerDelivery[K, V]) dispatch() {
 	for i := range d.events {
 		for _, listener := range d.listeners {
-			// Values are lazily deserialized. Give each callback its own view.
-			event := d.events[i]
-			listener.dispatch(&event)
+			listener.dispatch(d.events[i].detached())
 		}
 	}
 }
