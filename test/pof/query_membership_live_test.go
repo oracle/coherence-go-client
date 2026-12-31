@@ -31,7 +31,7 @@ func (f *encodedQueryFilter) MarshalJSON() ([]byte, error) {
 func TestLiveQueryMembership(t *testing.T) {
 	runAggregationCases(t, "query-membership", func(t *testing.T, ctx context.Context, _ *c.Session, m c.NamedMap[string, any], format, _ string) {
 		g := gomega.NewWithT(t)
-		for _, k := range []string{"a", "b", "outside", "n"} {
+		for _, k := range []string{"alpha", "b", "outside", "n"} {
 			var value any = int32(7)
 			if k == "n" {
 				value = nil
@@ -39,10 +39,10 @@ func TestLiveQueryMembership(t *testing.T) {
 			_, err := m.Put(ctx, k, value)
 			g.Expect(err).NotTo(gomega.HaveOccurred())
 		}
-		checkLiveQueryMembership(t, ctx, m, f.InKeySet(f.Always(), "a", "b", "missing", "n"), f.InKeySet[string](nil))
+		checkLiveQueryMembership(t, ctx, m, f.InKeySet(f.Always(), "alpha", "b", "missing", "n"), f.InKeySet[string](nil))
 		if format == "json" {
 			const prefix = `{"@class":"util.filter.InKeySetFilter","filter":{"@class":"util.filter.AlwaysFilter"},"keys":`
-			scope := &encodedQueryFilter{raw: prefix + `["\u0061","b","missing","n"]}`}
+			scope := &encodedQueryFilter{raw: prefix + `["\u0061lpha","b","missing","n"]}`}
 			empty := &encodedQueryFilter{raw: prefix + `[]}`}
 			checkLiveQueryMembership(t, ctx, m, scope, empty)
 			g.Expect(scope.calls).To(gomega.Equal(3), "each query must encode the custom selector once")
@@ -63,7 +63,7 @@ func checkLiveQueryMembership(t *testing.T, ctx context.Context, m c.NamedMap[st
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		keys = append(keys, key)
 	}
-	g.Expect(keys).To(gomega.ConsistOf("a", "b", "n"))
+	g.Expect(keys).To(gomega.ConsistOf("alpha", "b", "n"))
 	var entries []string
 	for row, err := range c.StreamEntries(ctx, m, scope) {
 		g.Expect(err).NotTo(gomega.HaveOccurred())
