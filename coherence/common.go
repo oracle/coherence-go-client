@@ -788,6 +788,10 @@ func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClien
 	if cancel != nil {
 		defer cancel()
 	}
+	scoped, _ := filter.(*viewPredicate)
+	if err := aggregators.ValidateRecorder(aggr, keys != nil || (scoped != nil && scoped.selectedKeys != nil)); err != nil {
+		return nil, err
+	}
 	var (
 		err           = bc.ensureClientConnectionContext(newCtx)
 		binKeys       = make([][]byte, 0)
@@ -851,6 +855,12 @@ func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClien
 	}
 	if bc.format == "pof" {
 		return aggregators.DecodeSelectedPOFResult(aggr, bc.session.pofCodec, result.Value, allowed)
+	}
+	if aggregators.IsQueryRecorder(aggr) {
+		if len(result.Value) == 0 || result.Value[0] != jsonSerializationPrefix {
+			return nil, fmt.Errorf("invalid JSON query record frame")
+		}
+		return aggregators.DecodeJSONRecord(aggr, result.Value[1:])
 	}
 	decoded, err := decodeJSON[R](result.Value, true)
 	if err != nil {
