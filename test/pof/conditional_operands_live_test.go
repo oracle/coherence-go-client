@@ -28,7 +28,7 @@ func TestLiveConditionalOperands(t *testing.T) {
 		g := gomega.NewWithT(t)
 		conn, err := grpc.NewClient(os.Getenv("GO_POF_TEST_ADDRESS"), grpc.WithTransportCredentials(insecure.NewCredentials()))
 		g.Expect(err).NotTo(gomega.HaveOccurred())
-		defer conn.Close()
+		defer func() { g.Expect(conn.Close()).To(gomega.Succeed()) }()
 		client := v0.NewNamedCacheServiceClient(conn)
 		key := []byte{0x15, '"', 'k', '"'}
 		if format == "pof" {
