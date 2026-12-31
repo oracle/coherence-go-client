@@ -677,6 +677,11 @@ func (nm *NamedMapClient[K, V]) GetAll(ctx context.Context, keys []K) <-chan *St
 	return executeGetAll[K, V](ctx, nm.baseClient, keys)
 }
 
+// Lookup returns the mapped value and its presence, including typed nulls.
+func (nm *NamedMapClient[K, V]) Lookup(ctx context.Context, key K) (*V, bool, error) {
+	return executeLookup(ctx, nm.baseClient, key)
+}
+
 // GetOrDefault will return the value mapped to the specified key,
 // or if there is no mapping, it will return the specified default.
 func (nm *NamedMapClient[K, V]) GetOrDefault(ctx context.Context, key K, def V) (*V, error) {

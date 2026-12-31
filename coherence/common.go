@@ -527,14 +527,19 @@ func executeIsEmpty[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 
 // executeGet executes the Get operation against a baseClient.
 func executeGet[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K) (*V, error) {
-	return getWithDefault(ctx, bc, key, nil)
+	v, _, err := executeLookup(ctx, bc, key)
+	return v, err
 }
 
 func executeGetOrDefault[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K, def V) (*V, error) {
-	return getWithDefault(ctx, bc, key, &def)
+	v, found, err := executeLookup(ctx, bc, key)
+	if err == nil && !found {
+		return &def, nil
+	}
+	return v, err
 }
 
-func getWithDefault[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K, fallback *V) (*V, error) {
+func executeLookup[K comparable, V any](ctx context.Context, bc *baseClient[K, V], key K) (*V, bool, error) {
 	newCtx, cancel := bc.session.ensureContext(ctx)
 	if cancel != nil {
 		defer cancel()
@@ -543,16 +548,15 @@ func getWithDefault[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 	var (
 		binKey    []byte
 		err       = bc.ensureClientConnectionContext(newCtx)
-		zeroValue *V
 		nearCache = bc.nearCache
 	)
 
 	if err != nil {
-		return zeroValue, err
+		return nil, false, err
 	}
 
 	if err = context.Cause(newCtx); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if generation != nil && !bc.stableNearKey(key) {
 		generation = nil
@@ -560,19 +564,19 @@ func getWithDefault[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 	hit, fill := bc.lookupNear(generation, key)
 	if hit != nil {
 		nearCache.registerHit()
-		return hit, nil
+		return hit, true, nil
 	}
 	if fill != nil {
 		defer bc.finishNear(newCtx, key, fill, true)
 		if err = nearCache.watchFill(newCtx, key, fill); err != nil {
-			return zeroValue, err
+			return nil, false, err
 		}
 	}
 
 	binKey, err = bc.keySerializer.Serialize(key)
 
 	if err != nil {
-		return zeroValue, err
+		return nil, false, err
 	}
 
 	if fill != nil {
@@ -584,13 +588,13 @@ func getWithDefault[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 
 	result, err := bc.getRemote(newCtx, binKey)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	if result.Present {
 		v, err1 := bc.valueSerializer.Deserialize(result.Value)
 		if err1 != nil {
-			return nil, err1
+			return nil, false, err1
 		}
 
 		if fill != nil {
@@ -598,29 +602,31 @@ func getWithDefault[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 			fill.frame = result.Value
 			fill.keySize = len(binKey)
 		}
-		// A present POF null is a mapping, even though typed decoding
-		// returns nil. Preserve the historical JSON fallback for null.
-		if v == nil && bc.format != "pof" {
-			return fallback, nil
-		}
-		return v, nil
+		return v, true, nil
 	}
-
-	return fallback, nil
+	return nil, false, nil
 }
 
 func (bc *baseClient[K, V]) getRemote(ctx context.Context, key []byte) (*pb.OptionalValue, error) {
+	var result *pb.OptionalValue
+	var err error
 	if bc.getProtocolVersion() > 0 {
-		value, err := bc.session.v1StreamManagerCache.get(ctx, bc.name, key)
-		if context.Cause(ctx) != nil {
-			return nil, context.Cause(ctx)
-		}
-		if err != nil {
-			return nil, err
-		}
-		return ensureOptionalValue(value), nil
+		var value *[]byte
+		value, err = bc.session.v1StreamManagerCache.get(ctx, bc.name, key)
+		result = ensureOptionalValue(value)
+	} else {
+		result, err = bc.client.Get(ctx, &pb.GetRequest{Key: key, Cache: bc.name, Format: bc.format, Scope: bc.sessionOpts.Scope})
 	}
-	return bc.client.Get(ctx, &pb.GetRequest{Key: key, Cache: bc.name, Format: bc.format, Scope: bc.sessionOpts.Scope})
+	if cause := context.Cause(ctx); cause != nil {
+		return nil, cause
+	}
+	if err != nil {
+		return nil, err
+	}
+	if result == nil || result.Present && len(result.Value) == 0 {
+		return nil, errors.New("missing value in Get response")
+	}
+	return result, nil
 }
 
 // A serializer can reject a key or control object before a streaming RPC

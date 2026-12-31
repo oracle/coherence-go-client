@@ -106,7 +106,7 @@ type NamedMap[K comparable, V any] interface {
 	// Use [PagedEntries] to stop early by breaking a range loop.
 	EntrySet(ctx context.Context) <-chan *StreamedEntry[K, V]
 
-	// Get returns the value to which the specified key is mapped. V will be nil if there was no previous value.
+	// Get returns the value to which the specified key is mapped. A missing key or typed null yields nil.
 	Get(ctx context.Context, key K) (*V, error)
 
 	// GetAll streams present entries for the supplied keys in unspecified order.
@@ -114,6 +114,9 @@ type NamedMap[K comparable, V any] interface {
 	// Check each [StreamedEntry].Err before using the entry. A terminal error
 	// can follow valid rows. Failed batches do not populate the near cache.
 	GetAll(ctx context.Context, keys []K) <-chan *StreamedEntry[K, V]
+
+	// Lookup reports presence in the same read. A mapped null returns (nil, true, nil).
+	Lookup(ctx context.Context, key K) (*V, bool, error)
 
 	// GetOrDefault will return the value mapped to the specified key,
 	// or if there is no mapping, it will return the specified default.

@@ -1200,8 +1200,11 @@ defaults are never cached.
 
 POF uses the session's registered types and canonical key rules. For example,
 int32(1) and int64(1) address distinct Java keys. GetAll rejects duplicate POF
-keys even on a fully local read. A typed POF null returns nil from GetOrDefault
-and is never admitted. With pof.RawValue the same null is a present, cacheable
+keys even on a fully local read. Lookup distinguishes a mapped null (nil, true)
+from a miss (nil, false) in a single read. In both JSON and POF, GetOrDefault
+returns nil for a mapped null and only uses the default on a miss. Older JSON
+handles returned the default for either. Typed nulls are never admitted to
+the near cache. With pof.RawValue the same null is a present, cacheable
 frame. Composite values are decoded separately for each hit.
 
 To manage the amount of memory used by the near cache, the following options are supported when creating one:

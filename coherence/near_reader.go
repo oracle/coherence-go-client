@@ -182,13 +182,18 @@ func (r *NearReader[K, V]) readError(ctx context.Context, err error) error {
 
 // Get returns nil for absence or a typed null.
 func (r *NearReader[K, V]) Get(ctx context.Context, key K) (*V, error) {
-	return r.get(ctx, key, nil)
+	v, _, err := r.Lookup(ctx, key)
+	return v, err
 }
 
 // GetOrDefault returns def only for an absent mapping. A typed null yields
 // nil. A caller's default is never shared with another reader or cached.
 func (r *NearReader[K, V]) GetOrDefault(ctx context.Context, key K, def V) (*V, error) {
-	return r.get(ctx, key, &def)
+	v, found, err := r.Lookup(ctx, key)
+	if err == nil && !found {
+		return &def, nil
+	}
+	return v, err
 }
 
 // Each interested caller has its own context. Only the last departure
@@ -203,20 +208,22 @@ type readerLoad struct {
 	err     error
 }
 
-func (r *NearReader[K, V]) get(parent context.Context, key K, def *V) (*V, error) {
+// Lookup returns the value and presence from one read. A typed null is
+// present with a nil value. Encoded readers return its original frame.
+func (r *NearReader[K, V]) Lookup(parent context.Context, key K) (*V, bool, error) {
 	ctx, cancel := r.readContext(parent)
 	defer cancel()
 	if err := r.readError(ctx, nil); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	bc := r.client
 	stream := bc.nearGeneration()
 	if err := r.readError(ctx, bc.ensureClientConnectionContext(ctx)); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	data, err := bc.keySerializer.Serialize(key)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if !bc.stableNearKey(key) {
 		stream = nil
@@ -225,20 +232,20 @@ func (r *NearReader[K, V]) get(parent context.Context, key K, def *V) (*V, error
 	if hit != nil {
 		bc.nearCache.registerHit()
 		if err = r.readError(ctx, nil); err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return hit, nil
+		return hit, true, nil
 	}
 	if fill == nil {
 		r.stats.bypasses.Add(1)
 		result, err := bc.getRemote(ctx, data)
 		if err = r.readError(ctx, err); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if !result.Present {
-			return def, nil
+			return nil, false, nil
 		}
-		return bc.valueSerializer.Deserialize(result.Value)
+		return bc.decodeLookup(result.Value)
 	}
 	bc.nearCache.registerMiss()
 	load := fill.load
@@ -258,19 +265,27 @@ func (r *NearReader[K, V]) get(parent context.Context, key K, def *V) (*V, error
 			load.cancel()
 		}
 		l.Unlock()
-		return nil, r.readError(ctx, context.Cause(ctx))
+		return nil, false, r.readError(ctx, context.Cause(ctx))
 	case <-load.done:
 		if err = r.readError(ctx, load.err); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if !load.present {
-			return def, nil
+			return nil, false, nil
 		}
 		if owner {
-			return fill.value, nil
+			return fill.value, true, nil
 		}
-		return bc.valueSerializer.Deserialize(fill.frame)
+		return bc.decodeLookup(fill.frame)
 	}
+}
+
+func (bc *baseClient[K, V]) decodeLookup(frame []byte) (*V, bool, error) {
+	v, err := bc.valueSerializer.Deserialize(frame)
+	if err != nil {
+		return nil, false, err
+	}
+	return v, true, nil
 }
 
 func (bc *baseClient[K, V]) loadNear(key K, data []byte, fill *nearFill[V]) {

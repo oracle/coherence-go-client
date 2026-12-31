@@ -158,7 +158,13 @@ func TestNearFillOverlap(t *testing.T) {
 	cache.Clear()
 
 	for _, miss := range []*pb.OptionalValue{{}, {Present: true, Value: []byte("\x15null")}} {
-		done := begin(t.Context(), "default")
+		done := runListenerOp(func() error {
+			v, err := m.GetOrDefault(t.Context(), 0, "default")
+			if err == nil && ((miss.Present && v != nil) || (!miss.Present && (v == nil || *v != "default"))) {
+				return errors.New("wrong default for presence")
+			}
+			return err
+		})
 		receiveListener(t, rpc.gets) <- miss
 		requireListenerSuccess(t, done)
 		if cache.Size() != 0 {
@@ -386,6 +392,22 @@ func TestNearFillAfterAcknowledgement(t *testing.T) {
 	bc.finishNear(t.Context(), key, f, true)
 	if bc.nearCache.Size() != 0 {
 		t.Fatal("missed event before callback worker resumed")
+	}
+	noNearFills(t, m)
+}
+
+func TestLookupFrame(t *testing.T) {
+	m, rpc, _ := nearTestMap(t)
+	for _, frame := range [][]byte{nil, []byte("bad"), []byte("\x15null")} {
+		done := runListenerOp(func() error {
+			v, present, err := m.Lookup(t.Context(), 0)
+			if v != nil || present != (err == nil) || present != (len(frame) == 5) {
+				return errors.New("missing or malformed frame treated as a mapping")
+			}
+			return nil
+		})
+		receiveListener(t, rpc.gets) <- &pb.OptionalValue{Present: true, Value: frame}
+		requireListenerSuccess(t, done)
 	}
 	noNearFills(t, m)
 }
