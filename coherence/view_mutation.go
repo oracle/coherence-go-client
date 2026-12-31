@@ -124,7 +124,7 @@ func (w *WritableQueryCache[K, V]) applyPut(ctx context.Context, key, payload []
 		_, err := bc.putFrame(ctx, key, payload, ttl)
 		return err == nil, err
 	}
-	reply, err := invokePrepared[K, V, []any](ctx, bc, key, payload)
+	reply, err := invokePrepared[K, V, []any](ctx, bc, key, preparedProcessor{frame: payload})
 	if err != nil {
 		return false, err
 	}
@@ -152,7 +152,7 @@ func InvokeViewFilter[K comparable, V, R any](ctx context.Context, w *WritableQu
 		return nil, err
 	}
 	guarded := processors.Conditional(filters.And(filters.Present(), scope), p)
-	agent, err := bc.session.serializeControl(guarded)
+	agent, err := bc.session.serializeProcessor(guarded)
 	if err != nil {
 		return nil, err
 	}

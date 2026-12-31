@@ -111,17 +111,23 @@ func TestJavaProcessors(t *testing.T) {
 			}
 			checkUnsupportedProcessors(t, ctx, m)
 			for name, proc := range cases {
-				// Use the same heterogeneous reply for every control to check result
-				// routing independently from the request field under test.
+				// Keep the heterogeneous Java vector for opaque results. The two
+				// steps in the composite require exactly two results.
+				reply := frames["results"]
 				want := []any{int32(1), int64(2), nil, false}
+				if name == "composite" {
+					rejectExtraResults(t, ctx, m, proxy, proc, frames)
+					reply = []byte{0x15, 0x57, 2, 0x42, 2, 0x64}
+					want = []any{int64(2), nil}
+				}
 				proxy.controls <- frames[name]
-				proxy.invokes <- scriptedInvoke{projection: frames["results"]}
+				proxy.invokes <- scriptedInvoke{projection: reply}
 				result, err := coherence.Invoke[string, int64, []any](ctx, m, "a", proc)
 				if err != nil || result == nil || !reflect.DeepEqual(*result, want) {
 					t.Fatalf("%s single: %v, %v", name, result, err)
 				}
 				proxy.controls <- frames[name]
-				proxy.invokes <- scriptedInvoke{projection: frames["results"]}
+				proxy.invokes <- scriptedInvoke{projection: reply}
 				ch := coherence.InvokeAllKeys[string, int64, []any](ctx, m, []string{"a"}, proc)
 				row := <-ch
 				if row == nil || row.Err != nil || row.Key != "a" || !reflect.DeepEqual(row.Value, want) || <-ch != nil {
@@ -145,6 +151,27 @@ func TestJavaProcessors(t *testing.T) {
 				t.Fatalf("post-error touch: %v %v", v, err)
 			}
 		})
+	}
+}
+
+// The fixed Java sample has four results. It is well-formed POF but does
+// not match the two-child request. Neither API may publish the extra rows.
+func rejectExtraResults(t *testing.T, ctx context.Context, m coherence.NamedMap[string, int64], proxy *restartProxy, proc p.Processor, frames map[string][]byte) {
+	t.Helper()
+	prepare := func() {
+		proxy.controls <- frames["composite"]
+		proxy.invokes <- scriptedInvoke{projection: frames["results"]}
+	}
+	prepare()
+	result, err := coherence.Invoke[string, int64, []any](ctx, m, "a", proc)
+	if result != nil || err == nil || !strings.Contains(err.Error(), "expected 2 processor results, got 4") {
+		t.Fatalf("unexpected single result or error: %v, %v", result, err)
+	}
+	prepare()
+	ch := coherence.InvokeAllKeys[string, int64, []any](ctx, m, []string{"a"}, proc)
+	row := <-ch
+	if row == nil || row.Err == nil || !strings.Contains(row.Err.Error(), "expected 2 processor results, got 4") || row.Value != nil || <-ch != nil {
+		t.Fatalf("unexpected bulk result or error: %+v", row)
 	}
 }
 

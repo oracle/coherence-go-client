@@ -137,7 +137,7 @@ func InvokeViewKeys[K comparable, V, R any](ctx context.Context, w *WritableQuer
 		return nil, err
 	}
 	guard := processors.Conditional(filters.And(filters.Present(), c.predicate), p)
-	agent, err := bc.session.serializeControl(guard)
+	agent, err := bc.session.serializeProcessor(guard)
 	if err != nil {
 		return nil, err
 	}
