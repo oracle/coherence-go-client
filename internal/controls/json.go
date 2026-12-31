@@ -126,6 +126,9 @@ func (b *controlBudget) check(raw []byte, kind string, depth int) error {
 		return errors.New("JSON control requires @class")
 	}
 	name = strings.TrimPrefix(name, "util.")
+	if err := checkWriteOperands(name, fields); err != nil {
+		return err
+	}
 	// An application filter may emit a built-in event class. Only an
 	// event subscription or its transformer can evaluate one.
 	switch name {
