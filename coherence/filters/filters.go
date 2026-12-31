@@ -238,7 +238,12 @@ type allFilter struct {
 }
 
 // All returns a Filter that is the logical "and" of all the specified filters.
+// With no children All matches every entry, including for bulk mutations.
+// Use Never when an empty application selection must match nothing.
 func All(filters ...Filter) Filter {
+	if len(filters) == 0 {
+		return Always()
+	}
 	af := &allFilter{}
 	af.arrayOfFilters = newArrayOfFiltersHolder(allFilterType, filters, af)
 
@@ -286,11 +291,15 @@ type anyFilter struct {
 	*arrayOfFilters
 }
 
-// Any Filter returns the logical "or" of a filter array.
+// Any returns the logical "or" of a filter array.
+// With no children Any matches no entries.
 // When evaluating the composed filter, if any of the specified filters
 // evaluates to true, then the other filters are not evaluated.
 // The returned filter can be used for further composition.
 func Any(filters ...Filter) Filter {
+	if len(filters) == 0 {
+		return Never()
+	}
 	af := &anyFilter{}
 	af.arrayOfFilters = newArrayOfFiltersHolder(anyFilterType, filters, af)
 

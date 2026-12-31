@@ -384,3 +384,13 @@ reject references. See [the Java examples](../test/pof/README.md#references-betw
 
 See [Remote locks and InvocationService](extend-services.md) for the C++ and
 .NET behavior, available gRPC operations and migration choices.
+
+## Empty logical filters
+
+With zero children, `filters.All()` matches **every entry** and
+`filters.Any()` matches none. This also applies to a slice expanded as
+`filters.All(parts...)` when the slice is nil. Earlier JSON requests could
+fail at the service for either empty group. Check the length before a
+bulk mutation if an empty list should leave the cache unchanged. Use
+`filters.Never()` to select nothing explicitly. An empty key selection
+on `InvokeAllKeys` still selects nothing.
