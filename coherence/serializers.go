@@ -14,6 +14,7 @@ import (
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
+	"github.com/oracle/coherence-go-client/v2/internal/controls"
 	"github.com/oracle/coherence-go-client/v2/internal/jsonresult"
 )
 
@@ -72,6 +73,24 @@ func (s *Session) serializeControl(value any) ([]byte, error) {
 		return nil, s.queryOnlyError()
 	}
 	return s.encodeControl(value)
+}
+
+func (s *Session) serializeIndexExtractor(extractor any) ([]byte, error) {
+	// The POF codec already rejects unsupported and missing nested controls.
+	if s.sessOpts.Format == "pof" {
+		return s.serializeControl(extractor)
+	}
+	if controls.Missing(extractor) {
+		return nil, errors.New("index requires an extractor")
+	}
+	raw, err := s.serializeControl(extractor)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) <= 1 || string(raw[1:]) == "null" {
+		return nil, errors.New("index extractor encoded as null")
+	}
+	return raw, nil
 }
 
 func (s *Session) encodeControl(value any) ([]byte, error) {
