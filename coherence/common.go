@@ -853,10 +853,18 @@ func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClien
 		return aggregators.DecodeSelectedPOFResult(aggr, bc.session.pofCodec, result.Value, allowed)
 	}
 	decoded, err := decodeJSON[R](result.Value, true)
-	if err != nil || decoded == nil {
+	if err != nil {
 		return nil, err
 	}
-	if err = aggregators.ValidateSelectedJSONResult(aggr, result.Value[1:], *decoded, allowed); err != nil {
+	var value any
+	if decoded != nil {
+		value = *decoded
+	}
+	raw := result.Value
+	if len(raw) > 0 {
+		raw = raw[1:]
+	}
+	if err = aggregators.ValidateSelectedJSONResult(aggr, raw, value, allowed); err != nil {
 		return nil, err
 	}
 	return decoded, nil
