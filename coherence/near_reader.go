@@ -51,8 +51,13 @@ type NearReader[K comparable, V any] struct {
 
 // NewNearReader opens a typed reader on a map or cache. The default is
 // 1,000 entries with a one-minute local TTL. Explicit options must specify
-// ListenAllInvalidate, ListenPresent or ListenAuto and an entry or byte limit. The context
-// bounds opening and listener acknowledgement only.
+// an entry or byte limit and ListenAllInvalidate, ListenPresent, ListenAuto
+// or ListenNone. The context bounds opening and listener acknowledgement only.
+//
+// ListenNone is for immutable or versioned keys. It requires a local TTL
+// of at least 256 ms, measured from fill reservation. A reader can serve
+// stale data after a peer write, deletion or server expiry until this local
+// deadline. Writes through the same session still fence reader fills.
 func NewNearReader[K comparable, V any](ctx context.Context, source NamedMap[K, V], options ...NearCacheOptions) (*NearReader[K, V], error) {
 	return openNearReader[K, V, V](ctx, source, false, options)
 }
@@ -83,9 +88,9 @@ func openNearReader[K comparable, V, R any](ctx context.Context, source NamedMap
 		opt = options[0]
 	}
 	if opt.InvalidationStrategy == ListenAll {
-		return nil, errors.New("near readers require an invalidating strategy")
+		return nil, errors.New("near readers do not support ListenAll")
 	}
-	if err := ensureNearCacheOptions(&opt); err != nil {
+	if err := validateNearCache(&opt, true); err != nil {
 		return nil, err
 	}
 
@@ -104,23 +109,25 @@ func openNearReader[K comparable, V, R any](ctx context.Context, source NamedMap
 		evict:  func(k K) { cache.evict(k) },
 		retire: func() { bc.released.Store(true); cancel(); cache.disable() }}
 	cache.reader = member
-	listener := &readerListener[K, V]{NewMapListener[K, V]().OnAny(func(e MapEvent[K, V]) {
-		key, err := e.Key()
-		if err != nil || key == nil || !reflect.ValueOf(*key).Comparable() {
-			cache.disable()
-			return
+	if opt.InvalidationStrategy != ListenNone {
+		listener := &readerListener[K, V]{NewMapListener[K, V]().OnAny(func(e MapEvent[K, V]) {
+			key, err := e.Key()
+			if err != nil || key == nil || !reflect.ValueOf(*key).Comparable() {
+				cache.disable()
+				return
+			}
+			cache.evict(*key)
+		})}
+		listener.SetSynchronous()
+		if opt.InvalidationStrategy.present() {
+			cache.present = owner.presentKeys(listener)
+		} else {
+			if err := owner.changeListener(ctx, listener, nil, nil, addLite); err != nil {
+				cancel()
+				return nil, err
+			}
+			reader.detach = func() { owner.detachReader(listener) }
 		}
-		cache.evict(*key)
-	})}
-	listener.SetSynchronous()
-	if opt.InvalidationStrategy.present() {
-		cache.present = owner.presentKeys(listener)
-	} else {
-		if err := owner.changeListener(ctx, listener, nil, nil, addLite); err != nil {
-			cancel()
-			return nil, err
-		}
-		reader.detach = func() { owner.detachReader(listener) }
 	}
 	g.mu.Lock()
 	if g.members == nil {

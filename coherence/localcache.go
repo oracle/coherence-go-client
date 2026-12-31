@@ -167,6 +167,14 @@ func (l *localCacheImpl[K, V]) PutWithExpiry(key K, value V, ttl time.Duration) 
 }
 
 func (l *localCacheImpl[K, V]) putLocked(key K, value *V, frame []byte, keySize int, ttl time.Duration) *localCacheEntry[K, V] {
+	var deadline time.Time
+	if ttl > 0 {
+		deadline = time.Now().Add(ttl)
+	}
+	return l.putUntilLocked(key, value, frame, keySize, deadline)
+}
+
+func (l *localCacheImpl[K, V]) putUntilLocked(key K, value *V, frame []byte, keySize int, deadline time.Time) *localCacheEntry[K, V] {
 	delete(l.fills, key)
 	if l.disabled {
 		return nil
@@ -193,8 +201,8 @@ func (l *localCacheImpl[K, V]) putLocked(key K, value *V, frame []byte, keySize 
 	} else {
 		entry.frame = bytes.Clone(frame)
 	}
-	if ttl > 0 {
-		entry.expiresAt = time.Now().Add(ttl)
+	if !deadline.IsZero() {
+		entry.expiresAt = deadline
 		heap.Push(&l.expiries, entry)
 		l.scheduleExpiry()
 	}

@@ -1753,7 +1753,10 @@ The default is 1,000 entries with a one-minute local TTL. An explicit
 `NearCacheOptions` replaces those defaults. Use `ListenAllInvalidate`,
 `ListenPresent` or `ListenAuto` and one positive limit, either `HighUnits` or `HighUnitsMemory`. The
 byte limit counts serialized key and value bytes. A zero TTL disables
-local expiry. Hits update recency without extending the TTL.
+local expiry for those invalidating strategies. Hits update recency without
+extending the TTL. For immutable keys, [ListenNone](../../docs/near-and-trigger-lifecycle.md#listener-free-caching)
+requires a positive TTL and one capacity limit. Peer updates and expiry
+can be invisible until the local deadline.
 
 `GetOrDefault` uses the default only for an absent key. A typed null
 returns nil and stays uncached. An encoded reader can retain a stored
@@ -1818,7 +1821,7 @@ with projections. The front stores owned frames and decodes on each hit
 outside the listener lock. An invalid frame, omitted value, oversized
 replacement or delete evicts the old entry. A subsequent type mismatch
 discards the resident and reads from the service. Independent near readers
-continue to use invalidation.
+default to invalidation.
 
 The listener is acknowledged before the handle is returned. With
 `ListenAllInvalidate`, a change
