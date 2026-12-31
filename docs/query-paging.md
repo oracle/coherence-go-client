@@ -122,3 +122,7 @@ Restricted value queries request entries and discard keys after validation.
 This keeps distinct entries with equal values or mapped nulls. The client
 tracks only the requested identities. Ordinary unrestricted queries and
 v0 partition de-duplication keep their existing behavior.
+
+The [filtered continuation proposal](filtered-continuation-proposal.md)
+records the upstream response-state, ordering and lifecycle contracts needed
+before adding anchored navigation. It does not change these supported APIs.
