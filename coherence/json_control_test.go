@@ -42,8 +42,12 @@ func TestFinalJSONControls(t *testing.T) {
 	s, _ := scriptedSession(t, "v0", false, nil)
 	guard := encodedGuard{data: "null"}
 	step := encodedStep{p.Nop()}
+	event := encodedGuard{data: `{"@class":"util.filter.MapEventFilter","mask":1,"filter":{"@class":"util.filter.AlwaysFilter"}}`}
+
 	property := encodedProperty{e.Identity[int32]()}
 	for _, op := range []any{
+		event, f.Not(event), p.ConditionalPut(event, 1), f.NewEventFilterFromFilter(guard), f.NewEventFilterFromFilter(event),
+		a.GroupByWhen(e.Identity[int32](), a.Count(), guard),
 		guard, step, p.ConditionalPut(guard, 1), p.ConditionalRemove(guard), p.Priority(0, 0, 0, p.Nop().When(guard)),
 		p.ConditionalPut(f.Always(), 42).AndThen(step), p.Conditional(f.Always(), step), f.Equal[int32](property, 1),
 		f.Not(guard), f.All(f.Never(), guard), a.Composite(a.Count(), a.Min[int32](property)), f.Priority(0, 0, 0, guard),
@@ -59,9 +63,14 @@ func TestFinalJSONControls(t *testing.T) {
 	custom := encodedGuard{calls: &calls, data: `{"@class":"example.Custom","filter":null}`}
 	for _, op := range []any{p.ConditionalPut(custom, false), p.ConditionalPut[any](f.Always(), nil),
 		p.ConditionalPut(f.Always(), json.RawMessage(`{"@class":"processor.ConditionalPut","filter":null}`)),
-		p.ConditionalPut(f.Always(), 0), f.All(), f.Any(), a.Composite(a.Count(), a.Min(e.Identity[int32]())), e.Safe[int32](true)} {
+		p.ConditionalPut(f.Always(), 0), f.All(), f.Any(), a.GroupBy(e.Identity[int32](), a.Count()), a.Composite(a.Count(), a.Min(e.Identity[int32]())), e.Safe[int32](true)} {
 		if _, err := s.serializeControl(op); err != nil {
 			t.Errorf("%T: %v", op, err)
+		}
+	}
+	for _, eventRoot := range []any{f.NewEventFilterFromMask(f.MaskAll), f.CacheEvent(f.MaskAll, nil, f.Natural), f.ValueChange(e.Identity[int32]()), newProjectionFilter(f.Always(), e.Identity[int32]())} {
+		if _, err := s.encodeControl(eventRoot); err != nil {
+			t.Errorf("listener %T: %v", eventRoot, err)
 		}
 	}
 	if calls != 1 {

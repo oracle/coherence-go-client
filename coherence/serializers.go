@@ -14,6 +14,7 @@ import (
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
+	"github.com/oracle/coherence-go-client/v2/coherence/processors"
 	"github.com/oracle/coherence-go-client/v2/internal/controls"
 	"github.com/oracle/coherence-go-client/v2/internal/jsonresult"
 )
@@ -93,6 +94,22 @@ func (s *Session) serializeIndexExtractor(extractor any) ([]byte, error) {
 	return raw, nil
 }
 
+func jsonControlRole(value any) string {
+	switch v := value.(type) {
+	case *filters.MapEventFilter, filters.MapEventFilter, *projectionFilter:
+		return "event"
+	case filters.Filter:
+		if filters.IsEventSelector(v) {
+			return "event"
+		}
+		return "filter"
+	case processors.Processor:
+		return "processor"
+	default:
+		return ""
+	}
+}
+
 func (s *Session) encodeControl(value any) ([]byte, error) {
 	if s.sessOpts.Format == "pof" {
 		return s.pofCodec.MarshalControl(value)
@@ -104,7 +121,7 @@ func (s *Session) encodeControl(value any) ([]byte, error) {
 		if len(frame) < 2 || frame[0] != jsonSerializationPrefix {
 			return nil, errors.New("invalid JSON control frame")
 		}
-		if err = controls.ValidateJSON(frame[1:]); err != nil {
+		if err = controls.ValidateJSON(frame[1:], jsonControlRole(value)); err != nil {
 			return nil, err
 		}
 	}

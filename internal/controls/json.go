@@ -83,9 +83,9 @@ var arrayChildren = map[string]childArray{
 
 // ValidateJSON checks the exact control document after application marshalers
 // have run. It never marshals a control again or decodes application values.
-func ValidateJSON(data []byte) error {
+func ValidateJSON(data []byte, role string) error {
 	b := controlBudget(65536)
-	return b.check(data, "", 0)
+	return b.check(data, role, 0)
 }
 
 type controlBudget int
@@ -126,6 +126,17 @@ func (b *controlBudget) check(raw []byte, kind string, depth int) error {
 		return errors.New("JSON control requires @class")
 	}
 	name = strings.TrimPrefix(name, "util.")
+	// An application filter may emit a built-in event class. Only an
+	// event subscription or its transformer can evaluate one.
+	switch name {
+	case "filter.MapEventFilter", "filter.CacheEventFilter", "filter.MapEventTransformerFilter", "filter.ValueChangeEventFilter":
+		if kind != "event" {
+			return fmt.Errorf("%s requires an event subscription", name)
+		}
+	}
+	if kind == "event" {
+		kind = "filter"
+	}
 	category, _, _ := strings.Cut(name, ".")
 	if name == "NullEntryProcessor" {
 		category = "processor"
@@ -137,13 +148,19 @@ func (b *controlBudget) check(raw []byte, kind string, depth int) error {
 		}
 	}
 	for _, field := range requiredChildren[name] {
-		if err := b.check(fields[field], field, depth+1); err != nil {
+		role := field
+		if name == "filter.MapEventTransformerFilter" && field == "filter" {
+			role = "event"
+		}
+		if err := b.check(fields[field], role, depth+1); err != nil {
 			return fmt.Errorf("%s.%s: %w", name, field, err)
 		}
 	}
 	switch name {
 	case "filter.MapEventFilter", "filter.CacheEventFilter", "aggregator.GroupAggregator":
-		if v := fields["filter"]; v != nil && !bytes.Equal(v, []byte("null")) {
+		// Optional filters are omitted. A supplied filter that encodes
+		// as null must never silently widen the selection.
+		if v := fields["filter"]; v != nil {
 			return b.check(v, "filter", depth+1)
 		}
 	}
