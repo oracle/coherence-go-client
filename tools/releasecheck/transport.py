@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shutil
 import signal
@@ -89,21 +90,22 @@ def server(out):
 
 
 def ports():
-    # The cluster needs both UDP and TCP. Keep the three reservations
-    # disjoint until just before the JVM starts.
+    # Stay below the usual Linux and macOS ephemeral ranges so an outbound
+    # connection is less likely to take a port while Java starts. The
+    # cluster needs UDP and TCP on the same port.
     for _ in range(20):
         with socket.socket() as cluster, socket.socket(type=socket.SOCK_DGRAM) as udp, \
                 socket.socket() as grpc, socket.socket() as extend:
-            cluster.bind((LOOPBACK, 0))
+            ports = random.sample(range(15000, 32000), 3)
             try:
+                for sock, port in zip((cluster, grpc, extend), ports):
+                    sock.bind((LOOPBACK, port))
                 udp.bind(cluster.getsockname())
             except OSError as exc:
                 if exc.errno != errno.EADDRINUSE:
                     raise
                 continue
-            grpc.bind((LOOPBACK, 0))
-            extend.bind((LOOPBACK, 0))
-            return [s.getsockname()[1] for s in (cluster, grpc, extend)]
+            return ports
     raise RuntimeError("cannot reserve a TCP/UDP cluster port")
 
 
