@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -92,6 +92,12 @@ func (m *streamManagerV1) streamResponses(ctx context.Context, req *cacheRequest
 }
 
 func (bc *baseClient[K, V]) queryEntries(ctx context.Context, filter, comparator []byte, emit func([]byte, []byte) error) error {
+	if bc.extend != nil {
+		if len(comparator) != 0 {
+			return ErrUnsupportedOperation
+		}
+		return extendError(bc.extend.Query(ctx, filter, emit))
+	}
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
@@ -185,7 +191,7 @@ func ReconcileRows[K comparable, V any](ctx context.Context, source NamedMap[K, 
 
 // The one-shot and generation-fenced APIs share validation and staging.
 func (bc *baseClient[K, V]) reconcileRows(ctx context.Context, predicate *viewPredicate, plan *repairPlan[K]) ([]Entry[K, *V], error) {
-	if err := bc.ensureClientConnectionContext(ctx); err != nil {
+	if err := bc.ensureEntryConnection(ctx); err != nil {
 		return nil, err
 	}
 	values := make(map[string]*V, len(plan.order))

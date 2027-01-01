@@ -197,13 +197,16 @@ func TestTransportExtendUnsupported(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, opt := range []func(*CacheOptions){WithExpiry(time.Second), WithNearCache(&NearCacheOptions{HighUnits: 20})} {
+	for _, opt := range []func(*CacheOptions){WithNearCache(&NearCacheOptions{HighUnits: 20})} {
 		if c, e := GetNamedCache[string, int32](s, "test", opt); c != nil || !errors.Is(e, ErrUnsupportedOperation) {
 			t.Errorf("unsupported cache options: %v", e)
 		}
 	}
 	if m, e := GetNamedMap[string, int32](s, "  "); m != nil || e == nil {
 		t.Fatal("blank name accepted")
+	}
+	if m, e := GetNamedMap[string, int32](s, "test", WithExpiry(time.Second)); m != nil || e == nil {
+		t.Fatal("accepted default expiry on map")
 	}
 	if _, err = s.GetCacheServiceInfo(); !errors.Is(err, ErrUnsupportedOperation) {
 		t.Fatal("reported gRPC v0 expiry support")

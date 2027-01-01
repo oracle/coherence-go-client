@@ -150,6 +150,12 @@ func (s *Session) acquire(ctx context.Context) error {
 func (s *Session) unlock() { <-s.gate }
 
 func (s *Session) exchange(ctx context.Context, m message, ch, kind, version int64, key []byte, mutation bool) (reply, error) {
+	return s.exchangeWith(ctx, m, kind, mutation, func(frame []byte) (reply, error) {
+		return decodeResponse(frame, ch, kind, version, s.next, key, s.ns, s.redirected)
+	})
+}
+
+func (s *Session) exchangeWith(ctx context.Context, m message, kind int64, mutation bool, decodeFrame func([]byte) (reply, error)) (reply, error) {
 	b, err := m.frame()
 	if err != nil {
 		return reply{}, err
@@ -190,7 +196,7 @@ func (s *Session) exchange(ctx context.Context, m message, ch, kind, version int
 		var frame []byte
 		frame, err = s.readFrame()
 		if err == nil {
-			result, err = decodeResponse(frame, ch, kind, version, s.next, key, s.ns, s.redirected)
+			result, err = decodeFrame(frame)
 		}
 	}
 	if err == nil {
@@ -312,6 +318,9 @@ func (c *Cache) Remove(ctx context.Context, key []byte) ([]byte, error) {
 }
 
 func (c *Cache) call(ctx context.Context, op int64, k, v []byte) (reply, error) {
+	return c.callTTL(ctx, op, k, v, 0)
+}
+func (c *Cache) callTTL(ctx context.Context, op int64, k, v []byte, ttl int64) (reply, error) {
 	s := c.session
 	if err := s.acquire(ctx); err != nil {
 		return reply{}, err
@@ -342,7 +351,10 @@ func (c *Cache) call(ctx context.Context, op int64, k, v []byte) (reply, error) 
 			if err := m.field(2, pof.Binary(v)); err != nil {
 				return reply{}, err
 			}
-			m.ints(4, pofTrue) // ReturnRequired, default expiry
+			if ttl != 0 {
+				m.ints(3, pofInt64, ttl)
+			}
+			m.ints(4, pofTrue) // ReturnRequired
 		} else {
 			m.ints(2, pofTrue) // Remove.ReturnRequired
 		}

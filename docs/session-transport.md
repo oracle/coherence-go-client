@@ -47,8 +47,8 @@ In an application, reuse the session and cache across calls. For local
 plaintext connections, use a numeric loopback address with a nonzero port.
 Extend ignores the gRPC address and TLS environment variables. Use
 `WithPOFRegistry` to register user types before opening the session. The
-session takes a snapshot of those registrations. Use ordinary lossless
-POF keys without custom key association or partition routing.
+session takes a snapshot of those registrations. Use lossless POF keys and agree on
+[association rules](#keys-and-bulk-writes) with all writers.
 
 ## Discover a proxy and verify its identity
 
@@ -119,10 +119,14 @@ storage-owner eligibility or deployment-specific fixes. The gRPC diagnostic
 | --- | --- |
 | `GetNamedMap`, `GetNamedCache` | One shared handle per exact nonblank name and key/value type pair. A conflicting type fails until release. |
 | `Get`, `Lookup`, `GetOrDefault`, `ContainsKey` | One singleton GetAll request. Only absence selects the default. |
-| `Put`, `PutWithExpiry` with zero expiry, `Remove` | Return the previous value from the same request. |
+| `Put`, `PutWithExpiry`, `Remove` | Return the previous value from the same request. |
+| `Size`, `IsEmpty`, `Clear`, `ContainsEntry`, `ContainsValue` | Supported. Clear preserves the cache. |
+| `GetAll`, `PutAll`, `PutAllWithExpiry` | Bulk access with serialized key validation. |
+| `PutIfAbsent`, `PutIfAbsentWithExpiry`, `Replace`, `ReplaceMapping`, `RemoveMapping` | Server-side, single-entry operations. |
+| Typed processors, one-shot aggregators, indexes and queries | Supported within the POF and traversal limits below. |
 | `Release` | Retires every alias and emits a local release event. Reacquisition leaves stored data intact. A stale release cannot retire a replacement. |
 | `Close` | Closes this session only. Other sessions keep their own handles and connections. |
-| Other remote operations | Unsupported, including size and readiness checks, nonzero expiry, bulk calls, queries, processors, indexes, aggregates, map event subscriptions, near caches, destroy, queues and topics. |
+| Other remote operations | Unsupported, including readiness (v11), continuous aggregation (v13), event subscriptions, near caches, truncate, destroy, queues and topics. |
 
 For a typed value, `Lookup` returns `nil, false, nil` for absence,
 `nil, true, nil` for mapped null, and a non-nil pointer for zero.
@@ -132,10 +136,97 @@ through the method error or result stream. Lifecycle listeners can observe
 local release. Remote lifecycle notifications are outside this profile.
 
 The legacy method `cache.InvokeAll` on session-created handles now
-returns a stream error on both providers. On gRPC use the typed package
-functions `coherence.InvokeAll`, `coherence.InvokeAllKeys` or
-`coherence.InvokeAllFilter`. They preserve the explicit result type and
-selection. Extend does not support entry processors in this profile.
+returns a stream error on both providers. Use the typed package functions instead.
+
+## Native Extend cache operations
+
+Use the same typed filters, extractors, processors and one-shot aggregators
+as on a POF gRPC session. The adapter encodes protocol objects separately
+from cache data. It negotiates NamedCache 10 and uses the POF types
+registered on the proxy and storage members. The interoperability tests
+use matching POF storage and a stock CE 26.10 POF proxy. Other serializer
+combinations have no qualification here.
+
+```go
+func total(ctx context.Context, session *coherence.Session) (*int64, error) {
+    balances, err := coherence.GetNamedCache[string, int64](session, "balances")
+    if err != nil {
+        return nil, err
+    }
+    amount := extractors.Identity[int64]()
+    return coherence.AggregateFilter(ctx, balances,
+        filters.Greater(amount, int64(0)), aggregators.LongSum(amount))
+}
+```
+
+The example uses `context` and the `coherence`, `coherence/extractors`,
+`coherence/filters` and `coherence/aggregators` packages in this module.
+
+### Keys and bulk writes
+
+Extend adds an integer partition decoration to each key sent as a Binary.
+For co-location, implement `coherence.KeyAssociation` on the value type
+of a registered fixed-schema key. For example, a key with fields
+`Tenant string` and `ID int64` could define the following method.
+
+```go
+func (k OrderKey) GetAssociatedKey() any { return k.Tenant }
+```
+
+Return a stable POF key of the same type and value as the Java association.
+A nil association uses the full key. The routing hash uses the associated
+bytes. Membership and duplicate checks use the original full key with only
+the routing decoration removed. Keep exact POF widths across writers.
+`pof.BinaryKey` and `pof.Binary` carry application bytes, including any
+leading bytes that resemble a transport header.
+
+`GetAll` omits missing entries. A stored null still produces a row.
+Use `Lookup`, `ReconcileRows` or a nullable result when a zero and a null
+must be distinguished. Bulk writes capture the original pairs and encode
+all keys before encoding values. This is a shallow snapshot. Avoid modifying
+referenced data during a call. Each batch can partially succeed.
+After an error, reconcile before deciding which keys still need a write.
+
+### Conditions and expiry
+
+`PutIfAbsent` follows Java Map semantics. It can replace a mapped null.
+An operation that inserts only when the key is missing needs a presence
+predicate instead. `ReplaceMapping` and `RemoveMapping` require a present
+entry and compare using server equality. Each condition and mutation runs
+in one entry processor invocation. `ContainsEntry` compares the returned
+Binary with the serialized expected value in a single lookup.
+
+Use whole milliseconds through 2147483647, zero for the server default
+or `coherence.ExpiryNever`. A single Put rounds a positive duration below
+one millisecond up to one millisecond. `WithExpiry` supplies a default for
+`NamedCache.Put` alone. Use `PutAllWithExpiry` and
+`PutIfAbsentWithExpiry` for explicit batch and conditional TTLs.
+These use stock processors on Extend. The separate gRPC v1 deployment
+checks and `WithVerifiedV1Expiry` remain specific to gRPC.
+
+### Query and processor results
+
+Use the typed package functions `Invoke`, `InvokeAllKeys`, `InvokeAllFilter`
+and `InvokeAll`. A processor can omit rows or return null. Check every
+stream error, including after receiving rows. If a later page fails, earlier
+results remain visible and mutations may have taken effect. Cancel the
+context when leaving a channel early. Breaking an iterator cancels its work.
+
+`StreamEntries`, `StreamKeys`, `StreamValues`, the cache collection methods
+and `PagedEntries`, `PagedKeys`, `PagedValues` use entry responses to keep
+each key attached until validation. The proxy can split a query or filtered
+invocation across several replies. Go returns the opaque partial-response
+cookie to that same channel and stops on a repeated cookie, a duplicate
+key, a lost connection or a terminal error. A traversal has one deadline,
+a 16 MiB frame limit, and maximums of 4,096 replies, 128 MiB of reply bodies,
+1,048,576 rows and 64 KiB per cookie.
+
+Use `QueryEntriesBy` or `QueryEntriesOrdered` with explicit row and byte
+limits for local ordering after a complete read. `ReconcileRows` preserves
+first-request order. These reads offer no snapshot guarantee. Extend
+LimitFilter anchors and filter cookies are separate from transfer cookies,
+gRPC page cookies and server cursor proposals. The native profile rejects
+numbered pagers and remote `OrderBy`. It cannot resume across connections.
 
 ## Recover after a connection failure
 

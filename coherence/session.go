@@ -889,7 +889,7 @@ func checkCacheFormat[V any](format string) error {
 //	}
 func GetNamedMap[K comparable, V any](session *Session, cacheName string, options ...func(session *CacheOptions)) (NamedMap[K, V], error) {
 	if session.GetTransport() == TransportExtend {
-		return GetNamedCache[K, V](session, cacheName, options...)
+		return getExtendCache[K, V](session, cacheName, false, options...)
 	}
 	return getNamedMap[K, V](session, cacheName, session.sessOpts, options...)
 }
@@ -920,7 +920,7 @@ func GetNamedMap[K comparable, V any](session *Session, cacheName string, option
 //	namedCache, err := coherence.GetNamedCache[int, Person](session, "cache-expiry", coherence.WithExpiry(time.Duration(5)*time.Second))
 func GetNamedCache[K comparable, V any](session *Session, cacheName string, options ...func(session *CacheOptions)) (NamedCache[K, V], error) {
 	if session.GetTransport() == TransportExtend {
-		return getExtendCache[K, V](session, cacheName, options...)
+		return getExtendCache[K, V](session, cacheName, true, options...)
 	}
 	return getNamedCache[K, V](session, cacheName, session.sessOpts, options...)
 }

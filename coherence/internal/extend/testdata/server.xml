@@ -13,6 +13,7 @@
     <distributed-scheme>
       <scheme-name>shared</scheme-name>
       <service-name>ProofData</service-name>
+      <partition-count>257</partition-count>
       <backing-map-scheme><local-scheme/></backing-map-scheme>
       <autostart>true</autostart>
     </distributed-scheme>

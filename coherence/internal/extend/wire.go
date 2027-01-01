@@ -251,6 +251,10 @@ func (d *decoder) connectionIDs() {
 }
 
 type reply struct {
+	rows    []Pair
+	cookie  []byte
+	count   int
+	flag    bool
 	route   endpoint
 	channel int64
 	uri     string
@@ -264,7 +268,8 @@ func (d *decoder) singleton(key []byte) (pof.RawValue, bool) {
 	case 0:
 		return pof.RawValue{}, false
 	case 1:
-		if bytes.Equal(d.blob(pofBinary), key) && d.err == nil {
+		actual := d.blob(pofBinary)
+		if (bytes.Equal(actual, key) || bytes.Equal(actual, undecorate(key))) && d.err == nil {
 			b := d.blob(pofBinary)
 			if d.err == nil {
 				v, err := pof.NewRawValue(b)
@@ -285,26 +290,9 @@ func decode(frame []byte, channel, kind, version, id int64, key []byte) (reply, 
 }
 func decodeResponse(frame []byte, channel, kind, version, id int64, key []byte, ns, redirected bool) (reply, error) {
 	d := decoder{Reader: bytes.NewReader(frame)}
-	d.expect(channel, kind)
-	// Channel zero retains the peer's pre-negotiation factory. Stock CE
-	// writes v4 replies even when the negotiated messaging version is 3.
-	if v := d.number(32); v != version && !(channel == 0 && v == 4) {
-		return reply{}, errWire
-	}
-	d.expect(0, pofInt64)
-	if d.number(64) != id || d.err != nil {
-		return reply{}, fmt.Errorf("%w: response identity", errWire)
-	}
-	field := d.number(32)
-	if field == 1 {
-		d.expect(pofTrue) // compact true, followed by the remote exception
-		if d.err != nil {
-			return reply{}, errWire
-		}
-		if channel == 0 && kind == 0 && !ns {
-			return reply{}, d.redirect()
-		}
-		return reply{}, errRejected
+	field, err := d.responseHeader(channel, kind, version, id, ns)
+	if err != nil {
+		return reply{}, err
 	}
 	if field != 3 || d.err != nil {
 		return reply{}, errWire
@@ -423,4 +411,30 @@ func (d *decoder) redirect() error {
 		return errWire
 	}
 	return routes
+}
+
+// Validate the identity before interpreting any successful result or error.
+func (d *decoder) responseHeader(channel, kind, version, id int64, ns bool) (int64, error) {
+	d.expect(channel, kind)
+	// Channel zero retains the peer's pre-negotiation factory. Stock CE
+	// writes v4 replies even when the negotiated messaging version is 3.
+	if v := d.number(32); v != version && !(channel == 0 && v == 4) {
+		return 0, errWire
+	}
+	d.expect(0, pofInt64)
+	if d.number(64) != id || d.err != nil {
+		return 0, fmt.Errorf("%w: response identity", errWire)
+	}
+	field := d.number(32)
+	if field == 1 {
+		d.expect(pofTrue) // compact true, followed by the remote exception
+		if d.err != nil {
+			return 0, errWire
+		}
+		if channel == 0 && kind == 0 && !ns {
+			return 0, d.redirect()
+		}
+		return 0, errRejected
+	}
+	return field, d.err
 }

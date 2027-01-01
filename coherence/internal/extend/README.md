@@ -15,12 +15,12 @@ The Go client's gRPC defaults are unchanged.
   NamedCache channel ID before using it.
 * Frame Extend messages with packed lengths and channel IDs. Control
   properties use protocol POF. Each application key or value travels as
-  Binary containing its own external POF marker. Use ordinary, lossless
-  keys with the existing Go key serializer. Verify the exact returned key.
+  Binary containing its own external POF marker. Use the Go key serializer and
+  decorate each routing key without replacing its application identity.
 * Like the [.NET Extend adapter](https://github.com/oracle/coherence-dotnet-extend-client/blob/c26d251af977c5bc71bc7097e4c0132e094ff12c/src/Coherence.Client.Extend/ExtendCache.cs),
   read one key with a single GetAll (21). No row means absent. A row can
-  contain a POF null or integer zero. Put (5) and Remove (6) use default
-  expiry. Go requests the previous value in the same operation using
+  contain a POF null or integer zero. Put (5) accepts expiry in milliseconds.
+  For Put and Remove (6), Go requests the previous value in the same operation using
   ReturnRequired at property 4 for Put and property 2 for Remove.
 * A session shares one handle per cache name. Release sends a one-way
   channel close, invalidates every alias and leaves stored data intact.
@@ -35,9 +35,21 @@ The Go client's gRPC defaults are unchanged.
   is reported without deserializing the remote exception.
 
 [The epic](https://github.com/oracle/coherence-go-client/issues/454) tracks
-decorated and associated keys, events and other services separately. This
+events and other services separately. This
 proof assumes a dedicated test cache with no unsolicited events. It makes
 no claim about remote destruction or release readiness.
+
+## Cache operation coverage
+
+[Go #458](https://github.com/oracle/coherence-go-client/issues/458) exercises
+the [public operations](../../../docs/session-transport.md#native-extend-cache-operations)
+in `TestJavaCache/NativeOperations`. The Java peer seeds a key associated
+with its tenant and independently verifies two Go writes with the same
+association. It also puts one 4 KiB value in each of 257 partitions so
+Query (41) and InvokeFilter (55) exercise partial responses. Go checks
+both results for duplicate, missing and mismatched entries. Additional
+tests use in-memory connections to interrupt traversal, reject malformed
+or repeated continuations and check ambiguous processor outcomes.
 
 ## Run from the repository root
 
@@ -98,7 +110,9 @@ EXTEND_DOTNET_PEER="$out/build/bin/ClassicPeer/release/ClassicPeer.dll" \
   go test -race -v -count=1 -timeout=2m -run '^TestJavaCache$' ./coherence/internal/extend
 ```
 
-Classic .NET reads the Go edit, changes the name, releases and reacquires
+Classic .NET verifies a Go bulk write containing a wide Long and a mapped
+null, then updates the Long for Go to replace conditionally. Java checks
+the final Long. Classic .NET also reads the Go parcel edit, changes the name, releases and reacquires
 the cache, then checks the edit. The second Go session sees that name
 before Java verifies the final parcel directly in storage. This optional
 step runs locally and keeps the regular Java and Go test independent of

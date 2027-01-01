@@ -12,5 +12,6 @@
     <user-type><type-id>8103</type-id><class-name>sample.Parcel</class-name></user-type>
     <user-type><type-id>8104</type-id><class-name>sample.Destination</class-name></user-type>
     <user-type><type-id>10001</type-id><class-name>sample.Peer$Key</class-name></user-type>
+    <user-type><type-id>10004</type-id><class-name>sample.Peer$Associated</class-name></user-type>
   </user-type-list>
 </pof-config>

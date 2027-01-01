@@ -15,10 +15,12 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/internal/extend"
+	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 )
 
 // Transport selects one wire protocol for the lifetime of a Session.
@@ -161,6 +163,10 @@ func (s *Session) Capabilities() SessionCapabilities {
 			c.ExtendGeneration, c.ExtendEndpoint = p.Generation, p.Endpoint
 			c.MessagingVersion, c.CacheServiceVersion, c.NamedCacheVersion = p.Messaging, p.Service, p.NamedCache
 			c.SingleEntry = p.Generation != 0
+			if c.SingleEntry {
+				c.Bulk, c.SinglePutExpiry = true, true
+				c.Queries, c.EntryProcessors, c.Aggregations = true, true, true
+			}
 		}
 		return c
 	}
@@ -259,28 +265,46 @@ func (s *Session) openExtend(ctx context.Context) (*Session, error) {
 	return s, nil
 }
 
+// KeyAssociation supplies a routing key for Extend. Implement this on a
+// fixed-schema POF key using a value receiver. Return nil for ordinary routing.
+// The association must be deterministic and agree with the storage members.
+type KeyAssociation interface{ GetAssociatedKey() any }
+
 // Both public entry points use the same cache handle and type binding.
-func getExtendCache[K comparable, V any](s *Session, name string, options ...func(*CacheOptions)) (NamedCache[K, V], error) {
+func getExtendCache[K comparable, V any](s *Session, name string, allowExpiry bool, options ...func(*CacheOptions)) (NamedCache[K, V], error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("Extend requires a nonblank cache name")
 	}
-	var opts CacheOptions
-	for _, apply := range options {
-		apply(&opts)
-	}
-	if opts.DefaultExpiry != 0 || opts.NearCacheOptions != nil {
-		return nil, fmt.Errorf("%w: Extend cache options", ErrUnsupportedOperation)
-	}
-
 	s.mapMutex.Lock()
 	defer s.mapMutex.Unlock()
 	if s.IsClosed() {
 		return nil, ErrClosed
 	}
-	if existing := s.getNamedCacheClient(name); existing != nil {
-		cache, ok := existing.(*NamedCacheClient[K, V])
+	existing := s.getNamedCacheClient(name)
+	cache, ok := existing.(*NamedCacheClient[K, V])
+	var opts CacheOptions
+	if ok {
+		opts.DefaultExpiry = cache.cacheOpts.DefaultExpiry
+	}
+	for _, apply := range options {
+		apply(&opts)
+	}
+	if !allowExpiry && opts.DefaultExpiry != 0 {
+		return nil, errors.New("you cannot use a non-zero expiry for a NamedMap")
+	}
+	if err := checkCacheExpiry(singlePutExpiry(opts.DefaultExpiry)); err != nil {
+		return nil, err
+	}
+	if opts.NearCacheOptions != nil {
+		return nil, fmt.Errorf("%w: Extend cache options", ErrUnsupportedOperation)
+	}
+
+	if existing != nil {
 		if !ok {
 			return nil, getExistingError("NamedCache", name)
+		}
+		if singlePutExpiry(cache.cacheOpts.DefaultExpiry) != singlePutExpiry(opts.DefaultExpiry) {
+			return nil, fmt.Errorf("NamedCache %q already has default expiry %s, requested %s", name, cache.cacheOpts.DefaultExpiry, opts.DefaultExpiry)
 		}
 		return cache, nil
 	}
@@ -290,9 +314,23 @@ func getExtendCache[K comparable, V any](s *Session, name string, options ...fun
 	if err != nil {
 		return nil, extendError(err)
 	}
-	bc := newBaseClient[K, V](s, name, s.sessOpts.Format, s.sessOpts, &CacheOptions{})
+	bc := newBaseClient[K, V](s, name, s.sessOpts.Format, s.sessOpts, &CacheOptions{DefaultExpiry: opts.DefaultExpiry})
 	bc.extend = channel
-	cache := &NamedCacheClient[K, V]{baseClient: bc}
+	if reflect.TypeFor[K]().Kind() == reflect.Interface || reflect.TypeFor[K]().Implements(reflect.TypeFor[KeyAssociation]()) {
+		channel.AssociatedKey = func(frame []byte) ([]byte, error) {
+			key, e := bc.keySerializer.Deserialize(frame)
+			if e != nil {
+				return nil, e
+			}
+			if provider, ok := any(*key).(KeyAssociation); ok {
+				if associated := provider.GetAssociatedKey(); associated != nil {
+					return pof.NewKeySerializer[any](s.pofCodec).Serialize(associated)
+				}
+			}
+			return nil, nil
+		}
+	}
+	cache = &NamedCacheClient[K, V]{baseClient: bc}
 	s.clientMutex.Lock()
 	defer s.clientMutex.Unlock()
 	if s.IsClosed() {

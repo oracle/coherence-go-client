@@ -12,6 +12,8 @@ import com.tangosol.io.pof.PortableObject;
 import com.tangosol.net.CacheFactory;
 import com.tangosol.net.DefaultCacheServer;
 import com.tangosol.net.NamedCache;
+import com.tangosol.net.PartitionedService;
+import com.tangosol.net.cache.KeyAssociation;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -19,8 +21,8 @@ import java.io.IOException;
 import java.util.Objects;
 
 public final class Peer {
-    public static final class Key implements PortableObject {
-        private String tenant;
+    public static class Key implements PortableObject {
+        String tenant;
         private long id;
 
         public Key() {}
@@ -42,6 +44,31 @@ public final class Peer {
         }
     }
 
+    public static final class Associated extends Key implements KeyAssociation<String> {
+        public Associated() {}
+        Associated(String tenant, long id) { super(tenant, id); }
+        public String getAssociatedKey() { return tenant; }
+    }
+
+    // Put one 4 KiB entry in each partition so even the first, randomly
+    // selected partition gives the proxy a nonzero size estimate.
+    private static void seedPages() {
+        NamedCache<Integer, String> pages = CacheFactory.getCache("pages");
+        var service = (PartitionedService) pages.getCacheService();
+        var strategy = service.getKeyPartitioningStrategy();
+        var partitions = new java.util.HashSet<Integer>();
+        var rows = new java.util.HashMap<Integer, String>();
+        for (int key = 100; key < 50000 && partitions.size() < 257; key++) {
+            if (partitions.add(strategy.getKeyPartition(key))) {
+                rows.put(key, key + "-" + "x".repeat(4096));
+            }
+        }
+        if (partitions.size() != 257) {
+            throw new AssertionError("Incomplete page fixture");
+        }
+        pages.putAll(rows);
+    }
+
     public static void main(String[] args) throws Exception {
         try {
             new DefaultCacheServer(CacheFactory.getConfigurableCacheFactory()).startServices();
@@ -58,6 +85,9 @@ public final class Peer {
             cache.put(key, parcel);
             cache.put("nullable", null);
             cache.put("zero", 0);
+            seedPages();
+            NamedCache<Associated, Long> related = CacheFactory.getCache("associated");
+            related.put(new Associated("north", 100L), 71L);
             System.out.println("READY");
             var commands = new BufferedReader(new InputStreamReader(System.in));
             String expected = commands.readLine();
@@ -65,6 +95,16 @@ public final class Peer {
                 throw new AssertionError("No verification request");
             }
             var result = (Parcel) cache.get(key);
+            if ("classic".equals(expected)
+                    && !Long.valueOf(9007199254740997L).equals(CacheFactory.getCache("shared-ops").get("wide"))) {
+                throw new AssertionError("Classic .NET exchange failed");
+            }
+            if (related.size() != 2 || !Long.valueOf(73L).equals(related.get(new Associated("north", 100L)))
+                    || !Long.valueOf(79L).equals(related.get(new Associated("north", 200L)))
+                    || !Integer.valueOf(42).equals(CacheFactory.getCache("expiry").get("forever"))
+                    || !CacheFactory.getCache("operations").isEmpty()) {
+                throw new AssertionError("Independent cache operation readback failed");
+            }
             if (!expected.equals(result.name) || result.weight != 29
                     || result.number != parcel.number || !result.insured
                     || !"engineering".equals(result.department) || !"AB-42".equals(result.tracking)
