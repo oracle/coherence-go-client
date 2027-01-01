@@ -70,6 +70,12 @@ error. Check the terminal error before treating a scan as complete.
 See the [runnable topic example](examples/topics/README.md) for a publisher,
 durable-group subscriber, explicit commits and cleanup.
 
+For native Extend, enable [POF Topics](docs/session-transport.md#native-extend-topics)
+explicitly. The adapter negotiates the two topic protocols separately from caches.
+The stream limits and server matrix below apply to gRPC.
+
+##### gRPC queues and topics
+
 Queues and topics use separate v1 service streams on the session connection. JSON is the default.
 For [typed POF messaging](test/pof/README.md#portable-messaging), supply both
 `coherence.WithFormat("pof")` and `coherence.WithPOFMessaging()` when opening the session.

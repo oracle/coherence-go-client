@@ -5,7 +5,7 @@ explicitly, add `coherence.WithTransport(coherence.TransportGRPC)`. Existing
 gRPC v1/v0 negotiation, TLS, discovery and serializer options still apply.
 A second selection, even of the same transport, is an error.
 
-The experimental Extend adapter in this source tree supports POF cache operations
+The experimental Extend adapter in this source tree supports POF cache and topic operations
 over native TCP. Use a separate session for each provider.
 An unavailable endpoint or an unsupported operation never switches providers.
 
@@ -104,7 +104,7 @@ before starting TLS.
 `WithRequestTimeout` supplies the default deadline. One caller budget covers
 queueing, discovery, dialing, TLS, protocol and cache-channel negotiation
 and the operation. Each wire exchange is capped at ten seconds and 16 MiB.
-Requests are serialized per connection. gRPC interceptors, POF messaging,
+Requests are serialized per connection. gRPC interceptors,
 JSON number options, verified v1 expiry and nonzero ready or disconnect
 timeouts are rejected.
 
@@ -112,7 +112,7 @@ timeouts are rejected.
 
 `session.GetTransport()` identifies the selected adapter.
 `session.Capabilities()` returns a value snapshot of protocol versions and
-client operations. A connected Extend session has negotiated Messaging 3,
+client operations. A connected Extend cache uses Messaging 3,
 CacheService 1 and NamedCache 10. A gRPC session reports its ordinary
 cache protocol version and leaves the Extend-specific versions zero.
 These numbers belong to different protocols. They cannot establish
@@ -134,7 +134,8 @@ storage-owner eligibility or deployment-specific fixes. The gRPC diagnostic
 | Key and filter listeners | Full and lite, priming for explicit keys, event projections and expiry metadata. |
 | Near caches and continuous views | Event-driven near caches, independent readers and bounded continuous query caches. |
 | `Truncate`, `Destroy` | Truncate clears data without individual deletes. Destroy deactivates the cache across the cluster. |
-| Other remote operations | Unsupported, including readiness (v11), continuous aggregation (v13), queues and topics. |
+| [Topics](#native-extend-topics) | Opt in with `WithPOFMessaging()`. Requires the separate TopicService 1 and NamedTopic 1 protocols. |
+| Other remote operations | Unsupported, including readiness (v11), continuous aggregation (v13) and queues. |
 
 For a typed value, `Lookup` returns `nil, false, nil` for absence,
 `nil, true, nil` for mapped null, and a non-nil pointer for zero.
@@ -312,3 +313,100 @@ cancellation or timeout. Go never replays that operation. Reconcile the
 stored value before deciding whether to write again. A connection loss
 does not establish that the cache was destroyed. Explicit session close
 interrupts blocked calls and prevents further recovery.
+
+## Native Extend Topics
+
+Enable typed POF messaging on an Extend session. The proxy must expose
+TopicService. A cache handshake alone says nothing about Topics. Go first
+opens the cache service and, on explicit refusal of that service channel,
+checks whether the proxy supports a Topics-only session. Each named topic,
+publisher and subscriber then negotiates Messaging 3, TopicService 1 and
+NamedTopic 1 on its own TCP connection using the session's route, TLS and
+identity policy. `TopicServiceVersion` and `NamedTopicVersion` report the
+profile while a topic channel is open. A failed topic connection leaves
+other handles and cache traffic independent.
+
+This example consumes a message from an existing durable group. Create the
+group before publishing the first message it needs to receive.
+
+```go
+import (
+    "context"
+
+    "github.com/oracle/coherence-go-client/v2/coherence"
+    "github.com/oracle/coherence-go-client/v2/coherence/subscriber"
+)
+
+func consume(ctx context.Context, process func(int64) error) error {
+    s, err := coherence.NewSession(ctx,
+        coherence.WithTransport(coherence.TransportExtend),
+        coherence.WithAddress("127.0.0.1:18845"),
+        coherence.WithPlainText(),
+        coherence.WithFormat("pof"),
+        coherence.WithPOFMessaging(),
+    )
+    if err != nil {
+        return err
+    }
+    defer s.Close()
+    sub, err := coherence.CreateSubscriber[int64](ctx, s, "orders",
+        subscriber.InSubscriberGroup("billing"))
+    if err != nil {
+        return err
+    }
+    defer sub.Close(ctx)
+    rows, err := coherence.ReceiveWait(ctx, sub)
+    if err != nil {
+        return err
+    }
+    for _, row := range rows {
+        if err = process(*row.Value); err != nil {
+            return err
+        }
+        if _, err = sub.Commit(ctx, row.Channel, row.Position); err != nil {
+            return err
+        }
+    }
+    return nil
+}
+```
+
+The [stock CE 26.10 tests](../coherence/internal/extend/README.md#topic-coverage)
+cover the simple subscriber and POF values with a paged topic. Test the
+chosen proxy and storage configuration before relying on these operations.
+
+| Handle | Supported profile |
+| --- | --- |
+| Named topic | `GetNamedTopic`, `ChannelCount`, durable group creation, listing and destruction, `RemainingMessages`, local close and cluster-wide destroy |
+| Publisher | `CreatePublisher`, `Publish`, single-channel `PublishBatch` and close |
+| Simple subscriber | `CreateSubscriber`, anonymous or durable group, explicit channel assignment for groups, `Receive`, `ReceiveWait`, manual or automatic commit, `OwnedChannels`, `SubscriberHeartbeat`, `LastCommitted`, `IsPositionCommitted` and close |
+
+* Use `NamedTopic.CreateSubscriberGroup` and `NamedTopic.DestroySubscriberGroup`
+  for group administration. Closing a subscriber leaves its durable group
+  intact. Close each handle when done. Session close retires all of them.
+* `Receive` returns an empty batch when no messages are available.
+  `ReceiveWait` polls only after a successful empty result, under one deadline.
+  The default request is one message. `subscriber.WithMaxMessages` bounds a
+  batch. The subscriber tracks up to 65,536 outstanding deliveries. Exceeding
+  the limit retires the handle.
+* Keep the opaque position with its channel and subscriber. Process in channel
+  order. Commit advances through the requested position. With
+  `subscriber.WithAutoCommit()`, Go commits after decoding and before returning
+  the batch to the application. A failure can leave earlier channels committed.
+  Use manual commits for processing before acknowledgement.
+* An allocation check can race with reassignment. Check the commit result.
+  Loss of ownership or a connector disconnect invalidates pending positions.
+  Wait for fresh delivery even if the same channel returns. Another member can
+  receive an uncommitted message, so make processing safe to repeat.
+* `PublishBatch` accepts at most 65,536 values, subject to the proxy's batch
+  limit and the 16 MiB frame limit. Inspect each returned status and the error.
+  A full topic can acknowledge only a prefix. Only confirmed positions identify
+  accepted values.
+* Canceling a dispatched request retires that connection. Lost publish or
+  commit confirmation can return `ErrUncertainMutation`. Check application
+  and group state before deciding how to proceed. Go never replays the request
+  or transfers a handle to another socket. Acquire a new handle after loss.
+
+Subscriber filters, transformers, null messages, raw frames, seek, peek,
+head and tail queries, subscriber-based group destruction and administration
+by bare proxy ID are outside this profile. Queues remain gRPC-only.

@@ -110,7 +110,7 @@ func (o *SessionOptions) validateTransport() error {
 	if o.Scope != "" && (o.extendProxy == "" || strings.Contains(o.extendProxy, ":") || strings.Contains(o.Scope, ":")) {
 		return errors.New("use WithScope with an unscoped Extend proxy")
 	}
-	if o.JSONNumbers || o.POFMessaging || o.interceptors != nil || o.verifiedExpiry != nil ||
+	if o.JSONNumbers || o.interceptors != nil || o.verifiedExpiry != nil ||
 		o.ReadyTimeout != 0 || o.DisconnectTimeout != 0 {
 		return fmt.Errorf("%w: incompatible Extend session options", ErrUnsupportedOperation)
 	}
@@ -138,6 +138,8 @@ type SessionCapabilities struct {
 	CacheServiceVersion int32
 	MessagingVersion    int32
 	NamedCacheVersion   int32
+	TopicServiceVersion int32  // Extend only, while a Topics channel is open
+	NamedTopicVersion   int32  // Extend only, independent of CacheService
 	ExtendGeneration    uint64 // increases after each successful replacement
 	ExtendEndpoint      string // connected route, independent of the TLS server name
 	SingleEntry         bool   // Get, Lookup, GetOrDefault, ContainsKey, Put and Remove
@@ -162,6 +164,9 @@ func (s *Session) Capabilities() SessionCapabilities {
 			p := s.extend.Profile()
 			c.ExtendGeneration, c.ExtendEndpoint = p.Generation, p.Endpoint
 			c.MessagingVersion, c.CacheServiceVersion, c.NamedCacheVersion = p.Messaging, p.Service, p.NamedCache
+			if s.extend.HasTopicChannels() {
+				c.MessagingVersion, c.TopicServiceVersion, c.NamedTopicVersion = 3, 1, 1
+			}
 			c.SingleEntry = p.Generation != 0
 			if c.SingleEntry {
 				c.MapListeners, c.NearCache, c.Destroy = true, true, true
@@ -259,7 +264,11 @@ func (s *Session) openExtend(ctx context.Context) (*Session, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.GetRequestTimeout())
 	defer cancel()
-	s.extend, err = extend.Open(ctx, cfg)
+	if s.sessOpts.POFMessaging {
+		s.extend, err = extend.OpenMessaging(ctx, cfg)
+	} else {
+		s.extend, err = extend.Open(ctx, cfg)
+	}
 	if err != nil {
 		return nil, err
 	}

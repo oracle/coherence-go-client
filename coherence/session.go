@@ -384,7 +384,7 @@ func WithPOFRegistry(registry *pof.Registry) func(*SessionOptions) {
 	return func(s *SessionOptions) { s.POFRegistry = registry }
 }
 
-// WithPOFMessaging enables typed POF queue, deque and topic operations on a
+// WithPOFMessaging enables typed POF topics and, on gRPC, queues and deques on a
 // session using WithFormat("pof"). The same registry and scope apply to all
 // services. Null messages, opaque frames and subscriber filters or transformers
 // are outside this contract.
@@ -555,6 +555,11 @@ func (s *Session) Close() {
 		s.clientMutex.Lock()
 		s.maps = make(map[string]interface{}, 0)
 		s.caches = make(map[string]interface{}, 0)
+		if s.extend != nil {
+			clear(s.topics)
+			clear(s.publishers)
+			clear(s.subscribers)
+		}
 		s.clientMutex.Unlock()
 		s.mapMutex.Unlock()
 

@@ -26,6 +26,7 @@ import (
 // ErrUncertain marks a mutation that may have reached storage. The caller
 // must reconcile state before deciding whether another write is appropriate.
 var ErrUncertain = errors.New("Extend mutation outcome is unknown")
+var errCacheServiceUnavailable = errors.New("Extend cache service unavailable")
 var ErrReleased = errors.New("Extend cache was released")
 
 // Session owns one TCP connection. This profile serializes requests across
@@ -100,6 +101,8 @@ func (s *Session) open(ctx context.Context, cfg Config, redirected bool) error {
 	protocol, receiver := "CacheServiceProtocol", "CacheServiceProxy"
 	if s.ns {
 		protocol, receiver = "NameServiceProtocol", "NameService"
+	} else if cfg.topics {
+		protocol, receiver = "TopicServiceProtocol", "TopicServiceProxy"
 	}
 	if err = m.field(1, protocol); err != nil {
 		return err
@@ -110,7 +113,10 @@ func (s *Session) open(ctx context.Context, cfg Config, redirected bool) error {
 	m.token(3, s.identity)
 	r, err := s.exchange(ctx, m, 0, openChannelResponse, messaging, nil, false)
 	if err != nil {
-		return fmt.Errorf("open cache service: %w", err)
+		if !s.ns && !cfg.topics && errors.Is(err, errRejected) {
+			err = errors.Join(errCacheServiceUnavailable, err)
+		}
+		return fmt.Errorf("open %s: %w", protocol, err)
 	}
 	s.serviceID = r.channel
 	return nil

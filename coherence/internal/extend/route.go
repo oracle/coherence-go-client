@@ -23,6 +23,7 @@ import (
 // Config is the immutable connection policy for every generation. A nonempty
 // cluster selects a dedicated, temporary NameService connection.
 type Config struct {
+	topics   bool
 	Address  string
 	Cluster  string
 	Proxy    string
