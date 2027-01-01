@@ -104,6 +104,15 @@ both results for duplicate, missing and mismatched entries. Additional
 tests use in-memory connections to interrupt traversal, reject malformed
 or repeated continuations and check ambiguous processor outcomes.
 
+## Installed consumer coverage
+
+[Go #462](https://github.com/oracle/coherence-go-client/issues/462)
+runs the [installed consumers](../../../docs/transport-consumers.md)
+against both proxies on one stock CE 26.10 member. It reuses the
+installed module's Java model, POF registrations and server XML.
+The checks below cover the native wire, connectivity and optional services
+separately.
+
 ## Run from the repository root
 
 The Go tests use recorded CE 26.10 replies and in-memory pipes. The live

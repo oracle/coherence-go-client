@@ -54,6 +54,37 @@ jobs:
       - name: Capture local read latency, allocations and RPC counts
         run: go test -run '^$' -bench '^BenchmarkNearReads$' -benchtime=1000x -benchmem -count=3 ./coherence
 
+  transport-consumer:
+    name: Installed transports / Go ${{ matrix.go-version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        go-version: [1.26.x, 1.27.x]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
+        with:
+          go-version: '${{ matrix.go-version }}'
+          cache-dependency-path: tools/releasecheck/go.sum
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # actions/setup-java@v6.3.0
+        with:
+          java-version: '21'
+          distribution: zulu
+          cache: maven
+          cache-dependency-path: tools/releasecheck/testdata/pom.xml
+      - name: Exercise installed consumers on shared CE 26.10 POF storage
+        run: python3 -u tools/releasecheck/transport.py "$RUNNER_TEMP/transport"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: transport-consumer-${{ matrix.go-version }}
+          path: |
+            ${{ runner.temp }}/transport/*.json
+            ${{ runner.temp }}/transport/*.log
+            ${{ runner.temp }}/transport/consumer/go.*
+
   startup:
     name: Server startup ${{ matrix.release.version }}
     needs: releases

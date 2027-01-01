@@ -5,8 +5,10 @@ explicitly, add `coherence.WithTransport(coherence.TransportGRPC)`. Existing
 gRPC v1/v0 negotiation, TLS, discovery and serializer options still apply.
 A second selection, even of the same transport, is an error.
 
-The experimental Extend adapter in this source tree supports POF cache and topic operations
-over native TCP. Use a separate session for each provider.
+The experimental Extend adapter in this source tree supports POF caches,
+Topics and verified cache-backed queues over native TCP. Use a separate
+session for each provider. See [using both transports](transport-consumers.md)
+for the installed consumer checks and migration guidance.
 An unavailable endpoint or an unsupported operation never switches providers.
 
 ## Connect to an Extend proxy
