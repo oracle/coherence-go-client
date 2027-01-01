@@ -53,6 +53,17 @@ func qualify(version, ref, output string) error {
 		return err
 	}
 	root = strings.TrimSpace(root)
+	// x/mod's VCS packager expects the primary checkout's .git directory.
+	// Resolve it for linked worktrees, then archive the same exact commit.
+	common, err := command(root, "git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return err
+	}
+	common = strings.TrimSpace(common)
+	if filepath.Base(common) != ".git" {
+		return fmt.Errorf("module packaging requires a checkout with a .git directory")
+	}
+	archiveRoot := filepath.Dir(common)
 	commit, err := command(root, "git", "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
 	if err != nil {
 		return err
@@ -103,7 +114,7 @@ func qualify(version, ref, output string) error {
 		return err
 	}
 	digest := sha256.New()
-	zipErr := modzip.CreateFromVCS(io.MultiWriter(f, digest), module.Version{Path: modulePath, Version: version}, root, commit, "")
+	zipErr := modzip.CreateFromVCS(io.MultiWriter(f, digest), module.Version{Path: modulePath, Version: version}, archiveRoot, commit, "")
 	closeErr := f.Close()
 	if zipErr != nil {
 		return zipErr
