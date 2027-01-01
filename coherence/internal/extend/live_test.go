@@ -48,6 +48,9 @@ type composite struct {
 func proofRegistry(t *testing.T) *pof.Registry {
 	t.Helper()
 	var r pof.Registry
+	check(t, pof.Register(&r, 10004, 0,
+		func(w *pof.Writer, k associated) { w.Write(0, k.Tenant); w.Write(1, k.ID) },
+		func(r *pof.Reader) associated { return associated{pof.Read[string](r, 0), pof.Read[int64](r, 1)} }))
 	check(t, pof.Register(&r, 10001, 0,
 		func(w *pof.Writer, k composite) { w.Write(0, k.Tenant); w.Write(1, k.ID) },
 		func(r *pof.Reader) composite { return composite{pof.Read[string](r, 0), pof.Read[int64](r, 1)} }))
@@ -168,7 +171,8 @@ func TestJavaCache(t *testing.T) {
 	if s.ID() == other.ID() || s.GetTransport() != coherence.TransportExtend || s.GetProtocolVersion() != -1 {
 		t.Fatal("unexpected session identity or transport")
 	}
-	wantCaps := coherence.SessionCapabilities{Transport: coherence.TransportExtend, ExtendGeneration: 1, ExtendEndpoint: addr.String(), MessagingVersion: 3, CacheServiceVersion: 1, NamedCacheVersion: 10, SingleEntry: true}
+	wantCaps := coherence.SessionCapabilities{Transport: coherence.TransportExtend, ExtendGeneration: 1, ExtendEndpoint: addr.String(), MessagingVersion: 3, CacheServiceVersion: 1, NamedCacheVersion: 10, SingleEntry: true,
+		Bulk: true, SinglePutExpiry: true, EntryProcessors: true, Aggregations: true, Queries: true}
 	if got := s.Capabilities(); got != wantCaps {
 		t.Fatalf("negotiation: %+v", got)
 	}
@@ -218,6 +222,7 @@ func TestJavaCache(t *testing.T) {
 	aux, err := coherence.GetNamedMap[string, int32](s, "counts")
 	check(t, err)
 	testOperations(t, ctx, s, aux)
+	t.Run("NativeOperations", func(t *testing.T) { testNativeOperations(t, ctx, s, other) })
 	b, err := coherence.GetNamedCache[string, int32](other, "parcels")
 	check(t, err)
 	if _, found, e := b.Lookup(ctx, "nullable"); e != nil || found {
@@ -312,11 +317,18 @@ func TestJavaCache(t *testing.T) {
 	assertParcel(reader)
 	want := "updated"
 	if peer := os.Getenv("EXTEND_DOTNET_PEER"); peer != "" {
+		shared, e := coherence.GetNamedMap[string, any](other, "shared-ops")
+		check(t, e)
+		check(t, shared.PutAll(ctx, map[string]any{"wide": int64(9007199254740993), "null": nil}))
 		cmd := exec.CommandContext(ctx, "dotnet", peer, strconv.Itoa(int(addr.Port())))
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("classic .NET exchange: %v\n%s", err, out)
 		}
 		want = "classic"
+		if ok, e := shared.ReplaceMapping(ctx, "wide", int64(9007199254740995), int64(9007199254740997)); e != nil || !ok {
+			t.Fatalf("classic .NET conditional exchange: %v, %v", ok, e)
+		}
+		t.Log("classic .NET verified bulk membership and updated the wide integer before Go conditional replacement")
 		after, err := reader.Get(ctx, key)
 		check(t, err)
 		if after == nil || after.Name != want || after.Weight != 29 || !after.Insured {
@@ -334,13 +346,10 @@ func testOperations(t *testing.T, ctx context.Context, s *coherence.Session, c c
 	if c.GetSession() != s || c.Name() != "counts" {
 		t.Fatal("wrong handle")
 	}
-	for _, err := range []error{c.Destroy(ctx), c.Clear(ctx), c.Truncate(ctx), c.AddListener(ctx, coherence.NewMapListener[string, int32]()), c.PutAll(ctx, map[string]int32{"k": 1})} {
+	for _, err := range []error{c.Destroy(ctx), c.Truncate(ctx), c.AddListener(ctx, coherence.NewMapListener[string, int32]())} {
 		if !errors.Is(err, coherence.ErrUnsupportedOperation) {
 			t.Fatalf("expected unsupported operation, got %v", err)
 		}
-	}
-	if row, ok := <-c.GetAll(ctx, []string{"k"}); !ok || !errors.Is(row.Err, coherence.ErrUnsupportedOperation) {
-		t.Fatal("unsupported bulk read")
 	}
 	if row, ok := <-c.InvokeAll(ctx, []string{"k"}, nil); !ok || !errors.Is(row.Err, coherence.ErrUnsupportedOperation) {
 		t.Fatal("unsupported processor invocation")
@@ -349,9 +358,6 @@ func testOperations(t *testing.T, ctx context.Context, s *coherence.Session, c c
 	check(t, err)
 	if alias != c {
 		t.Fatal("cache did not share map")
-	}
-	if _, err = alias.PutWithExpiry(ctx, "k", 1, time.Second); !errors.Is(err, coherence.ErrUnsupportedOperation) {
-		t.Fatalf("expiry: %v", err)
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()

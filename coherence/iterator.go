@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -12,6 +12,7 @@ import (
 	"io"
 	"iter"
 
+	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	pb "github.com/oracle/coherence-go-client/v2/proto"
 )
 
@@ -100,6 +101,36 @@ func executeValuesNoFilter[K comparable, V any](ctx context.Context, bc *baseCli
 }
 
 func (bc *baseClient[K, V]) walkPages(ctx context.Context, keysOnly bool, yield func(*K, *V) bool) error {
+	if bc.extend != nil {
+		if err := bc.ensureEntryConnection(ctx); err != nil {
+			return err
+		}
+		filter, err := bc.session.serializeControl(filters.Always())
+		if err != nil {
+			return err
+		}
+		err = bc.extend.Query(ctx, filter, func(k, v []byte) error {
+			key, e := bc.keySerializer.Deserialize(k)
+			if e != nil {
+				return e
+			}
+			var value *V
+			if !keysOnly {
+				value, e = bc.valueSerializer.Deserialize(v)
+				if e != nil {
+					return e
+				}
+			}
+			if !yield(key, value) {
+				return ErrDone
+			}
+			return nil
+		})
+		if err == ErrDone {
+			return nil
+		}
+		return extendError(err)
+	}
 	var cookie []byte
 	for {
 		if err := context.Cause(ctx); err != nil {

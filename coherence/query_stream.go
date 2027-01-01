@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -33,9 +33,9 @@ func OrderBy[E any](comparator extractors.Comparator[E]) QueryOrder {
 	return QueryOrder{comparator}
 }
 
-// StreamEntries returns a lazy, single-request iterator over matching entries.
+// StreamEntries returns a lazy iterator over matching entries.
 // The value pointer is nil for a stored null. Pass nil to match all entries
-// and optionally supply one OrderBy. Break to cancel the request. A terminal
+// and optionally supply one OrderBy on gRPC. Break to cancel the request. A terminal
 // error follows any successfully received rows.
 func StreamEntries[K comparable, V any](ctx context.Context, source NamedMap[K, V], predicate filters.Filter, order ...QueryOrder) iter.Seq2[Entry[K, *V], error] {
 	return iterateQuery(ctx, source, pb1.NamedCacheRequestType_QueryEntries, predicate, order, func(k *K, v *V) Entry[K, *V] {
@@ -43,7 +43,7 @@ func StreamEntries[K comparable, V any](ctx context.Context, source NamedMap[K, 
 	})
 }
 
-// StreamKeys returns a lazy, single-request iterator over matching keys.
+// StreamKeys returns a lazy iterator over matching keys.
 // Key queries are unordered. Pass nil to match all keys. Break to cancel.
 func StreamKeys[K comparable, V any](ctx context.Context, source NamedMap[K, V], predicate filters.Filter) iter.Seq2[K, error] {
 	return iterateQuery(ctx, source, pb1.NamedCacheRequestType_QueryKeys, predicate, nil, func(k *K, _ *V) K { return *k })
@@ -51,7 +51,7 @@ func StreamKeys[K comparable, V any](ctx context.Context, source NamedMap[K, V],
 
 // StreamValues returns one value per received row, retaining duplicates and
 // nil for stored nulls. Pass nil to match all values and optionally supply one
-// OrderBy. Break to cancel the request.
+// OrderBy on gRPC. Break to cancel the request.
 func StreamValues[K comparable, V any](ctx context.Context, source NamedMap[K, V], predicate filters.Filter, order ...QueryOrder) iter.Seq2[*V, error] {
 	return iterateQuery(ctx, source, pb1.NamedCacheRequestType_QueryValues, predicate, order, func(_ *K, v *V) *V { return v })
 }
@@ -198,7 +198,7 @@ func filteredQueryFrames[K comparable, V, R any](ctx context.Context, bc *baseCl
 		if cancel != nil {
 			defer cancel()
 		}
-		if err := bc.ensureClientConnectionContext(ctx); err != nil {
+		if err := bc.ensureEntryConnection(ctx); err != nil {
 			sendQueryError(ctx, out, err, func(e error) R { return row(nil, nil, e) })
 			return
 		}
@@ -230,7 +230,7 @@ func filteredQueryFrames[K comparable, V, R any](ctx context.Context, bc *baseCl
 				if key, err = selected.decode(k); err != nil {
 					return err
 				}
-			} else if kind != pb1.NamedCacheRequestType_QueryValues {
+			} else if kind != pb1.NamedCacheRequestType_QueryValues || bc.extend != nil {
 				if key, err = bc.keySerializer.Deserialize(k); err != nil {
 					return err
 				}
@@ -259,7 +259,7 @@ func filteredQueryFrames[K comparable, V, R any](ctx context.Context, bc *baseCl
 			}
 		}
 		var err error
-		if wireKind == pb1.NamedCacheRequestType_QueryEntries {
+		if wireKind == pb1.NamedCacheRequestType_QueryEntries || bc.extend != nil {
 			err = bc.queryEntries(ctx, filter, order, emit)
 		} else {
 			err = bc.queryScalar(ctx, bc.session.v1StreamManagerCache, wireKind, filter, order, emit)

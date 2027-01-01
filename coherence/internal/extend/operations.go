@@ -1,0 +1,441 @@
+/*
+ * Copyright (c) 2027 Oracle and/or its affiliates.
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+package extend
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"hash/crc32"
+	"math"
+
+	"github.com/oracle/coherence-go-client/v2/coherence/pof"
+)
+
+// NamedCacheProtocol 10. PartialResponse has its own type and continuation
+// properties. Neither a gRPC page token nor a LimitFilter anchor is valid here.
+const (
+	size              = 1
+	containsValue     = 3
+	putAll            = 7
+	clearCache        = 8
+	query             = 41
+	index             = 42
+	aggregateKeys     = 51
+	aggregateFilter   = 52
+	invoke            = 53
+	invokeKeys        = 54
+	invokeFilter      = 55
+	partial           = 1000
+	integerDecoration = 13
+	external          = 21
+	maxRows           = 1 << 20
+	maxPages          = 4096
+	maxResultBytes    = 128 << 20
+	maxCookie         = 64 << 10
+	pofBoolean        = -11
+	entrySetFormat    = -44 // compact POF integer 2
+)
+
+type Pair struct{ Key, Value []byte }
+
+// Use Binary.calculateNaturalPartition(0) on the associated Binary, but
+// never substitute the associated key for the cache key itself.
+func (h *Handle) key(k []byte) ([]byte, error) {
+	if len(k) < 2 || k[0] != external {
+		return nil, errors.New("missing POF key")
+	}
+	affinity := k
+	if h.AssociatedKey != nil {
+		a, err := h.AssociatedKey(k)
+		if err != nil {
+			return nil, err
+		}
+		if a != nil {
+			affinity = a
+		}
+	}
+	hash := int32(^crc32.ChecksumIEEE(affinity))
+	if hash == 0 {
+		hash = 17
+	}
+	if hash == math.MinInt32 {
+		return nil, errors.New("reserved Extend partition decoration")
+	}
+	return append(packed([]byte{integerDecoration}, int64(hash)), k...), nil
+}
+
+func undecorate(k []byte) []byte {
+	if len(k) == 0 || k[0] != integerDecoration {
+		return k
+	}
+	r := bytes.NewReader(k[1:])
+	n, err := readPacked(r, 32)
+	if err != nil || n == math.MinInt32 {
+		return nil
+	}
+	return k[len(k)-r.Len():]
+}
+
+// Controls are POF objects in the protocol writer. Keys and values are
+// opaque Binary instances with their own application serializer marker.
+func (m *message) control(i int64, frame []byte) error {
+	if len(frame) < 2 || frame[0] != external {
+		return errWire
+	}
+	m.ints(i)
+	*m = append(*m, frame[1:]...)
+	return nil
+}
+
+func (m *message) binary(b []byte) {
+	m.ints(pofBinary, int64(len(b)))
+	*m = append(*m, b...)
+}
+
+type operation struct {
+	code      int64
+	fields    message
+	mutation  bool
+	allowed   map[string]struct{}
+	seen      map[string]struct{}
+	traversal *traversal
+}
+
+// Keep duplicate detection and the byte budget across all fragments.
+type traversal struct {
+	cookies map[string]struct{}
+	bytes   int
+}
+
+func (h *Handle) selection(code int64, keys [][]byte, filter, agent []byte) (operation, error) {
+	op := operation{code: code, mutation: code == invokeKeys || code == invokeFilter, seen: make(map[string]struct{})}
+	switch code {
+	case getAll, invokeKeys, aggregateKeys:
+		if len(keys) > maxRows {
+			return op, errWire
+		}
+		op.allowed = make(map[string]struct{}, len(keys))
+		op.fields.ints(1, pofCollection, int64(len(keys)))
+		for _, k := range keys {
+			if _, ok := op.allowed[string(k)]; ok {
+				return op, errors.New("duplicate Extend key")
+			}
+			wire, err := h.key(k)
+			if err != nil {
+				return op, err
+			}
+			op.allowed[string(k)] = struct{}{}
+			op.fields.binary(wire)
+			if len(op.fields) > maxFrame {
+				return op, errWire
+			}
+		}
+	default:
+		if code == query || code == invokeFilter {
+			op.traversal = &traversal{cookies: make(map[string]struct{})}
+		}
+		if err := op.fields.control(1, filter); err != nil {
+			return op, err
+		}
+	}
+	if code != getAll && code != query {
+		if err := op.fields.control(2, agent); err != nil {
+			return op, err
+		}
+	}
+	return op, nil
+}
+
+func (h *Handle) execute(ctx context.Context, op operation, previous *Session, cookie []byte) (reply, *Session, error) {
+	var result reply
+	var owner *Session
+	if h.released.Load() {
+		return result, nil, ErrReleased
+	}
+	err := h.client.runOn(ctx, previous, func(ctx context.Context, s *Session) error {
+		if err := h.bind(ctx, s); err != nil {
+			return err
+		}
+		if h.released.Load() {
+			return ErrReleased
+		}
+		owner = s
+		ch := s.caches[h.name].id
+		s.next++
+		m := request(ch, op.code, namedCache, s.next)
+		m = append(m, op.fields...)
+		kind := int64(0)
+		if op.code == query || op.code == invokeFilter {
+			kind = partial
+			if cookie != nil {
+				m.ints(3)
+				m.binary(cookie)
+			}
+		}
+		var err error
+		result, err = s.exchangeWith(ctx, m, kind, op.mutation, func(frame []byte) (reply, error) {
+			return op.decode(frame, ch, kind, s.next)
+		})
+		return err
+	})
+	return result, owner, err
+}
+
+func (op operation) decode(frame []byte, ch, kind, id int64) (reply, error) {
+	var out reply
+	d := decoder{Reader: bytes.NewReader(frame)}
+	field, err := d.responseHeader(ch, kind, namedCache, id, false)
+	if err != nil {
+		return reply{}, err
+	}
+	if op.code == query {
+		if field != 2 {
+			return reply{}, errWire
+		}
+		d.expect(entrySetFormat, 5)
+	} else if field != 3 {
+		return reply{}, errWire
+	}
+	switch op.code {
+	case size:
+		d.expect(pofInt32)
+		out.count = int(d.number(32))
+		if out.count < 0 {
+			return reply{}, errWire
+		}
+	case containsValue:
+		d.expect(pofBoolean)
+		n := d.number(32)
+		if n != 0 && n != 1 {
+			return reply{}, errWire
+		}
+		out.flag = n == 1
+	case index, putAll, clearCache:
+		d.expect(pofNull)
+	case aggregateKeys, aggregateFilter, invoke:
+		// A present null is still a complete serialized Binary.
+		v, err := pof.NewRawValue(d.blob(pofBinary))
+		if err != nil {
+			return reply{}, errWire
+		}
+		out.value = v
+	case query, invokeKeys, invokeFilter, getAll:
+		d.expect(pofMap)
+		n := d.number(32)
+		if d.err != nil || n < 0 || n > int64(maxRows-len(op.seen)) || n > int64(d.Len()/4) {
+			return reply{}, errWire
+		}
+		for i := int64(0); i < n; i++ {
+			key := undecorate(d.blob(pofBinary))
+			if _, err := pof.NewRawValue(key); err != nil {
+				return reply{}, errWire
+			}
+			if _, ok := op.allowed[string(key)]; op.allowed != nil && !ok {
+				return reply{}, errWire
+			}
+			if _, dup := op.seen[string(key)]; dup {
+				return reply{}, errWire
+			}
+			op.seen[string(key)] = struct{}{}
+			value := d.blob(pofBinary)
+			if _, err := pof.NewRawValue(value); err != nil || d.err != nil {
+				return reply{}, errWire
+			}
+			out.rows = append(out.rows, Pair{key, value})
+		}
+	default:
+		return reply{}, errWire
+	}
+	if kind == partial {
+		state := op.traversal
+		if state == nil || len(frame) > maxResultBytes-state.bytes {
+			return reply{}, fmt.Errorf("%w: traversal limit", errWire)
+		}
+		state.bytes += len(frame)
+		// POF omits the null Binary cookie on the final page. The next
+		// two properties are separate LimitFilter state, unused here.
+		switch d.number(32) {
+		case 6:
+			out.cookie = d.blob(pofBinary)
+			if _, dup := state.cookies[string(out.cookie)]; dup || len(state.cookies) >= maxPages-1 || len(out.cookie) > maxCookie {
+				return reply{}, fmt.Errorf("%w: invalid continuation or page limit", errWire)
+			}
+			state.cookies[string(out.cookie)] = struct{}{}
+			d.expect(7)
+		case 7:
+		default:
+			return reply{}, errWire
+		}
+		d.expect(pofNull, 8, pofNull)
+	}
+	d.expect(-1)
+	if d.err != nil {
+		return reply{}, d.err
+	}
+	if d.Len() != 0 {
+		return reply{}, fmt.Errorf("%w: trailing operation %d data", errWire, op.code)
+	}
+	return out, nil
+}
+
+func (h *Handle) stream(ctx context.Context, op operation, emit func([]byte, []byte) error) error {
+	var owner *Session
+	var cookie []byte
+
+	for {
+		r, s, err := h.execute(ctx, op, owner, cookie)
+		if err != nil {
+			return err
+		}
+		for _, row := range r.rows {
+			if err = ctx.Err(); err != nil {
+				return err
+			}
+			if err = emit(row.Key, row.Value); err != nil {
+				return err
+			}
+		}
+		if r.cookie == nil {
+			return nil
+		}
+
+		owner, cookie = s, r.cookie
+	}
+}
+
+func (h *Handle) Size(ctx context.Context) (int, error) {
+	r, _, err := h.execute(ctx, operation{code: size}, nil, nil)
+	return r.count, err
+}
+
+func (h *Handle) Clear(ctx context.Context) error {
+	_, _, err := h.execute(ctx, operation{code: clearCache, mutation: true}, nil, nil)
+	return err
+}
+
+func (h *Handle) ContainsValue(ctx context.Context, b []byte) (bool, error) {
+	op := operation{code: containsValue}
+	op.fields.ints(1)
+	op.fields.binary(b)
+	r, _, err := h.execute(ctx, op, nil, nil)
+	return r.flag, err
+}
+
+func (h *Handle) Index(ctx context.Context, add bool, extractor []byte, sorted bool, cmp []byte) error {
+	op := operation{code: index, mutation: true}
+	if add {
+		op.fields.ints(1, pofTrue)
+	}
+	if err := op.fields.control(2, extractor); err != nil {
+		return err
+	}
+	if sorted {
+		op.fields.ints(3, pofTrue)
+	}
+	if len(cmp) > 0 {
+		if err := op.fields.control(4, cmp); err != nil {
+			return err
+		}
+	}
+	_, _, err := h.execute(ctx, op, nil, nil)
+	return err
+}
+
+func (h *Handle) GetAll(ctx context.Context, keys [][]byte, emit func([]byte, []byte) error) error {
+	op, err := h.selection(getAll, keys, nil, nil)
+	if err != nil {
+		return err
+	}
+	return h.stream(ctx, op, emit)
+}
+
+func (h *Handle) Query(ctx context.Context, filter []byte, emit func([]byte, []byte) error) error {
+	op, err := h.selection(query, nil, filter, nil)
+	if err != nil {
+		return err
+	}
+	return h.stream(ctx, op, emit)
+}
+
+func (h *Handle) InvokeAll(ctx context.Context, keys [][]byte, filter, agent []byte, emit func([]byte, []byte) error) error {
+	code := int64(invokeKeys)
+	if len(filter) > 0 {
+		code = invokeFilter
+	}
+	op, err := h.selection(code, keys, filter, agent)
+	if err != nil {
+		return err
+	}
+	return h.stream(ctx, op, emit)
+}
+
+func (h *Handle) Aggregate(ctx context.Context, keys [][]byte, filter, agent []byte) ([]byte, error) {
+	code := int64(aggregateKeys)
+	if len(filter) > 0 {
+		code = aggregateFilter
+	}
+	op, err := h.selection(code, keys, filter, agent)
+	if err != nil {
+		return nil, err
+	}
+	r, _, err := h.execute(ctx, op, nil, nil)
+	return r.value.Bytes(), err
+}
+
+func (h *Handle) Invoke(ctx context.Context, key, agent []byte) ([]byte, error) {
+	k, err := h.key(key)
+	if err != nil {
+		return nil, err
+	}
+	op := operation{code: invoke, mutation: true}
+	op.fields.ints(1)
+	op.fields.binary(k)
+	if err = op.fields.control(2, agent); err != nil {
+		return nil, err
+	}
+	r, _, err := h.execute(ctx, op, nil, nil)
+	return r.value.Bytes(), err
+}
+
+func (h *Handle) PutTTL(ctx context.Context, k, v []byte, ttl int64) ([]byte, error) {
+	r, err := h.call(ctx, put, k, v, ttl)
+	return r.value.Bytes(), err
+}
+
+func (h *Handle) PutAll(ctx context.Context, rows []Pair, ttl int64) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	if len(rows) > maxRows {
+		return errWire
+	}
+	for _, row := range rows {
+		if len(row.Key) < 2 || len(row.Value) < 2 || row.Key[0] != external || row.Value[0] != external {
+			return errWire
+		}
+	}
+	if ttl != 0 {
+		return h.putAllExpiring(ctx, rows, ttl)
+	}
+	op := operation{code: putAll, mutation: true}
+	op.fields.ints(1, pofMap, int64(len(rows)))
+	for _, row := range rows {
+		k, err := h.key(row.Key)
+		if err != nil {
+			return err
+		}
+		op.fields.binary(k)
+		op.fields.binary(row.Value)
+		if len(op.fields) > maxFrame {
+			return errWire
+		}
+	}
+	_, _, err := h.execute(ctx, op, nil, nil)
+	return err
+}

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -15,8 +15,9 @@ import (
 )
 
 // StreamEntryPages groups one [StreamEntries] query into independently owned
-// pages of at most size entries. Size must be positive. The server applies the
-// filter and optional order once. Pages have no resume token. Break to cancel.
+// pages of at most size entries. Size must be positive. Extend may need several
+// transfer requests for the same traversal. Only gRPC accepts OrderBy.
+// Pages have no resume token. Break to cancel.
 //
 // A short final page may precede a terminal error. Cancellation or deadline
 // expiry discards a partial page. Stored nulls have nil value pointers.

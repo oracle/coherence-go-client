@@ -37,6 +37,14 @@ ConfigurablePofContext.DefaultPofConfig = XmlHelper.LoadXml(pof);
 CacheFactory.Configure(XmlHelper.LoadXml(config), null);
 try
 {
+    using (var cache = CacheFactory.GetCache("shared-ops"))
+    {
+        var rows = cache.GetAll(new[] { "wide", "null", "missing" });
+        if (rows.Count != 2 || rows["wide"] is not 9007199254740993L
+                || !rows.Contains("null") || rows["null"] != null || rows.Contains("missing"))
+            throw new InvalidDataException("Unexpected bulk membership, numeric width or null");
+        cache["wide"] = 9007199254740995L;
+    }
     var key = new Key { Tenant = "shipment", Id = 9000000001L };
     using (var cache = CacheFactory.GetCache("parcels"))
     {

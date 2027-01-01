@@ -26,10 +26,12 @@ type Client struct {
 
 // Handle binds a cache name across connection generations until released.
 type Handle struct {
-	client     *Client
-	name       string
-	released   atomic.Bool
-	generation uint64 // under client gate
+	// AssociatedKey is installed once before publishing the handle.
+	AssociatedKey func([]byte) ([]byte, error)
+	client        *Client
+	name          string
+	released      atomic.Bool
+	generation    uint64 // under client gate
 }
 
 func Open(ctx context.Context, config Config) (*Client, error) {
@@ -77,6 +79,12 @@ func (c *Client) Profile() Profile {
 // and channel acquisition, under a single caller budget. Only a subsequent
 // call can initiate recovery, even for reads.
 func (c *Client) run(ctx context.Context, op func(context.Context, *Session) error) error {
+	return c.runOn(ctx, nil, op)
+}
+
+// Continuations cannot migrate to a replacement connection. Check under
+// the same gate as dispatch, before initiating any connection recovery.
+func (c *Client) runOn(ctx context.Context, previous *Session, op func(context.Context, *Session) error) error {
 	select {
 	case <-c.life.Done():
 		return net.ErrClosed
@@ -95,6 +103,9 @@ func (c *Client) run(ctx context.Context, op func(context.Context, *Session) err
 	stop := context.AfterFunc(c.life, cancel)
 	defer func() { stop(); cancel() }()
 	s := c.current.Load()
+	if previous != nil && (s != previous || previous.IsClosed()) {
+		return errors.New("Extend partial result lost its original connection")
+	}
 	if s == nil || s.IsClosed() {
 		var err error
 		s, err = c.connect(ctx)
@@ -176,12 +187,16 @@ func (h *Handle) Release(ctx context.Context) {
 	}
 }
 
-func (h *Handle) call(ctx context.Context, op int64, k, v []byte) (reply, error) {
+func (h *Handle) call(ctx context.Context, op int64, k, v []byte, ttl int64) (reply, error) {
 	var r reply
 	if h.released.Load() {
 		return r, ErrReleased
 	}
-	err := h.client.run(ctx, func(ctx context.Context, s *Session) error {
+	k, err := h.key(k)
+	if err != nil {
+		return r, err
+	}
+	err = h.client.run(ctx, func(ctx context.Context, s *Session) error {
 		if err := h.bind(ctx, s); err != nil {
 			return err
 		}
@@ -189,23 +204,23 @@ func (h *Handle) call(ctx context.Context, op int64, k, v []byte) (reply, error)
 			return ErrReleased
 		}
 		var err error
-		r, err = s.caches[h.name].call(ctx, op, k, v)
+		r, err = s.caches[h.name].callTTL(ctx, op, k, v, ttl)
 		return err
 	})
 	return r, err
 }
 
 func (h *Handle) Lookup(ctx context.Context, k []byte) ([]byte, bool, error) {
-	r, err := h.call(ctx, getAll, k, nil)
+	r, err := h.call(ctx, getAll, k, nil, 0)
 	return r.value.Bytes(), r.found, err
 }
 
 func (h *Handle) Put(ctx context.Context, k, v []byte) ([]byte, error) {
-	r, err := h.call(ctx, put, k, v)
+	r, err := h.call(ctx, put, k, v, 0)
 	return r.value.Bytes(), err
 }
 
 func (h *Handle) Remove(ctx context.Context, k []byte) ([]byte, error) {
-	r, err := h.call(ctx, remove, k, nil)
+	r, err := h.call(ctx, remove, k, nil, 0)
 	return r.value.Bytes(), err
 }
