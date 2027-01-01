@@ -1,8 +1,13 @@
 # Session gRPC interceptors
 
 Use `WithUnaryInterceptors` and `WithStreamInterceptors` to add standard gRPC
-client interceptors to one session. For example, these hooks log RPC timing and
-stream creation without changing request or error handling:
+client interceptors to one session.
+
+For bounded call counts, terminal statuses and durations, see the optional
+[RPC metrics collector](rpc-metrics.md).
+
+For example, these hooks log RPC timing and stream creation without changing
+request or error handling:
 
 ```go
 unary := func(ctx context.Context, method string, req, reply any,
