@@ -2031,3 +2031,40 @@ above 2^53 and retained currency. Separate topics in each direction use durable 
 before publication and verify every channel and position. The tests expect no TopicService on
 14.1.2-0-10. They exercise queues on all five lines. Scoped integration tests exchange values with
 a JSON session and verify that the POF session remains usable when the JSON session closes.
+
+## Changed-endpoint failover
+
+`interop.py --failover-only` keeps one real storage/NameService member alive
+while replacing a storage-disabled gRPC proxy twice, each time on a different
+port. The Go test uses the production `coherence:///` resolver and retains the
+same four sessions and eight NamedMap/NamedCache handles across both changes.
+It checks the discovered endpoint set, reads retained data after reconnect,
+then verifies fresh key and filter events from an independent Java storage
+writer. A listener removed before the first replacement must stay removed.
+Both JSON/POF clients and Java/POF storage are covered on v0 and v1; protocol and
+serializer selection must remain unchanged.
+
+The default `--failover-stop graceful` closes the proxy's Coherence instance.
+It requires the server correction for [Java #236](https://github.com/oracle/coherence/issues/236):
+older servers incorrectly report surviving caches as destroyed during local
+release. Clients must continue to honor genuine destruction. The strict orderly
+mode passed all five qualified server publications used for local validation;
+the current main CI target also runs it on both Go versions.
+
+`--failover-stop abrupt` deliberately kills only the selected proxy process.
+The compatibility workflow runs this separate endpoint-loss mode on every
+supported stock server and Go version. Receipts distinguish the two planned
+SIGKILL exits from normal exits and reject unexpected cleanup termination.
+The modes use identical retained-handle, discovery, read and event assertions.
+
+```bash
+for protocol in 0 1; do
+  python3 -B test/pof/interop.py "$live" "$work/cp" "$protocol" --failover-only || exit 1
+done
+```
+
+The runner verifies every owned process has exited as expected and no PID or
+output reader remains. This is proxy replacement coverage, not a snapshot,
+event replay or mutation retry guarantee.
+It complements the same-address scripted reconnect test, which deliberately
+changes cache IDs to reject use of stale IDs.
