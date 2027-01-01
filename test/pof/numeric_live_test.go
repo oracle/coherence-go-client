@@ -33,8 +33,7 @@ func TestLiveNumericAggregators(t *testing.T) {
 		id := extractors.Identity[int64]()
 		if format == "json" && os.Getenv("GO_POF_TEST_JSON_NUMERIC") != "1" {
 			_, err := coherence.Aggregate(ctx, m, a.LongSum(id))
-			g.Expect(err).To(gomega.HaveOccurred())
-			g.Expect(err.Error()).To(gomega.ContainSubstring("LongSum"))
+			expectNumericAliasFailure(t, err)
 			t.Log("actual published core lacks the seven numeric JSON aliases; server rejection and session reuse verified")
 			g.Expect(m.Size(ctx)).To(gomega.Equal(2))
 			return

@@ -7,6 +7,7 @@ package pof_test
 
 import (
 	"context"
+	"errors"
 	"math"
 	"math/big"
 	"os"
@@ -20,7 +21,9 @@ import (
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 	v0 "github.com/oracle/coherence-go-client/v2/proto"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 // Public factories are tested against the actual alias resource in the test
@@ -31,8 +34,7 @@ func TestLiveJSONNumericBoundaries(t *testing.T) {
 		id := e.Identity[float64]()
 		if format == "json" && os.Getenv("GO_POF_TEST_JSON_NUMERIC") != "1" {
 			_, err := c.Aggregate(ctx, m, a.DoubleAverage(id))
-			g.Expect(err).To(gomega.HaveOccurred())
-			g.Expect(err.Error()).To(gomega.ContainSubstring("DoubleAverage"))
+			expectNumericAliasFailure(t, err)
 			g.Expect(m.Size(ctx)).To(gomega.Equal(0))
 			t.Log("actual core lacks numeric aliases: explicit server rejection and reuse")
 			return
@@ -143,4 +145,17 @@ func sameNumericFloat(t *testing.T, got, want float64) {
 	if math.Float64bits(got) != math.Float64bits(want) {
 		t.Fatalf("got %v (%x), want %v (%x)", got, math.Float64bits(got), want, math.Float64bits(want))
 	}
+}
+
+// Servers may sanitize the deserialization error. Do not require a class name
+// in its text; retain the fault and prove healthy reuse in the caller instead.
+func expectNumericAliasFailure(t *testing.T, err error) {
+	t.Helper()
+	g := gomega.NewWithT(t)
+	g.Expect(err).To(gomega.HaveOccurred())
+	g.Expect(errors.Is(err, pof.ErrUnsupported)).To(gomega.BeFalse())
+	g.Expect(errors.Is(err, context.Canceled)).To(gomega.BeFalse())
+	g.Expect(errors.Is(err, context.DeadlineExceeded)).To(gomega.BeFalse())
+	g.Expect(status.Code(err)).To(gomega.BeElementOf(codes.Internal, codes.Unknown))
+	t.Logf("unavailable numeric alias returned: %v", err)
 }
