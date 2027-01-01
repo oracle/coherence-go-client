@@ -36,6 +36,7 @@ to a Coherence Cluster using gRPC for the network transport.
 * FIFO, paged and double-ended queues, and topics with publishers and durable subscriber groups. See [messaging support](#messaging-transport).
 * Full support for Go generics in all Coherence API's
 * Opt-in [session gRPC interceptors](docs/session-interceptors.md) for unary calls and stream creation
+* Opt-in [bounded client RPC metrics](docs/rpc-metrics.md), with application-owned export and no metrics server
 
 #### Requirements
 
