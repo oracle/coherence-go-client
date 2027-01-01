@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -114,6 +114,9 @@ type SessionOptions struct {
 	DisconnectTimeout  time.Duration
 	ReadyTimeout       time.Duration
 	TlSConfig          *tls.Config
+	// The private pointer preserves SessionOptions comparability. Its lists are
+	// copied by options and session construction; function values stay shared.
+	interceptors *sessionInterceptors
 }
 
 // NewSession connects to a proxy and negotiates the cache protocol. JSON is
@@ -231,7 +234,11 @@ func configuredSession(ctx context.Context, options ...func(*SessionOptions)) (*
 	for _, f := range options {
 		f(&opts)
 	}
+	if err := opts.validateInterceptors(); err != nil {
+		return nil, err
+	}
 	*session.sessOpts = opts
+	session.sessOpts.copyInterceptors()
 	if opts.verifiedExpiry != nil && opts.verifiedExpiry.err != nil {
 		return nil, opts.verifiedExpiry.err
 	}
@@ -643,6 +650,14 @@ func (s *Session) ensureConnectionContext(ctx context.Context) error {
 		MinConnectTimeout: 10 * time.Second,
 	})
 	s.dialOptions = append(s.dialOptions, connOpt)
+	if hooks := s.sessOpts.interceptors; hooks != nil {
+		if len(hooks.unary) > 0 {
+			s.dialOptions = append(s.dialOptions, grpc.WithChainUnaryInterceptor(hooks.unary...))
+		}
+		if len(hooks.stream) > 0 {
+			s.dialOptions = append(s.dialOptions, grpc.WithChainStreamInterceptor(hooks.stream...))
+		}
+	}
 
 	//nolint:staticcheck // SA1019 - ignore for the moment
 	conn, err := grpc.DialContext(s.sessionConnectCtx, s.sessOpts.Address, s.dialOptions...)
@@ -770,9 +785,10 @@ func (s *Session) waitForReady(parent context.Context) error {
 }
 
 // GetOptions returns a copy of the session's configuration. Changing the
-// returned format or registry does not reconfigure this session.
+// returned format, registry or interceptor options does not reconfigure this session.
 func (s *Session) GetOptions() *SessionOptions {
 	options := *s.sessOpts
+	options.copyInterceptors()
 	return &options
 }
 

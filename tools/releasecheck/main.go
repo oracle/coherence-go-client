@@ -153,9 +153,13 @@ func qualify(version, ref, output string) error {
 		}
 	}
 	proxyURL := (&url.URL{Scheme: "file", Path: filepath.ToSlash(proxy)}).String()
+	// Candidate commits can share a proposed release version. Go's persistent
+	// module index assumes each module-cache path is immutable, so keep that
+	// path specific to the exact source even when CI reuses its build cache.
+	consumerCache := filepath.Join(output, moduleCache, commit)
 	env := environment(map[string]string{
 		"GOENV": "off", "GOWORK": "off", "GOTOOLCHAIN": "local", "GOFLAGS": "",
-		"GOMODCACHE": filepath.Join(output, moduleCache),
+		"GOMODCACHE": consumerCache,
 		"GOPROXY":    proxyURL + ",https://proxy.golang.org",
 		"GONOSUMDB":  modulePath, "GONOPROXY": "none", "GOPRIVATE": "", "GOSUMDB": "sum.golang.org",
 	})
@@ -185,11 +189,11 @@ func qualify(version, ref, output string) error {
 	if err = json.Unmarshal(selected, &installed); err != nil {
 		return err
 	}
-	expectedDir := filepath.Join(output, moduleCache, filepath.FromSlash(modulePath)+"@"+version)
+	expectedDir := filepath.Join(consumerCache, filepath.FromSlash(modulePath)+"@"+version)
 	if installed.Path != modulePath || installed.Version != version || installed.Dir != expectedDir || installed.Sum == "" || len(installed.Replace) != 0 {
 		return fmt.Errorf("unexpected consumer module selection: %s", selected)
 	}
-	downloaded, err := os.ReadFile(filepath.Join(output, moduleCache, "cache", "download", filepath.FromSlash(modulePath), "@v", version+".zip"))
+	downloaded, err := os.ReadFile(filepath.Join(consumerCache, "cache", "download", filepath.FromSlash(modulePath), "@v", version+".zip"))
 	if err != nil {
 		return err
 	}
