@@ -285,54 +285,8 @@ func lostConfirmation(t *testing.T, ctx context.Context, target string, open fun
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	check(t, err)
 	defer func() { _ = l.Close() }()
-	var hold atomic.Bool
-	held := make(chan struct{})
-	release := make(chan struct{})
-	defer close(release)
-	done := make(chan error, 1)
-	go func() {
-		down, e := l.Accept()
-		if e != nil {
-			done <- e
-			return
-		}
-		defer func() { _ = down.Close() }()
-		up, e := new(net.Dialer).DialContext(ctx, "tcp", target)
-		if e != nil {
-			done <- e
-			return
-		}
-		defer func() { _ = up.Close() }()
-		end := time.Now().Add(20 * time.Second)
-		_ = down.SetDeadline(end)
-		_ = up.SetDeadline(end)
-		sent := make(chan struct{})
-		go func() { _, _ = io.Copy(up, down); close(sent) }()
-		buf := make([]byte, 32768)
-		for {
-			n, e := up.Read(buf)
-			if e != nil {
-				done <- e
-				return
-			}
-			if hold.Load() {
-				close(held)
-				select {
-				case <-release:
-					return
-				case <-sent:
-				}
-				// Delivery after cancellation cannot confirm this or any later write.
-				_, _ = down.Write(buf[:n])
-				done <- nil
-				return
-			}
-			if _, e = down.Write(buf[:n]); e != nil {
-				done <- e
-				return
-			}
-		}
-	}()
+	hold, held, done, release := holdReply(ctx, l, target)
+	defer release()
 	s := open(l.Addr().String())
 	defer s.Close()
 	cache, err := coherence.GetNamedCache[string, int32](s, "routes")
@@ -380,4 +334,56 @@ func lostConfirmation(t *testing.T, ctx context.Context, target string, open fun
 		t.Fatalf("pre-canceled write appeared: %v", e)
 	}
 	t.Log("TLS relay verified pre-cancel, applied write, lost confirmation and connection retirement")
+}
+
+// Forward opaque bytes until the caller selects a reply to withhold.
+func holdReply(ctx context.Context, l net.Listener, target string) (*atomic.Bool, <-chan struct{}, <-chan error, func()) {
+	var hold atomic.Bool
+	held := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		down, e := l.Accept()
+		if e != nil {
+			done <- e
+			return
+		}
+		defer func() { _ = down.Close() }()
+		up, e := new(net.Dialer).DialContext(ctx, "tcp", target)
+		if e != nil {
+			done <- e
+			return
+		}
+		defer func() { _ = up.Close() }()
+		end := time.Now().Add(20 * time.Second)
+		_ = down.SetDeadline(end)
+		_ = up.SetDeadline(end)
+		sent := make(chan struct{})
+		go func() { _, _ = io.Copy(up, down); close(sent) }()
+		buf := make([]byte, 32768)
+		for {
+			n, e := up.Read(buf)
+			if e != nil {
+				done <- e
+				return
+			}
+			if hold.Load() {
+				close(held)
+				select {
+				case <-release:
+					return
+				case <-sent:
+				}
+				// Delivery after cancellation cannot confirm this or any later operation.
+				_, _ = down.Write(buf[:n])
+				done <- nil
+				return
+			}
+			if _, e = down.Write(buf[:n]); e != nil {
+				done <- e
+				return
+			}
+		}
+	}()
+	return &hold, held, done, func() { close(release) }
 }

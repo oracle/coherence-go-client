@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2025, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
+	"github.com/oracle/coherence-go-client/v2/coherence/internal/extend"
 	"github.com/oracle/coherence-go-client/v2/coherence/publisher"
 	"github.com/oracle/coherence-go-client/v2/coherence/subscriber"
 	"github.com/oracle/coherence-go-client/v2/coherence/subscribergroup"
@@ -159,6 +160,9 @@ func GetNamedTopic[V any](ctx context.Context, session *Session, topicName strin
 		return nil, err
 	}
 	defer leave()
+	if session.extend != nil {
+		return extendNamedTopic[V](ctx, session, topicName, topicOptions)
+	}
 	m, err := session.openMessaging(ctx, topicServiceProtocol)
 	if err != nil {
 		return nil, err
@@ -205,6 +209,7 @@ func GetNamedTopic[V any](ctx context.Context, session *Session, topicName strin
 }
 
 type topicPublisher[V any] struct {
+	native               *extend.TopicChannel
 	manager              *streamManagerV1
 	session              *Session
 	topicName            string
@@ -242,7 +247,7 @@ func (tp *topicPublisher[V]) isClosed() bool {
 	s := tp.session
 	s.clientMutex.RLock()
 	defer s.clientMutex.RUnlock()
-	return s.publishers[tp.publisherID] != tp
+	return s.publishers[tp.publisherID] != tp || tp.native != nil && tp.native.Closed()
 }
 
 func (tp *topicPublisher[V]) detach() bool {
@@ -261,7 +266,13 @@ func (tp *topicPublisher[V]) Close(ctx context.Context) error {
 	if !tp.detach() {
 		return ErrPublisherClosed
 	}
+	if tp.native != nil {
+		tp.native.Close()
+	}
 	tp.generatePublisherLifecycleEvent(tp, PublisherReleased)
+	if tp.native != nil {
+		return nil
+	}
 	return tp.manager.destroyPublisherOrSubscriber(ctx, tp.proxyID, pb1topics.TopicServiceRequestType_DestroyPublisher)
 }
 
@@ -280,6 +291,7 @@ func (tp *topicPublisher[V]) ensureTopicChannel() int32 {
 }
 
 type baseTopicsClient[V any] struct {
+	native               *extend.TopicChannel
 	manager              *streamManagerV1
 	session              *Session
 	valueSerializer      Serializer[V]
@@ -306,7 +318,15 @@ func (bt *baseTopicsClient[V]) Destroy(ctx context.Context) error {
 
 	// TopicDestroyed can arrive on the response stream before Complete.
 	// Neither the handle table nor a lifecycle callback may block that stream.
-	if err := bt.manager.destroyTopic(ctx, bt.name); err != nil {
+	var err error
+	if bt.native != nil {
+		ctx, cancel := s.messagingContext(ctx)
+		defer cancel()
+		err = bt.native.Destroy(ctx)
+	} else {
+		err = bt.manager.destroyTopic(ctx, bt.name)
+	}
+	if err != nil {
 		s.clientMutex.Lock()
 		bt.destroying = false
 		s.clientMutex.Unlock()
@@ -314,6 +334,9 @@ func (bt *baseTopicsClient[V]) Destroy(ctx context.Context) error {
 	}
 	// An earlier event may already have detached this handle.
 	_ = bt.detach(TopicDestroyed)
+	if bt.native != nil {
+		bt.native.Close()
+	}
 	return nil
 }
 
@@ -336,7 +359,7 @@ func (bt *baseTopicsClient[V]) String() string {
 func (bt *baseTopicsClient[V]) active() bool {
 	bt.session.clientMutex.RLock()
 	defer bt.session.clientMutex.RUnlock()
-	return bt.currentTopic() != nil && !bt.destroying
+	return bt.currentTopic() != nil && !bt.destroying && (bt.native == nil || !bt.native.Closed())
 }
 
 func (bt *baseTopicsClient[V]) CreatePublisher(ctx context.Context, options ...func(cache *publisher.Options)) (Publisher[V], error) {
@@ -357,12 +380,18 @@ func (bt *baseTopicsClient[V]) CreateSubscriberGroup(ctx context.Context, subscr
 	if !bt.active() {
 		return ErrTopicDestroyedOrReleased
 	}
+	if bt.native != nil {
+		return extendGroup(ctx, bt.session, bt.native, subscriberGroup, true, options...)
+	}
 	return createSubscriberGroup(ctx, bt.session, bt.manager, bt.name, subscriberGroup, options...)
 }
 
 func (bt *baseTopicsClient[V]) DestroySubscriberGroup(ctx context.Context, subscriberGroup string) error {
 	if !bt.active() {
 		return ErrTopicDestroyedOrReleased
+	}
+	if bt.native != nil {
+		return extendGroup(ctx, bt.session, bt.native, subscriberGroup, false)
 	}
 	return bt.manager.destroySubscriberGroup(ctx, bt.topicID, subscriberGroup)
 }
@@ -377,11 +406,11 @@ func (bt *baseTopicsClient[V]) currentTopic() *namedTopic[V] {
 	return t
 }
 
-func newPublisher[V any](session *Session, m *streamManagerV1, result *publisher.EnsurePublisherResult, topicName string, options *publisher.Options) (Publisher[V], error) {
+func newPublisher[V any](session *Session, m *streamManagerV1, native *extend.TopicChannel, result *publisher.EnsurePublisherResult, topicName string, options *publisher.Options) (Publisher[V], error) {
 	if result.ChannelCount <= 0 || result.ProxyID == 0 {
 		return nil, errors.New("invalid publisher response")
 	}
-	tp := &topicPublisher[V]{
+	tp := &topicPublisher[V]{native: native,
 		manager:             m,
 		publisherID:         result.PublisherID,
 		session:             session,
@@ -409,17 +438,24 @@ func newPublisher[V any](session *Session, m *streamManagerV1, result *publisher
 	if m != session.v1StreamManagerTopics {
 		return nil, ErrMessagingDisconnected
 	}
+	if native != nil && session.publishers[result.PublisherID] != nil {
+		return nil, errors.New("duplicate Extend publisher ID")
+	}
 	session.publishers[result.PublisherID] = tp
+	if native != nil {
+		native.Start(tp.extendEvent)
+		return tp, nil
+	}
 
 	session.publisherIDMap.Add(tp.publisherID, tp.proxyID)
 	return tp, nil
 }
 
-func newSubscriber[V any](session *Session, m *streamManagerV1, result *subscriber.EnsureSubscriberResult, topicName string, options *subscriber.Options) (Subscriber[V], error) {
+func newSubscriber[V any](session *Session, m *streamManagerV1, native *extend.TopicChannel, result *subscriber.EnsureSubscriberResult, topicName string, options *subscriber.Options) (Subscriber[V], error) {
 	if result.ProxyID == 0 {
 		return nil, errors.New("invalid subscriber response")
 	}
-	ts := &topicSubscriber[V]{
+	ts := &topicSubscriber[V]{native: native,
 		manager:         m,
 		SubscriberID:    result.SubscriberID,
 		UUID:            result.UUID,
@@ -439,7 +475,14 @@ func newSubscriber[V any](session *Session, m *streamManagerV1, result *subscrib
 	if m != session.v1StreamManagerTopics {
 		return nil, ErrMessagingDisconnected
 	}
+	if native != nil && session.subscribers[result.SubscriberID] != nil {
+		return nil, errors.New("duplicate Extend subscriber ID")
+	}
 	session.subscribers[result.SubscriberID] = ts
+	if native != nil {
+		native.Start(ts.extendEvent)
+		return ts, nil
+	}
 
 	session.subscriberIDMap.Add(ts.SubscriberID, ts.proxyID)
 
@@ -447,6 +490,7 @@ func newSubscriber[V any](session *Session, m *streamManagerV1, result *subscrib
 }
 
 type topicSubscriber[V any] struct {
+	native               *extend.TopicChannel
 	receives             requestGate
 	manager              *streamManagerV1
 	session              *Session
@@ -472,7 +516,7 @@ func (ts *topicSubscriber[V]) isClosed() bool {
 	s := ts.session
 	s.clientMutex.RLock()
 	defer s.clientMutex.RUnlock()
-	return s.subscribers[ts.SubscriberID] != ts
+	return s.subscribers[ts.SubscriberID] != ts || ts.native != nil && ts.native.Closed()
 }
 
 func (ts *topicSubscriber[V]) detach() bool {
@@ -491,7 +535,13 @@ func (ts *topicSubscriber[V]) Close(ctx context.Context) error {
 	if !ts.detach() {
 		return ErrSubscriberClosed
 	}
+	if ts.native != nil {
+		ts.native.Close()
+	}
 	ts.generateSubscriberLifecycleEvent(ts, SubscriberReleased)
+	if ts.native != nil {
+		return nil
+	}
 	return ts.manager.destroyPublisherOrSubscriber(ctx, ts.proxyID, pb1topics.TopicServiceRequestType_DestroySubscriber)
 }
 
@@ -500,12 +550,18 @@ func commitInternal[V any](ctx context.Context, ts *topicSubscriber[V], channel 
 		return nil, ErrSubscriberClosed
 	}
 
+	if ts.native != nil {
+		return ts.extendCommit(ctx, channel, position)
+	}
 	return ts.manager.commit(ctx, ts.proxyID, channel, position)
 }
 
 func (ts *topicSubscriber[V]) DestroySubscriberGroup(ctx context.Context, subscriberGroup string) error {
 	if ts.isClosed() {
 		return ErrSubscriberClosed
+	}
+	if ts.native != nil {
+		return ErrUnsupportedOperation
 	}
 	return ts.manager.destroySubscriberGroup(ctx, ts.proxyID, subscriberGroup)
 }
@@ -533,7 +589,12 @@ func (ts *topicSubscriber[V]) Receive(ctx context.Context) ([]*subscriber.Receiv
 	if ts.isClosed() {
 		return nil, ErrSubscriberClosed
 	}
-	rows, err := ts.manager.receiveTopic(ctx, ts.proxyID, &ts.options.MaxMessages)
+	var rows []*pb1topics.TopicElement
+	if ts.native != nil {
+		rows, err = ts.extendReceive(ctx)
+	} else {
+		rows, err = ts.manager.receiveTopic(ctx, ts.proxyID, &ts.options.MaxMessages)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -633,6 +694,9 @@ func createPublisher[V any](ctx context.Context, session *Session, parent *baseT
 
 	ctx, cancel := session.messagingContext(ctx)
 	defer cancel()
+	if session.extend != nil {
+		return extendPublisher(ctx, session, parent, topicName, publisherOptions)
+	}
 	m, err := session.topicService(ctx)
 	if err != nil {
 		return nil, err
@@ -645,7 +709,7 @@ func createPublisher[V any](ctx context.Context, session *Session, parent *baseT
 		return nil, err
 	}
 
-	return newPublisher[V](session, m, result, topicName, publisherOptions)
+	return newPublisher[V](session, m, nil, result, topicName, publisherOptions)
 }
 
 // CreateSubscriberWithTransformer creates a subscriber which will transform the value from the topic using
@@ -690,6 +754,9 @@ func createSubscriber[V any](ctx context.Context, session *Session, parent *base
 
 	ctx, cancel := session.messagingContext(ctx)
 	defer cancel()
+	if session.extend != nil {
+		return extendSubscriber(ctx, session, parent, topicName, subscriberOptions)
+	}
 	m, err := session.topicService(ctx)
 	if err != nil {
 		return nil, err
@@ -702,7 +769,7 @@ func createSubscriber[V any](ctx context.Context, session *Session, parent *base
 		return nil, err
 	}
 
-	return newSubscriber[V](session, m, result, topicName, subscriberOptions)
+	return newSubscriber[V](session, m, nil, result, topicName, subscriberOptions)
 }
 
 // CreateSubscriberGroup creates a topic subscriber group.
@@ -727,6 +794,9 @@ func createSubscriberGroup(ctx context.Context, session *Session, expected *stre
 
 	ctx, cancel := session.messagingContext(ctx)
 	defer cancel()
+	if session.extend != nil {
+		return createExtendGroup(ctx, session, topicName, subscriberGroup)
+	}
 	m, err := session.topicService(ctx)
 	if err != nil {
 		return err

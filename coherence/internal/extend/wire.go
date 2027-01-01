@@ -144,6 +144,9 @@ func connectRequest(id int64, cfg Config, ns, redirected bool) (message, error) 
 	versions := pof.Map{{Key: "MessagingProtocol", Value: []int32{messaging, messaging}}}
 	if ns {
 		versions = append(versions, pof.MapEntry{Key: "NameServiceProtocol", Value: []int32{1, 1}})
+	} else if cfg.topics {
+		versions = append(versions, pof.MapEntry{Key: "TopicServiceProtocol", Value: []int32{1, 1}},
+			pof.MapEntry{Key: "NamedTopicProtocol", Value: []int32{1, 1}})
 	} else {
 		versions = append(versions, pof.MapEntry{Key: "CacheServiceProtocol", Value: []int32{service, service}},
 			pof.MapEntry{Key: "NamedCacheProtocol", Value: []int32{namedCache, namedCache}})
@@ -230,23 +233,27 @@ func (d *decoder) readBlob() []byte {
 func (d *decoder) connectionIDs() {
 	d.expect(pofArray, 2) // Object[] {connection UUID, process UUID}
 	for range 2 {
-		d.expect(14, 0, 0, pofInt64)
-		d.number(64)
-		// The POF writer can omit zero-valued primitive properties.
-		last := int64(0)
-		for d.err == nil {
-			i := d.number(32)
-			if i == -1 {
-				break
-			}
-			if i <= last || i > 6 {
-				d.err = errWire
-				return
-			}
-			d.expect(pofInt32)
-			d.number(32)
-			last = i
+		d.uuid()
+	}
+}
+
+func (d *decoder) uuid() {
+	d.expect(14, 0, 0, pofInt64)
+	d.number(64)
+	// The POF writer can omit zero-valued primitive properties.
+	last := int64(0)
+	for d.err == nil {
+		i := d.number(32)
+		if i == -1 {
+			break
 		}
+		if i <= last || i > 6 {
+			d.err = errWire
+			return
+		}
+		d.expect(pofInt32)
+		d.number(32)
+		last = i
 	}
 }
 

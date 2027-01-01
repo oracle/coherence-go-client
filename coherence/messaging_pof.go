@@ -20,7 +20,7 @@ var (
 )
 
 func checkMessageType[V any](s *Session) error {
-	if s.GetTransport() == TransportExtend {
+	if s.GetTransport() == TransportExtend && !s.sessOpts.POFMessaging {
 		return ErrUnsupportedOperation
 	}
 	if s.sessOpts.Format != "pof" {

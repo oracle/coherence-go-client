@@ -9,7 +9,15 @@
   <caching-scheme-mapping>
     <cache-mapping><cache-name>*</cache-name><scheme-name>shared</scheme-name></cache-mapping>
   </caching-scheme-mapping>
+  <topic-scheme-mapping>
+    <topic-mapping><topic-name>*</topic-name><scheme-name>proof-topics</scheme-name></topic-mapping>
+  </topic-scheme-mapping>
   <caching-schemes>
+    <paged-topic-scheme>
+      <scheme-name>proof-topics</scheme-name>
+      <service-name>ProofTopics</service-name>
+      <channel-count>3</channel-count>
+    </paged-topic-scheme>
     <distributed-scheme>
       <scheme-name>shared</scheme-name>
       <service-name>ProofData</service-name>

@@ -73,10 +73,14 @@ func TestSessionTransportOptions(t *testing.T) {
 	t.Setenv(envReadyTimeout, "not an Extend option")
 	t.Setenv(envDisconnectTimeout, "not an Extend option")
 	base := []func(*SessionOptions){WithTransport(TransportExtend), WithPlainText(), WithFormat("pof"), WithAddress("127.0.0.1:7777"), WithRequestTimeout(time.Second)}
+	messaging, err := configuredSession(ctx, append(base, WithPOFMessaging())...)
+	if err != nil || !messaging.sessOpts.POFMessaging || messaging.Capabilities().NamedTopicVersion != 0 {
+		t.Fatalf("POF opt-in must not imply a negotiated topic connection: %v", err)
+	}
 	for name, opt := range map[string]func(*SessionOptions){
 		"implicit address": WithAddress(""), "implicit TLS": func(o *SessionOptions) { o.PlainText = false },
 		"format": WithFormat("json"), "number": WithJSONNumbers(), "scope": WithScope("other"),
-		"messaging": WithPOFMessaging(), "expiry": WithVerifiedV1Expiry(), "ready": WithReadyTimeout(time.Second),
+		"expiry": WithVerifiedV1Expiry(), "ready": WithReadyTimeout(time.Second),
 		"disconnect": WithDisconnectTimeout(time.Second), "request": WithRequestTimeout(-1),
 		"tls": WithTLSConfig(&tls.Config{}), "cert": WithTLSClientCert("cert"), "key": WithTLSClientKey("key"),
 		"CA": WithTLSCertsPath("CA"), "ignore": WithIgnoreInvalidCerts(),

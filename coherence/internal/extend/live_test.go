@@ -94,7 +94,7 @@ func port(t *testing.T, exclude int) int {
 
 // The Java member writes a new model and checks the final stored data.
 // An explicit classpath keeps the unit suite independent of Java.
-func startPeer(t *testing.T, ctx context.Context, jar string) (netip.AddrPort, func(string)) {
+func startPeer(t *testing.T, ctx context.Context, jar, peer string) (netip.AddrPort, func(string)) {
 	t.Helper()
 	classes := t.TempDir()
 	files, err := filepath.Glob("testdata/*.java")
@@ -114,7 +114,7 @@ func startPeer(t *testing.T, ctx context.Context, jar string) (netip.AddrPort, f
 		"-Dcoherence.localhost=127.0.0.1", "-Dcoherence.wka=127.0.0.1",
 		fmt.Sprintf("-Dcoherence.cluster=go-extend-%d-%d", os.Getpid(), proxy), "-Dcoherence.clusterport="+strconv.Itoa(cluster),
 		"-Dcoherence.cacheconfig=server.xml", "-Dcoherence.pof.config=pof.xml", "-Dcoherence.serializer=pof",
-		"-Dproof.port="+strconv.Itoa(proxy), "-cp", classes+sep+"testdata"+sep+jar, "sample.Peer")
+		"-Dproof.port="+strconv.Itoa(proxy), "-cp", classes+sep+"testdata"+sep+jar, "sample."+peer)
 	var log bytes.Buffer
 	cmd.Stderr = &log
 	in, err := cmd.StdinPipe()
@@ -157,7 +157,7 @@ func TestJavaCache(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	t.Cleanup(cancel)
-	addr, verify := startPeer(t, ctx, jar)
+	addr, verify := startPeer(t, ctx, jar, "Peer")
 	registry := proofRegistry(t)
 	open := func() *coherence.Session {
 		t.Helper()

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -76,6 +76,11 @@ func topicInfo[V any](ctx context.Context, topic NamedTopic[V], op topics.TopicS
 	if !ok || t == nil || !t.active() {
 		return ErrTopicDestroyedOrReleased
 	}
+	if t.native != nil {
+		ctx, cancel := t.session.messagingContext(ctx)
+		defer cancel()
+		return t.extendInfo(ctx, op, request, reply)
+	}
 	// Channel count and group listing belong to the service. Remaining
 	// messages needs the named topic proxy even if its request has a name.
 	id := t.topicID
@@ -110,6 +115,11 @@ func subscriberInfo[V any](ctx context.Context, sub Subscriber[V], op topics.Top
 	s, ok := sub.(*topicSubscriber[V])
 	if !ok || s == nil || s.isClosed() {
 		return ErrSubscriberClosed
+	}
+	if s.native != nil {
+		ctx, cancel := s.session.messagingContext(ctx)
+		defer cancel()
+		return s.extendInfo(ctx, op, request, reply)
 	}
 	return s.manager.topicResult(ctx, s.proxyID, op, request, reply)
 }

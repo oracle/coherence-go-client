@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2025, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -165,6 +165,9 @@ func (bt *baseTopicsClient[V]) detach(eventType TopicLifecycleEventType) error {
 	bt.lifecycleListenersV1 = nil
 	s.clientMutex.Unlock()
 
+	if bt.native != nil && eventType == TopicReleased {
+		bt.native.Close()
+	}
 	if len(listeners) == 0 {
 		return nil
 	}

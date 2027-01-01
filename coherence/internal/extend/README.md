@@ -1,4 +1,4 @@
-# Native Extend cache proof
+# Native Extend interoperability tests
 
 [Go #455](https://github.com/oracle/coherence-go-client/issues/455) checks
 whether an older Go POF model can safely edit a newer Java object through a
@@ -8,7 +8,7 @@ The Go client's gRPC defaults are unchanged.
 
 ## Scope
 
-* Connect by direct TCP or scoped NameService v1. Offer only Messaging 3,
+* Connect by direct TCP or scoped NameService v1. For caches offer only Messaging 3,
   CacheService 1 and NamedCache 10. Channel zero can reply with the Java
   pre-negotiation factory version 4. Open CacheService on channel zero,
   ensure the cache on the service channel, and confirm the returned
@@ -48,6 +48,25 @@ transformed filtering, expiry, near readers, continuous views and reuse.
 and checks restoration over mTLS. The [epic](https://github.com/oracle/coherence-go-client/issues/454)
 tracks additional services. All publication decisions remain separate.
 
+## Topic coverage
+
+[Go #460](https://github.com/oracle/coherence-go-client/issues/460) exercises
+[POF Topics](../../../docs/session-transport.md#native-extend-topics) in
+`TestJavaTopics`. Each handle negotiates Messaging 3, TopicService 1 and
+NamedTopic 1 on a separate connection. The Java peer in
+[testdata/TopicPeer.java](testdata/TopicPeer.java) writes a wide integer
+and reads an ordered batch published by Go from an independent durable
+group. Go checks redelivery before commit, restart after commit, channel
+reassignment and loss of ownership even after reacquisition. An opaque
+relay holds the publish reply until a separate subscriber observes the
+stored value. Canceling the call then leaves the outcome uncertain and
+the cache connection usable.
+
+`TestTopicServiceIsolation` exercises both service refusals on loopback.
+`TestTopicWire` and `TestTopicCancel` cover response identity, incomplete
+and partial results, retired channels and a commit losing confirmation.
+These are scripted controls. The CE 26.10 test uses the simple subscriber.
+
 ## Cache operation coverage
 
 [Go #458](https://github.com/oracle/coherence-go-client/issues/458) exercises
@@ -70,7 +89,7 @@ checks its SHA-256 and runs both tests on both supported Go versions.
 ```sh
 go test -race ./coherence/internal/extend
 export EXTEND_COHERENCE_JAR="$HOME/.m2/repository/com/oracle/coherence/ce/coherence/26.10/coherence-26.10.jar"
-go test -race -v -count=1 -timeout=4m -run '^TestJava(Cache|Connectivity)$' ./coherence/internal/extend
+go test -race -v -count=1 -timeout=4m -run '^TestJava(Cache|Connectivity|Topics)$' ./coherence/internal/extend
 ```
 
 [Go #457](https://github.com/oracle/coherence-go-client/issues/457) adds

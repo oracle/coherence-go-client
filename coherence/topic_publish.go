@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -69,6 +69,9 @@ func (tp *topicPublisher[V]) publish(ctx context.Context, values []V) ([]*publis
 	}
 	if tp.isClosed() {
 		return nil, ErrPublisherClosed
+	}
+	if tp.native != nil {
+		return tp.extendPublish(ctx, channel, encoded)
 	}
 	return tp.manager.publishValues(ctx, tp.proxyID, channel, encoded)
 }

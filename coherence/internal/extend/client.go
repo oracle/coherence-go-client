@@ -16,12 +16,14 @@ import (
 // Client owns the logical session. A failed Session is never reset or used
 // again. No channel, receive buffer, cancellation or deadline crosses sockets.
 type Client struct {
-	life       context.Context
-	cancel     context.CancelFunc
-	gate       chan struct{}
-	current    atomic.Pointer[Session]
-	connect    func(context.Context) (*Session, error)
-	generation uint64 // under gate
+	life          context.Context
+	cancel        context.CancelFunc
+	gate          chan struct{}
+	current       atomic.Pointer[Session]
+	topicConnect  func(context.Context) (*Session, error)
+	topicChannels atomic.Int64
+	connect       func(context.Context) (*Session, error)
+	generation    uint64 // under gate
 }
 
 // Handle binds a cache name across connection generations until released.
@@ -38,12 +40,44 @@ func Open(ctx context.Context, config Config) (*Client, error) {
 	if err := config.validate(); err != nil {
 		return nil, err
 	}
-	return newClient(ctx, config.connect)
+	c, err := newClient(ctx, config.connect)
+	if err != nil {
+		return nil, err
+	}
+	config.topics = true
+	c.topicConnect = config.connect
+	return c, nil
+}
+
+// OpenMessaging still negotiates the ordinary cache profile first. An
+// explicit cache refusal may be a topic-only proxy. Confirm its own pair
+// of protocols. Never reinterpret TLS, timeout or framing failures.
+func OpenMessaging(ctx context.Context, config Config) (*Client, error) {
+	c, err := Open(ctx, config)
+	if !errors.Is(err, errCacheServiceUnavailable) {
+		return c, err
+	}
+	cache := config.connect
+	config.topics = true
+	probe, err := config.connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	probe.Close()
+	c = clientFor(cache)
+	c.topicConnect = config.connect
+	return c, nil
+}
+
+func (c *Client) HasTopicChannels() bool { return !c.IsClosed() && c.topicChannels.Load() > 0 }
+
+func clientFor(connect func(context.Context) (*Session, error)) *Client {
+	life, cancel := context.WithCancel(context.Background())
+	return &Client{life: life, cancel: cancel, gate: make(chan struct{}, 1), connect: connect}
 }
 
 func newClient(ctx context.Context, connect func(context.Context) (*Session, error)) (*Client, error) {
-	life, cancel := context.WithCancel(context.Background())
-	c := &Client{life: life, cancel: cancel, gate: make(chan struct{}, 1), connect: connect}
+	c := clientFor(connect)
 	if err := c.run(ctx, nil); err != nil {
 		c.Close()
 		return nil, err
