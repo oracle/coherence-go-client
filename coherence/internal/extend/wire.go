@@ -362,7 +362,7 @@ func (d *decoder) endpoint() endpoint {
 		return endpoint{}
 	}
 	var e endpoint
-	e, d.err = proxyEndpoint(host, port)
+	e, d.err = proxyEndpoint(host, int32(port))
 	return e
 }
 

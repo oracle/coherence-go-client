@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -68,7 +69,7 @@ func prepareTLS(t *testing.T, ctx context.Context, dir, jar string) *tls.Config 
 	return &tls.Config{RootCAs: roots, ServerName: "extend.test", Certificates: []tls.Certificate{cert}}
 }
 
-func startRoute(t *testing.T, ctx context.Context, dir, jar, cluster string, ns, proxy int, storage bool) func(string) {
+func startRoute(t *testing.T, ctx context.Context, dir, jar, cluster string, ns, proxy, memberPort int, storage bool) func(string) {
 	t.Helper()
 	fixtures, err := filepath.Abs("testdata")
 	check(t, err)
@@ -76,6 +77,7 @@ func startRoute(t *testing.T, ctx context.Context, dir, jar, cluster string, ns,
 	cmd := exec.CommandContext(ctx, "java", "-Xmx256m", "-Djava.net.preferIPv4Stack=true",
 		"-Dcoherence.localhost=127.0.0.1", "-Dcoherence.wka=127.0.0.1",
 		"-Dcoherence.cluster="+cluster, "-Dcoherence.clusterport="+strconv.Itoa(ns),
+		"-Dcoherence.localport="+strconv.Itoa(memberPort),
 		"-Dcoherence.cacheconfig=routing.xml", "-Dcoherence.serializer=pof",
 		"-Dcoherence.distributed.localstorage="+strconv.FormatBool(storage),
 		"-Dproof.port="+strconv.Itoa(proxy), "-cp", dir+sep+fixtures+sep+jar, "sample.Routing")
@@ -96,7 +98,7 @@ func startRoute(t *testing.T, ctx context.Context, dir, jar, cluster string, ns,
 			if err := cmd.Wait(); err != nil {
 				t.Errorf("Java proxy %d: %v", proxy, err)
 			}
-			t.Logf("proxy %d pid %d exit %d", proxy, cmd.Process.Pid, cmd.ProcessState.ExitCode())
+			t.Logf("proxy %d member port %d pid %d exit %d", proxy, memberPort, cmd.Process.Pid, cmd.ProcessState.ExitCode())
 		}
 	}
 	t.Cleanup(func() {
@@ -141,7 +143,7 @@ func TestJavaConnectivity(t *testing.T) {
 	cluster := fmt.Sprintf("go-routes-%d-%d", os.Getpid(), ns)
 	address := func(p int) string { return "127.0.0.1:" + strconv.Itoa(p) }
 	discovery := "coherence:///" + address(ns) + "/" + cluster
-	first := startRoute(t, ctx, dir, jar, cluster, ns, a, true)
+	first := startRoute(t, ctx, dir, jar, cluster, ns, a, 0, true)
 	dial := func(addr, name string, config *tls.Config) (*coherence.Session, error) {
 		return coherence.NewSession(ctx, coherence.WithTransport(coherence.TransportExtend), coherence.WithFormat("pof"),
 			coherence.WithAddress(addr), coherence.WithScope("tenant"), coherence.WithExtendProxy(name), coherence.WithTLSConfig(config), coherence.WithRequestTimeout(10*time.Second))
@@ -206,8 +208,51 @@ func TestJavaConnectivity(t *testing.T) {
 		t.Fatalf("accepted untrusted Subject: %v", e)
 	}
 	lostConfirmation(t, ctx, address(a), open, cache)
+
+	// A proxy port of -1 asks CE to allocate a subport on the member's
+	// TCP port. Both routes must send that subport before starting mTLS.
+	var base int
+	for range 10 {
+		if p := port(t, ns); p >= 32768 && p < 65535 {
+			base = p
+			break
+		}
+	}
+	if base == 0 {
+		t.Fatal("no high TCP port available for a positive multiplexed address")
+	}
+	shared := startRoute(t, ctx, dir, jar, cluster, ns, -1, base, false)
+	first("2")
+	shared("2")
+	redirected := open(address(a))
+	lookedUp := open(discovery)
+	got := redirected.Capabilities().ExtendEndpoint
+	suffix, matched := strings.CutPrefix(got, address(base)+"/")
+	sub, e := strconv.ParseUint(suffix, 10, 16)
+	if !matched || e != nil || sub == 0 || got != lookedUp.Capabilities().ExtendEndpoint {
+		t.Fatalf("expected shared port %d, redirect %q, lookup %q", base, got, lookedUp.Capabilities().ExtendEndpoint)
+	}
+	read := func(routes coherence.NamedCache[string, int32]) {
+		t.Helper()
+		value, found, err := routes.Lookup(ctx, "key")
+		check(t, err)
+		if !found || value == nil || *value != 42 {
+			t.Fatal("storage value missing")
+		}
+	}
+	for _, session := range []*coherence.Session{redirected, lookedUp} {
+		routes, err := coherence.GetNamedCache[string, int32](session, "routes")
+		check(t, err)
+		read(routes)
+	}
+	t.Logf("redirect and NameService selected multiplexed proxy %s", got)
+	redirected.Close()
+	lookedUp.Close()
+	shared("stop")
+	first("1")
+
 	b := port(t, ns)
-	second := startRoute(t, ctx, dir, jar, cluster, ns, b, false)
+	second := startRoute(t, ctx, dir, jar, cluster, ns, b, 0, false)
 	first("2")
 	second("2")
 	via := open(address(a))
@@ -216,15 +261,7 @@ func TestJavaConnectivity(t *testing.T) {
 	assertRoute(discovered, b, 1)
 	retained, err := coherence.GetNamedCache[string, int32](discovered, "routes")
 	check(t, err)
-	read := func() {
-		t.Helper()
-		value, found, e := retained.Lookup(ctx, "key")
-		check(t, e)
-		if !found || value == nil || *value != 42 {
-			t.Fatal("storage value missing")
-		}
-	}
-	read()
+	read(retained)
 	cfg.ServerName = "mutated.invalid"
 	cfg.Certificates[0].Certificate[0][0] ^= 1
 	second("stop")
@@ -232,12 +269,10 @@ func TestJavaConnectivity(t *testing.T) {
 	if _, _, e := retained.Lookup(ctx, "key"); e == nil || errors.Is(e, coherence.ErrUncertainMutation) || discovered.IsClosed() || discovered.Capabilities().SingleEntry {
 		t.Fatalf("connection loss: %v", e)
 	}
-	read()
+	read(retained)
 	assertRoute(discovered, a, 2)
 	assertRoute(s, a, 1)
-	if value, found, e := cache.Lookup(ctx, "key"); e != nil || !found || value == nil || *value != 42 {
-		t.Fatalf("sibling session changed: %v", e)
-	}
+	read(cache)
 	first("verify")
 }
 
