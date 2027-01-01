@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -190,10 +190,14 @@ func (bc *baseClient[K, V]) detachMaintenance(listener MapListener[K, V], key *K
 	if wire != nil && len(wire.owners) == 1 && set.recovery.available() {
 		ctx, cancel := context.WithTimeout(context.Background(), bc.session.GetRequestTimeout())
 		defer cancel()
-		var op *pendingAck
-		op, err = bc.sendListener(ctx, group, wire.installed, false)
-		if err == nil {
-			err = op.wait(ctx)
+		if bc.extend != nil {
+			err = bc.changeExtend(ctx, group, wire, wire.installed, false)
+		} else {
+			var op *pendingAck
+			op, err = bc.sendListener(ctx, group, wire.installed, false)
+			if err == nil {
+				err = op.wait(ctx)
+			}
 		}
 	}
 	_, _ = bc.finishListener(context.Background(), group, listener, key, defaultFilter, false, listenerFlags{}, nil)

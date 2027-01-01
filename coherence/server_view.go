@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -77,7 +77,7 @@ func (s *viewStream[K, V]) queryProjection(ctx context.Context, filter []byte, e
 	if s.manager == nil {
 		expected = make(map[string]struct{})
 		remaining := p.bytes
-		err := s.bc.queryScalar(ctx, nil, pb.NamedCacheRequestType_QueryKeys, filter, nil, func(k, _ []byte) error {
+		err := s.queryKeys(ctx, filter, func(k, _ []byte) error {
 			_, raw, err := s.bc.viewKey(string(k))
 			if err != nil {
 				return err
@@ -124,7 +124,13 @@ func (s *viewStream[K, V]) queryProjection(ctx context.Context, filter []byte, e
 		}
 		return s.manager.streamEntries(ctx, req, pb.NamedCacheRequestType_Invoke, row)
 	}
-	if err := s.bc.streamInvokeAll(ctx, p.processor, nil, filter, row); err != nil {
+	var err error
+	if s.watch != nil {
+		err = s.watch.Scan(ctx, filter, p.processor, row)
+	} else {
+		err = s.bc.streamInvokeAll(ctx, p.processor, nil, filter, row)
+	}
+	if err != nil {
 		return err
 	}
 	if len(expected) > 0 {

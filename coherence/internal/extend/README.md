@@ -34,10 +34,19 @@ The Go client's gRPC defaults are unchanged.
   success returns `ErrUncertain`. No mutation is replayed. A peer failure
   is reported without deserializing the remote exception.
 
-[The epic](https://github.com/oracle/coherence-go-client/issues/454) tracks
-events and other services separately. This
-proof assumes a dedicated test cache with no unsolicited events. It makes
-no claim about remote destruction or release readiness.
+[Go #459](https://github.com/oracle/coherence-go-client/issues/459) exercises
+key and filter changes (11/12), unsolicited events (13), truncate (8) and
+CacheService destroy (2). A dedicated event connection processes changes
+before, between and after ACKs. Java can include zero slots in the filter
+ID array for filters owned by other proxy listeners. Ignore those slots.
+Truncate is a lifecycle flag, distinct from an entry update. A cache-channel
+close (20) is distinct from loss of the connection.
+
+`TestJavaCache/Events` checks selective priming, retained old values,
+transformed filtering, expiry, near readers, continuous views and reuse.
+`TestJavaConnectivity` replaces a proxy while the storage member survives
+and checks restoration over mTLS. The [epic](https://github.com/oracle/coherence-go-client/issues/454)
+tracks additional services. All publication decisions remain separate.
 
 ## Cache operation coverage
 

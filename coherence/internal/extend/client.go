@@ -150,6 +150,9 @@ func (h *Handle) bind(ctx context.Context, s *Session) error {
 		return ErrReleased
 	}
 	if h.generation == s.profile.Generation {
+		if cache := s.caches[h.name]; cache == nil || cache.destroyed {
+			return ErrReleased
+		}
 		return nil
 	}
 	// A local release can time out waiting behind an unrelated operation.
@@ -165,6 +168,12 @@ func (h *Handle) bind(ctx context.Context, s *Session) error {
 	}
 	h.generation = s.profile.Generation
 	return nil
+}
+
+// Deactivate fences queued work immediately on remote destruction. The
+// receive loop must never wait for the foreground connection's gate.
+func (h *Handle) Deactivate() {
+	h.released.Store(true)
 }
 
 func (h *Handle) Release(ctx context.Context) {

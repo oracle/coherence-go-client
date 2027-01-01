@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -73,7 +73,7 @@ func ListenProjected[K comparable, V, E any](ctx context.Context, source NamedMa
 
 func decodeProjection[K comparable, V, E any](e *mapEvent[K, V], codec Serializer[E]) (ProjectedEvent[K, E], error) {
 	out := ProjectedEvent[K, E]{Type: e.eventType, Priming: e.isPriming, Synthetic: e.isSynthetic}
-	if e.isgRPCv1 {
+	if e.hasExpiry {
 		out.Expired = &e.isExpired
 	}
 	if !e.transformed {

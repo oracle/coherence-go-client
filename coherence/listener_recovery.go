@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -20,7 +20,7 @@ import (
 // client does not replay operations whose outcome is unknown.
 var ErrListenerUnavailable = errors.New("cache listener stream unavailable")
 
-// One owner per v1 cache service, or per v0 Events stream. Views have their
+// One owner per v1 cache service, v0 Events stream or Extend watcher. Views have their
 // own independent lifecycle. The receiver must exit before its replacement
 // starts, even when the transport reconnects before Recv reports EOF.
 type listenerRecovery struct {
@@ -64,6 +64,11 @@ func (s *Session) listenerHandles() []listenerHandle {
 
 func (r *listenerRecovery) start(s *Session, stream *listenerStream, cancel context.CancelFunc, legacy listenerHandle) {
 	r.mu.Lock()
+	if r.stopped {
+		r.mu.Unlock()
+		cancel()
+		return
+	}
 	r.stream, r.cancel, r.session = stream, cancel, s
 	r.mu.Unlock()
 	go r.run(legacy)
@@ -159,7 +164,7 @@ func (r *listenerRecovery) run(legacy listenerHandle) {
 				return
 			case <-time.After(delay):
 			}
-			if s.conn.GetState() != connectivity.Ready {
+			if s.extend == nil && s.conn.GetState() != connectivity.Ready {
 				continue
 			}
 			if err := r.restore(legacy); err == nil {
@@ -282,6 +287,9 @@ func (s *Session) restoreCacheStream(ctx context.Context, sets map[*listenerSet]
 }
 
 func (bc *baseClient[K, V]) restoreLegacy(ctx context.Context) (*listenerStream, context.CancelFunc, error) {
+	if bc.extend != nil {
+		return bc.restoreExtend(ctx)
+	}
 	old := bc.eventManager
 	manager, err := startMapEvents(context.Background(), old.namedMap, bc, nil, ctx)
 	if err != nil {

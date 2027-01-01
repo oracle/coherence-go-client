@@ -172,7 +172,7 @@ func TestJavaCache(t *testing.T) {
 		t.Fatal("unexpected session identity or transport")
 	}
 	wantCaps := coherence.SessionCapabilities{Transport: coherence.TransportExtend, ExtendGeneration: 1, ExtendEndpoint: addr.String(), MessagingVersion: 3, CacheServiceVersion: 1, NamedCacheVersion: 10, SingleEntry: true,
-		Bulk: true, SinglePutExpiry: true, EntryProcessors: true, Aggregations: true, Queries: true}
+		Bulk: true, SinglePutExpiry: true, EntryProcessors: true, Aggregations: true, Queries: true, MapListeners: true, NearCache: true, Destroy: true}
 	if got := s.Capabilities(); got != wantCaps {
 		t.Fatalf("negotiation: %+v", got)
 	}
@@ -222,6 +222,7 @@ func TestJavaCache(t *testing.T) {
 	aux, err := coherence.GetNamedMap[string, int32](s, "counts")
 	check(t, err)
 	testOperations(t, ctx, s, aux)
+	t.Run("Events", func(t *testing.T) { testEvents(t, ctx, s, other) })
 	t.Run("NativeOperations", func(t *testing.T) { testNativeOperations(t, ctx, s, other) })
 	b, err := coherence.GetNamedCache[string, int32](other, "parcels")
 	check(t, err)
@@ -345,11 +346,6 @@ func testOperations(t *testing.T, ctx context.Context, s *coherence.Session, c c
 	t.Helper()
 	if c.GetSession() != s || c.Name() != "counts" {
 		t.Fatal("wrong handle")
-	}
-	for _, err := range []error{c.Destroy(ctx), c.Truncate(ctx), c.AddListener(ctx, coherence.NewMapListener[string, int32]())} {
-		if !errors.Is(err, coherence.ErrUnsupportedOperation) {
-			t.Fatalf("expected unsupported operation, got %v", err)
-		}
 	}
 	if row, ok := <-c.InvokeAll(ctx, []string{"k"}, nil); !ok || !errors.Is(row.Err, coherence.ErrUnsupportedOperation) {
 		t.Fatal("unsupported processor invocation")

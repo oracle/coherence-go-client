@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -96,7 +96,7 @@ func (w *WritableQueryCache[K, V]) putAll(ctx context.Context, entries []Entry[K
 			return nil, err
 		}
 	}
-	if err = bc.ensureClientConnectionContext(ctx); err != nil {
+	if err = bc.ensureEntryConnection(ctx); err != nil {
 		return nil, err
 	}
 	confirmed := make([]bool, 0, len(entries))
@@ -156,7 +156,7 @@ func InvokeViewFilter[K comparable, V, R any](ctx context.Context, w *WritableQu
 	if err != nil {
 		return nil, err
 	}
-	if err = bc.ensureClientConnectionContext(ctx); err != nil {
+	if err = bc.ensureEntryConnection(ctx); err != nil {
 		return nil, err
 	}
 	targets := bc.session.nearTargets(bc.name)

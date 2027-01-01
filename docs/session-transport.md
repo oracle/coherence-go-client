@@ -131,14 +131,17 @@ storage-owner eligibility or deployment-specific fixes. The gRPC diagnostic
 | Typed processors, one-shot aggregators, indexes and queries | Supported within the POF and traversal limits below. |
 | `Release` | Retires every alias and emits a local release event. Reacquisition leaves stored data intact. A stale release cannot retire a replacement. |
 | `Close` | Closes this session only. Other sessions keep their own handles and connections. |
-| Other remote operations | Unsupported, including readiness (v11), continuous aggregation (v13), event subscriptions, near caches, truncate, destroy, queues and topics. |
+| Key and filter listeners | Full and lite, priming for explicit keys, event projections and expiry metadata. |
+| Near caches and continuous views | Event-driven near caches, independent readers and bounded continuous query caches. |
+| `Truncate`, `Destroy` | Truncate clears data without individual deletes. Destroy deactivates the cache across the cluster. |
+| Other remote operations | Unsupported, including readiness (v11), continuous aggregation (v13), queues and topics. |
 
 For a typed value, `Lookup` returns `nil, false, nil` for absence,
 `nil, true, nil` for mapped null, and a non-nil pointer for zero.
 `pof.RawValue` retains the explicit null frame. Use `Lookup` when presence
 matters. Unsupported operations report `coherence.ErrUnsupportedOperation`
 through the method error or result stream. Lifecycle listeners can observe
-local release. Remote lifecycle notifications are outside this profile.
+local release, truncation and remote cache deactivation.
 
 The legacy method `cache.InvokeAll` on session-created handles now
 returns a stream error on both providers. Use the typed package functions instead.
@@ -233,12 +236,71 @@ LimitFilter anchors and filter cookies are separate from transfer cookies,
 gRPC page cookies and server cursor proposals. The native profile rejects
 numbered pagers and remote `OrderBy`. It cannot resume across connections.
 
+## Observe changes over Extend
+
+Use the regular listener and view APIs on an Extend POF session. For example,
+an independent reader can invalidate on remote events while a filtered view
+tracks membership changes.
+
+```go
+counts, err := coherence.GetNamedCache[string, int32](session, "counts")
+if err != nil {
+    return err
+}
+defer counts.Release()
+reader, err := coherence.NewNearReader(ctx, counts)
+if err != nil {
+    return err
+}
+defer reader.Close()
+positive := filters.Greater(extractors.Identity[int32](), int32(0))
+view, err := coherence.NewContinuousQueryCache(ctx, counts, positive)
+if err != nil {
+    return err
+}
+defer view.Close()
+```
+
+Allow a separate proxy connection for each cache with listeners and one for
+each view. They use the session's discovery, identity and TLS settings.
+Registration waits for a matching acknowledgement. Removing one owner keeps
+other owners of that selector active. The last removal waits for the
+unsubscribe acknowledgement. Already queued callbacks can still run.
+User callbacks run on a worker. NamedCache 10 has no per-request flag for
+`SetSynchronous`.
+
+* [Priming](listener-priming.md) uses a short-lived additional connection per
+  key after installing the ordinary listener. This keeps the proxy's priming
+  state from suppressing old values on later full updates. A refresh targets
+  the requesting owner. Recovery primes the remaining owners. Changes can race
+  the initial value across connections. A priming request requires protocol 6,
+  its explicit event flag requires 7 and expiry metadata requires 9. The Go
+  adapter negotiates 10. Transformed values reach only matching filter IDs.
+* Near-cache hits can lag a remote write until the notification arrives.
+  A detected listener gap revokes pending fills and clears resident entries.
+  Reads can bypass the front until every active subscription is acknowledged
+  again. A failed listener change can return `ErrListenerUnavailable`.
+* A view registers its removal and upsert filters before scanning on the same
+  cache channel. It reconciles changes received during the scan before
+  publishing the image. A gap or truncate withdraws that image. Use
+  `Status` or `WaitReady` during a bounded rebuild. Extend key-only views
+  and membership checks for extracted views use entry queries, so source
+  values can cross the wire even when the view retains only keys or projections.
+* A clean peer close of the watched cache channel is treated as destruction.
+  Extend supplies no separate cause for that inference. A lost connection
+  alone triggers recovery. Release and session close stop recovery for their
+  handles. Reacquire a new handle after release or destruction.
+
+These subscriptions provide neither durable replay nor a point-in-time
+snapshot. The client can miss changes during disconnection.
+
 ## Recover after a connection failure
 
-A failed exchange returns an error and retires that connection. The session
+A failed foreground exchange returns an error and retires that connection. The session
 and unreleased cache handles remain usable. A later operation repeats the
 configured route selection and protocol negotiation, then ensures the cache
-on the new connection. `ExtendEndpoint` reports the selected socket endpoint
+on the new connection. Event streams recover independently in the background.
+`ExtendEndpoint` reports the selected foreground socket endpoint
 and `ExtendGeneration` increments on each successful connection. During a
 detected gap both fields and the negotiated capabilities are empty.
 An idle socket can fail before an operation detects the loss.

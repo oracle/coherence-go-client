@@ -171,9 +171,6 @@ func newContinuousQueryCache[K comparable, V any](ctx context.Context, source Na
 		return nil, errors.New("view limits must be positive")
 	}
 	bc := source.getBaseClient()
-	if bc.extend != nil {
-		return nil, ErrUnsupportedOperation
-	}
 	frozen, err := bc.session.freezePredicate(predicate)
 	if err != nil {
 		return nil, err

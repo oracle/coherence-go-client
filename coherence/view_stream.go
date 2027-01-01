@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
+	"github.com/oracle/coherence-go-client/v2/coherence/internal/extend"
 	pb "github.com/oracle/coherence-go-client/v2/proto/v1"
 )
 
@@ -59,6 +60,7 @@ func (o *viewObserver) deliver(ids []int64, kind int32, key, value []byte, trans
 type viewStream[K comparable, V any] struct {
 	server     *serverProjection
 	keysOnly   bool
+	watch      *extend.Watch
 	bc         *baseClient[K, V]
 	legacy     *mapEventManager[K, V]
 	manager    *streamManagerV1
@@ -69,6 +71,24 @@ type viewStream[K comparable, V any] struct {
 }
 
 func (s *viewStream[K, V]) open(ctx context.Context, source NamedMap[K, V], observer *viewObserver) error {
+	if s.bc.extend != nil {
+		w, stream, err := watchStream(ctx, s.bc.extend, func(e extend.Event) {
+			switch {
+			case e.Truncated:
+				observer.lifecycle(Truncated)
+			case e.Destroyed:
+				observer.lifecycle(Destroyed)
+			default:
+				observer.deliver(e.Filters, e.ID, e.Key, e.New, e.Transformed)
+			}
+		}, observer.lost)
+		if err != nil {
+			return err
+		}
+		s.watch, s.cancel = w, w.Close
+		s.stream = stream
+		return nil
+	}
 	if s.bc.getProtocolVersion() == 0 {
 		manager, err := openMapEvents(context.Background(), source, s.bc, observer)
 		if err != nil {
@@ -131,6 +151,9 @@ func (s *viewStream[K, V]) change(ctx context.Context, g *listenerGroup[K, V], s
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if s.watch != nil {
+		return s.watch.Change(ctx, nil, g.filter, g.filterID, subscribe, g.lite, false)
+	}
 	var op *pendingAck
 	var err error
 	if s.legacy != nil {
@@ -173,10 +196,20 @@ func (s *viewStream[K, V]) query(ctx context.Context, frame []byte, emit func([]
 		return s.queryProjection(ctx, frame, emit)
 	}
 	if s.keysOnly {
-		return s.bc.queryScalar(ctx, s.manager, pb.NamedCacheRequestType_QueryKeys, frame, nil, emit)
+		return s.queryKeys(ctx, frame, emit)
+	}
+	if s.watch != nil {
+		return s.watch.Scan(ctx, frame, nil, emit)
 	}
 	if s.manager != nil {
 		return s.manager.queryEntries(ctx, s.bc.name, frame, nil, emit)
 	}
 	return s.bc.queryEntries(ctx, frame, nil, emit)
+}
+
+func (s *viewStream[K, V]) queryKeys(ctx context.Context, filter []byte, emit func([]byte, []byte) error) error {
+	if s.watch != nil {
+		return s.watch.Scan(ctx, filter, nil, func(k, _ []byte) error { return emit(k, nil) })
+	}
+	return s.bc.queryScalar(ctx, s.manager, pb.NamedCacheRequestType_QueryKeys, filter, nil, emit)
 }

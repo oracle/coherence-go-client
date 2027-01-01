@@ -44,6 +44,7 @@ type Session struct {
 	next      int64
 	serviceID int64
 	caches    map[string]*Cache
+	retired   map[int64]struct{}
 }
 
 // IsClosed includes connections retired after a failed exchange.
@@ -62,9 +63,10 @@ func (s *Session) Versions() (int32, int32, int32) {
 }
 
 type Cache struct {
-	session *Session
-	name    string
-	id      int64
+	session   *Session
+	name      string
+	id        int64
+	destroyed bool
 }
 
 // Dial accepts only an explicit numeric loopback endpoint.
@@ -194,7 +196,7 @@ func (s *Session) exchangeWith(ctx context.Context, m message, kind int64, mutat
 	}
 	if err == nil && kind != notifyClosed {
 		var frame []byte
-		frame, err = s.readFrame()
+		frame, err = s.readResponse()
 		if err == nil {
 			result, err = decodeFrame(frame)
 		}
@@ -288,6 +290,10 @@ func (c *Cache) Release(ctx context.Context) error {
 		return err
 	}
 	defer s.unlock()
+	if c.destroyed && s.caches[c.name] == c {
+		delete(s.caches, c.name)
+		return nil
+	}
 	if s.caches[c.name] != c {
 		return nil
 	}
@@ -295,9 +301,20 @@ func (c *Cache) Release(ctx context.Context) error {
 	m.ints(0, notifyClosed, messaging, 0, pofInt32, c.id)
 	_, err := s.exchange(ctx, m, 0, notifyClosed, messaging, nil, false)
 	if err == nil {
-		delete(s.caches, c.name)
+		s.retire(c)
 	}
 	return err
+}
+
+// One-way channel closure can cross a final lifecycle marker already in
+// flight. Accept it only for a known retired ID through the next response,
+// before the peer can return a replacement channel with the same number.
+func (s *Session) retire(c *Cache) {
+	delete(s.caches, c.name)
+	if s.retired == nil {
+		s.retired = make(map[int64]struct{})
+	}
+	s.retired[c.id] = struct{}{}
 }
 
 // All keys and values are complete external frames from the session's

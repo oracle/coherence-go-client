@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -216,7 +216,7 @@ type MapEvent[K comparable, V any] interface {
 	// Type returns the MapEventType for this MapEvent.
 	Type() MapEventType
 
-	// IsExpired reports expiry on v1. The v0 protocol omits this flag and returns ErrNotSupported.
+	// IsExpired reports expiry on gRPC v1 or Extend v9+. The v0 protocol omits this flag and returns ErrNotSupported.
 	IsExpired() (bool, error)
 
 	// IsPriming reports the server priming flag on either protocol.
@@ -252,10 +252,10 @@ type mapEvent[K comparable, V any] struct {
 	// newValue the deserialized new value, if any, associated with this key
 	newValue *V
 
-	// isgRPCv1 indicates if this event is from gRPCv1, if not then the isExpired will return error
-	isgRPCv1 bool
+	// hasExpiry distinguishes omitted metadata from a reported false.
+	hasExpiry bool
 
-	// isExpired indicates if the event is an expiry event, only valid for gRPC v1
+	// isExpired indicates if the event is an expiry event, on gRPC v1 or Extend v9+
 	isExpired bool
 
 	transformed bool
@@ -319,9 +319,9 @@ func (e *mapEvent[K, V]) OldValue() (*V, error) {
 	return e.oldValue, nil
 }
 
-// IsExpired reports expiry on v1. The v0 protocol omits this flag and returns ErrNotSupported.
+// IsExpired reports expiry on gRPC v1 or Extend v9+. The v0 protocol omits this flag and returns ErrNotSupported.
 func (e *mapEvent[K, V]) IsExpired() (bool, error) {
-	if e.isgRPCv1 {
+	if e.hasExpiry {
 		return e.isExpired, nil
 	}
 	return false, ErrNotSupported

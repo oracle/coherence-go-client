@@ -142,9 +142,6 @@ func validListenerIdentity(id any) bool {
 // A key is present even when it has the zero value. A nil key selects a
 // filter, which stays indexed by the caller's original filter instance.
 func (bc *baseClient[K, V]) changeListener(ctx context.Context, listener MapListener[K, V], key *K, filter filters.Filter, action listenerAction) error {
-	if bc.extend != nil {
-		return ErrUnsupportedOperation
-	}
 	r := bc.listeners
 	if !validListenerIdentity(listener) {
 		return errors.New("map listener requires a non-nil, comparable identity")
@@ -229,7 +226,9 @@ func (bc *baseClient[K, V]) changeOne(ctx context.Context, listener MapListener[
 		}
 		return op.wait(requestCtx)
 	}
-	if wire == nil || !subscribe && len(wire.owners) == 1 {
+	if bc.extend != nil {
+		err = bc.changeExtend(requestCtx, group, wire, flags, subscribe)
+	} else if wire == nil || !subscribe && len(wire.owners) == 1 {
 		err = send(installed)
 	} else if subscribe {
 		// A full repeat may register a second physical priming listener.
@@ -250,6 +249,9 @@ func (bc *baseClient[K, V]) changeOne(ctx context.Context, listener MapListener[
 		}
 	}
 	empty, err := bc.finishListener(requestCtx, group, listener, key, filter, subscribe, flags, err)
+	if bc.extend != nil && err != nil && requestCtx.Err() != nil && bc.extendWatch != nil {
+		r.set.recovery.disconnect()
+	}
 	if op != nil && err != nil && requestCtx.Err() != nil && subscribe && wire != nil {
 		// A late acknowledgement on a shared key cannot be correlated with
 		// its untagged priming event. Recover only the surviving owners.
@@ -435,7 +437,7 @@ func (bc *baseClient[K, V]) newListenerGroup(key *K, encodedKey []byte, filter f
 	return group, err
 }
 
-// SetSynchronous is sent to the proxy. User callbacks must still be able to
+// gRPC v1 can send SetSynchronous to the proxy. User callbacks must still be able to
 // issue requests on the stream that delivered the event. Only the internal
 // near-cache listener performs local maintenance inline on the receive loop.
 func (bc *baseClient[K, V]) isNearCacheListener(listener MapListener[K, V]) bool {

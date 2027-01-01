@@ -197,10 +197,8 @@ func TestTransportExtendUnsupported(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, opt := range []func(*CacheOptions){WithNearCache(&NearCacheOptions{HighUnits: 20})} {
-		if c, e := GetNamedCache[string, int32](s, "test", opt); c != nil || !errors.Is(e, ErrUnsupportedOperation) {
-			t.Errorf("unsupported cache options: %v", e)
-		}
+	if c, e := GetNamedCache[string, int32](s, "test", WithNearCache(&NearCacheOptions{HighUnits: -1})); c != nil || e == nil {
+		t.Fatal("accepted invalid near options")
 	}
 	if m, e := GetNamedMap[string, int32](s, "  "); m != nil || e == nil {
 		t.Fatal("blank name accepted")
