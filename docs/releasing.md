@@ -3,6 +3,22 @@
 Preparation uses an issue and a normal reviewed PR. Publishing a tag or GitHub
 release is a separate action requiring release-owner approval.
 
+## Current publication hold
+
+All actual client releases are on hold until explicitly authorized again.
+For Go v2.4.0, the required server GA patches or CE 27.01 release must be
+available first. Mid-to-late January 2027 is a planning window, not automatic
+clearance. Preparation, review, qualification and merges may continue; do not
+create release tags, GitHub releases or publish packages while the hold remains.
+
+The Java coordinator must confirm final GA artifact identifiers and inclusion
+of the required fixes. Record applicable proxy/storage and operation
+qualification against those GA artifacts using the
+[v2.4.0 compatibility matrix](releases/v2.4.0.md#operation-compatibility-matrix).
+Source backports, timestamped development snapshots, passing CI and a calendar
+date do not clear this gate. Explicit authorization lifting the hold must then
+name the client version and reviewed release commit.
+
 ## Prepare the candidate
 
 1. Record the previous published tag, candidate version and exact source commit.
@@ -43,7 +59,9 @@ the candidate archive until publication is complete.
 
 ## Publish after approval
 
-1. Confirm release-owner approval names the version and reviewed merge commit.
+1. Confirm the publication hold has been explicitly lifted, the required server
+   GA releases and their qualification are recorded, and release-owner approval
+   names the version and reviewed merge commit.
    Confirm the intended tag does not exist or already points to that exact
    approved commit; never move a published tag to repair a release.
 2. Create the approved version tag and GitHub release, using the reviewed notes.
