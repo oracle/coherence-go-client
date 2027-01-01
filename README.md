@@ -156,6 +156,7 @@ go get github.com/oracle/coherence-go-client/v2@latest
 ## <a name="doc"></a>Documentation
 
 * [Moving cache workloads from Extend to Go](docs/extend-migration.md)
+* [Scoped Concurrent API assessment and remote prerequisites](docs/concurrent-assessment.md)
 * [Go Client API Reference for Oracle Coherence](https://pkg.go.dev/github.com/oracle/coherence-go-client/v2/coherence)
 * [FAQ Page](https://github.com/oracle/coherence-go-client/wiki/FAQ)
 * [Troubleshooting Guide](https://github.com/oracle/coherence-go-client/wiki/Troubleshooting)
