@@ -197,6 +197,9 @@ copyright: getcopyright ## Check copyright headers
 	  -X ./test/test/utils.go \
 	  -X dependency-reduced-pom.xml \
 	  -X ./coherence/coherence.test \
+	  -X ./test/pof/testdata/ \
+	  -X ./coherence/testdata/aggregate-results.tsv \
+	  -X ./coherence/testdata/extend.hex \
 	  -X binaries/ \
 	  -X build/ \
 	  -X proto/ \
