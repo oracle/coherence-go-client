@@ -35,6 +35,7 @@ to a Coherence Cluster using gRPC for the network transport.
 * [Independent near-cache readers](test/pof/README.md#independent-near-cache-readers) for typed values and encoded POF frames, each with its own capacity, expiry, statistics and lifetime.
 * FIFO, paged and double-ended queues, and topics with publishers and durable subscriber groups. See [messaging support](#messaging-transport).
 * Full support for Go generics in all Coherence API's
+* Opt-in [session gRPC interceptors](docs/session-interceptors.md) for unary calls and stream creation
 
 #### Requirements
 
