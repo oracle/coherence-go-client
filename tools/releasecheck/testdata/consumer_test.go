@@ -8,7 +8,9 @@ package consumer_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/oracle/coherence-go-client/v2/coherence"
@@ -17,6 +19,9 @@ import (
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 	"github.com/oracle/coherence-go-client/v2/coherence/processors"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestPublicSerializers(t *testing.T) {
@@ -90,5 +95,56 @@ func TestNestedLocalSelection(t *testing.T) {
 	}
 	if !selectRow("yes", &record{Child: &child{Enabled: true}}) || selectRow("no", &record{Child: &child{}}) || selectRow("null", nil) {
 		t.Fatal("unexpected nested Boolean selection")
+	}
+}
+
+// Exercise these exports from the packaged module without a server connection.
+func TestPublicSessionObservability(t *testing.T) {
+	metrics := coherence.NewRPCMetrics()
+	var options coherence.SessionOptions
+	coherence.WithUnaryInterceptors(metrics.UnaryClientInterceptor())(&options)
+	coherence.WithStreamInterceptors(metrics.StreamClientInterceptor())(&options)
+	// SessionOptions was comparable before the hooks were added.
+	if copy := options; copy != options {
+		t.Fatal("copied session options differ")
+	}
+	want := status.Error(codes.Unavailable, "consumer-controlled failure")
+	calls := 0
+	err := metrics.UnaryClientInterceptor()(context.Background(), "/consumer/unknown", nil, nil, nil,
+		func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error {
+			calls++
+			return want
+		})
+	if err != want || calls != 1 {
+		t.Fatalf("interceptor changed outcome or replayed call: %v, %d", err, calls)
+	}
+	rows := metrics.Snapshot()
+	if len(rows) != 1 || rows[0].Method != "unknown" || rows[0].Type != "unary" || rows[0].Started != 1 || rows[0].Active != 0 || len(rows[0].Outcomes) != 1 {
+		t.Fatalf("unexpected public snapshot: %+v", rows)
+	}
+	if result := rows[0].Outcomes[0]; result.Code != codes.Unavailable || result.Completed != 1 {
+		t.Fatalf("unexpected outcome: %+v", result)
+	}
+	rows[0].Outcomes[0].Completed = 99
+	if metrics.Snapshot()[0].Outcomes[0].Completed != 1 {
+		t.Fatal("exporting a snapshot changed the collector")
+	}
+}
+
+func TestPublicTopicLifecycleGuards(t *testing.T) {
+	ctx := context.Background()
+	var topic coherence.NamedTopic[string]
+	var sub coherence.Subscriber[string]
+	if _, err := coherence.ChannelCount(ctx, topic); !errors.Is(err, coherence.ErrTopicDestroyedOrReleased) {
+		t.Fatalf("missing topic: %v", err)
+	}
+	if _, err := coherence.RemainingMessages(ctx, topic, "release-consumer"); !errors.Is(err, coherence.ErrTopicDestroyedOrReleased) {
+		t.Fatalf("missing group's topic: %v", err)
+	}
+	if _, err := coherence.OwnedChannels(ctx, sub); !errors.Is(err, coherence.ErrSubscriberClosed) {
+		t.Fatalf("missing subscriber: %v", err)
+	}
+	if err := coherence.SubscriberHeartbeat(ctx, sub); !errors.Is(err, coherence.ErrSubscriberClosed) {
+		t.Fatalf("missing subscriber heartbeat: %v", err)
 	}
 }
