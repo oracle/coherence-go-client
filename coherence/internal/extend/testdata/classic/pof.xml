@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<!--
+    Copyright (c) 2027 Oracle and/or its affiliates.
+    Licensed under the Universal Permissive License v 1.0 as shown at
+    https://oss.oracle.com/licenses/upl.
+-->
+<pof-config xmlns="http://schemas.tangosol.com/pof">
+  <user-type-list>
+    <include>assembly://Coherence/Tangosol.Config/coherence-pof-config.xml</include>
+    <user-type>
+      <type-id>8101</type-id>
+      <class-name>Model.Asset, ClassicPeer</class-name>
+      <serializer>
+        <class-name>Tangosol.IO.Pof.PortableTypeSerializer, Coherence</class-name>
+      </serializer>
+    </user-type>
+    <user-type>
+      <type-id>8103</type-id>
+      <class-name>Model.Parcel, ClassicPeer</class-name>
+      <serializer>
+        <class-name>Tangosol.IO.Pof.PortableTypeSerializer, Coherence</class-name>
+      </serializer>
+    </user-type>
+    <user-type>
+      <type-id>10001</type-id>
+      <class-name>Key, ClassicPeer</class-name>
+    </user-type>
+  </user-type-list>
+</pof-config>

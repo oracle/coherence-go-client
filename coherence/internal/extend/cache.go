@@ -1,0 +1,339 @@
+/*
+ * Copyright (c) 2027 Oracle and/or its affiliates.
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+package extend
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/oracle/coherence-go-client/v2/coherence/pof"
+)
+
+// ErrUncertain marks a mutation that may have reached storage. The caller
+// must reconcile state before deciding whether another write is appropriate.
+var ErrUncertain = errors.New("Extend mutation outcome is unknown")
+var ErrReleased = errors.New("Extend cache was released")
+
+// Session owns one TCP connection. The proof serializes requests across
+// channels. A failed exchange retires the connection, including late replies.
+type Session struct {
+	conn   net.Conn
+	in     *bufio.Reader
+	closed chan struct{}
+	once   sync.Once
+	gate   chan struct{}
+	// Protected by gate, including cache acquisition and release.
+	next      int64
+	serviceID int64
+	caches    map[string]*Cache
+}
+
+// Key can only be constructed from a lossless, ordinary POF key mapping.
+// Associated keys and explicit partition routing are outside this profile.
+type Key struct{ frame []byte }
+
+func NewKey[K comparable](codec *pof.Codec, key K) (Key, error) {
+	b, err := pof.NewKeySerializer[K](codec).Serialize(key)
+	if err != nil {
+		return Key{}, err
+	}
+	return Key{frame: b}, nil
+}
+
+type Cache struct {
+	session *Session
+	name    string
+	id      int64
+}
+
+// Dial accepts only an explicit numeric loopback endpoint. The proof does
+// not expose a plaintext remote provider or consult the gRPC resolver.
+func Dial(ctx context.Context, addr netip.AddrPort) (*Session, error) {
+	if !addr.Addr().IsLoopback() || addr.Port() == 0 {
+		return nil, errors.New("expected loopback Extend address and port")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	conn, err := new(net.Dialer).DialContext(ctx, "tcp", addr.String())
+	if err != nil {
+		return nil, err
+	}
+	s := newSession(conn)
+	if err = s.open(ctx); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func newSession(c net.Conn) *Session {
+	return &Session{
+		conn: c, in: bufio.NewReader(c), closed: make(chan struct{}),
+		gate: make(chan struct{}, 1), caches: make(map[string]*Cache),
+	}
+}
+
+func (s *Session) open(ctx context.Context) error {
+	s.next++
+	m, err := connectRequest(s.next)
+	if err != nil {
+		return err
+	}
+	if _, err = s.exchange(ctx, m, 0, 0, messaging, nil, false); err != nil {
+		return fmt.Errorf("open connection: %w", err)
+	}
+	s.next++
+	m = request(0, openChannel, messaging, s.next)
+	if err = m.field(1, "CacheServiceProtocol"); err != nil {
+		return err
+	}
+	if err = m.field(2, "CacheServiceProxy"); err != nil {
+		return err
+	}
+	r, err := s.exchange(ctx, m, 0, openChannelResponse, messaging, nil, false)
+	if err != nil {
+		return fmt.Errorf("open cache service: %w", err)
+	}
+	s.serviceID = r.channel
+	return nil
+}
+
+func (s *Session) Close() {
+	s.once.Do(func() {
+		close(s.closed)
+		_ = s.conn.Close()
+	})
+}
+
+func (s *Session) acquire(ctx context.Context) error {
+	select {
+	case <-s.closed:
+		return net.ErrClosed
+	case <-ctx.Done():
+		return ctx.Err()
+	case s.gate <- struct{}{}:
+	}
+	if err := ctx.Err(); err != nil {
+		s.unlock()
+		return err
+	}
+	select {
+	case <-s.closed:
+		s.unlock()
+		return net.ErrClosed
+	default:
+		return nil
+	}
+}
+
+func (s *Session) unlock() { <-s.gate }
+
+func (s *Session) exchange(ctx context.Context, m message, ch, kind, version int64, key []byte, mutation bool) (reply, error) {
+	b, err := m.frame()
+	if err != nil {
+		return reply{}, err
+	}
+	if err = ctx.Err(); err != nil {
+		return reply{}, err
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	if t, ok := ctx.Deadline(); ok && t.Before(deadline) {
+		deadline = t
+	}
+	if err = s.conn.SetDeadline(deadline); err != nil {
+		return reply{}, err
+	}
+	// Join any running callback before a later operation can set its deadline.
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		if err := s.conn.SetDeadline(time.Now()); err != nil {
+			s.Close()
+		}
+		close(done)
+	})
+	defer func() {
+		if !stop() {
+			<-done
+		}
+	}()
+	var result reply
+	if err = ctx.Err(); err != nil {
+		return reply{}, err
+	}
+	n, err := s.conn.Write(b)
+	if err == nil && n != len(b) {
+		err = io.ErrShortWrite
+	}
+	if err == nil && kind != notifyClosed {
+		var frame []byte
+		frame, err = s.readFrame()
+		if err == nil {
+			result, err = decode(frame, ch, kind, version, s.next, key)
+		}
+	}
+	if err == nil {
+		return result, nil
+	}
+	s.Close()
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if mutation && n > 0 {
+		err = fmt.Errorf("%w: %w", ErrUncertain, err)
+	}
+	return reply{}, err
+}
+
+func (s *Session) readFrame() ([]byte, error) {
+	n, err := readPacked(s.in, 32)
+	if err != nil {
+		return nil, err
+	}
+	if n < 1 || n > maxFrame {
+		return nil, errWire
+	}
+	b := make([]byte, n)
+	_, err = io.ReadFull(s.in, b)
+	return b, err
+}
+
+func (s *Session) Ensure(ctx context.Context, name string) (*Cache, error) {
+	if name == "" {
+		return nil, errors.New("empty cache name")
+	}
+	if err := s.acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
+	if c := s.caches[name]; c != nil {
+		return c, nil
+	}
+	s.next++
+	m := request(s.serviceID, ensureCache, service, s.next)
+	if err := m.field(1, name); err != nil {
+		return nil, err
+	}
+	r, err := s.exchange(ctx, m, s.serviceID, 0, service, nil, false)
+	if err != nil {
+		return nil, err
+	}
+
+	raw := strings.TrimSuffix(strings.TrimPrefix(r.uri, "channel:"), "#NamedCacheProtocol")
+	id, err := strconv.ParseInt(raw, 10, 32)
+	if err != nil || id <= 0 || id == s.serviceID || r.uri != fmt.Sprintf("channel:%d#NamedCacheProtocol", id) {
+		s.Close()
+		return nil, fmt.Errorf("%w: cache channel URI", errWire)
+	}
+	for _, other := range s.caches {
+		if other.id == id {
+			s.Close()
+			return nil, errWire
+		}
+	}
+	s.next++
+	m = request(0, acceptChannel, messaging, s.next)
+	m.ints(1, pofInt32, id)
+	r, err = s.exchange(ctx, m, 0, acceptChannelResponse, messaging, nil, false)
+	if err != nil {
+		s.Close()
+		return nil, err
+	}
+	if r.channel != id {
+		s.Close()
+		return nil, fmt.Errorf("%w: wrong channel accepted", errWire)
+	}
+	c := &Cache{session: s, name: name, id: id}
+	s.caches[name] = c
+	return c, nil
+}
+
+// Release closes the channel for every alias without destroying cache data.
+// A stale alias cannot release its replacement.
+func (c *Cache) Release(ctx context.Context) error {
+	s := c.session
+	if err := s.acquire(ctx); err != nil {
+		return err
+	}
+	defer s.unlock()
+	if s.caches[c.name] != c {
+		return nil
+	}
+	var m message
+	m.ints(0, notifyClosed, messaging, 0, pofInt32, c.id)
+	_, err := s.exchange(ctx, m, 0, notifyClosed, messaging, nil, false)
+	if err == nil {
+		delete(s.caches, c.name)
+	}
+	return err
+}
+
+// Lookup requests a singleton GetAll. A mapped null has its own POF frame.
+func (c *Cache) Lookup(ctx context.Context, key Key) (pof.RawValue, bool, error) {
+	r, err := c.call(ctx, getAll, key, pof.RawValue{})
+	return r.value, r.found, err
+}
+
+func (c *Cache) Put(ctx context.Context, key Key, value pof.RawValue) error {
+	_, err := c.call(ctx, put, key, value)
+	return err
+}
+
+func (c *Cache) Remove(ctx context.Context, key Key) error {
+	_, err := c.call(ctx, remove, key, pof.RawValue{})
+	return err
+}
+
+func (c *Cache) call(ctx context.Context, op int64, key Key, value pof.RawValue) (reply, error) {
+	s := c.session
+	if err := s.acquire(ctx); err != nil {
+		return reply{}, err
+	}
+	defer s.unlock()
+	if s.caches[c.name] != c {
+		return reply{}, ErrReleased
+	}
+	k := key.frame
+	if len(k) == 0 {
+		return reply{}, errors.New("missing or null POF key")
+	}
+	var v []byte
+	if op == put {
+		v = value.Bytes()
+		if len(v) == 0 {
+			return reply{}, errors.New("missing POF value")
+		}
+	}
+	s.next++
+	m := request(c.id, op, namedCache, s.next)
+	var expected []byte
+	if op == getAll {
+		expected = k
+		if err := m.field(1, []any{pof.Binary(k)}); err != nil {
+			return reply{}, err
+		}
+	} else {
+		if err := m.field(1, pof.Binary(k)); err != nil {
+			return reply{}, err
+		}
+		if op == put {
+			if err := m.field(2, pof.Binary(v)); err != nil {
+				return reply{}, err
+			}
+		}
+		// Omitted expiry and ReturnRequired use the protocol defaults.
+	}
+	return s.exchange(ctx, m, c.id, 0, namedCache, expected, op != getAll)
+}
