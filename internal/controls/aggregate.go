@@ -82,6 +82,10 @@ func jsonAggregate(data []byte, depth int, budget *int) (*pofwire.Aggregate, err
 		if err = json.Unmarshal(f["results"], &p.Limit); err != nil || p.Limit <= 0 || p.Limit > 2147483647 {
 			return nil, fmt.Errorf("invalid aggregate result limit")
 		}
+	case "aggregator.LongMin", "aggregator.LongMax", "aggregator.LongSum":
+		p.Kind = "long"
+	case "aggregator.DoubleMin", "aggregator.DoubleMax", "aggregator.DoubleSum", "aggregator.DoubleAverage":
+		p.Kind = "double"
 	case "aggregator.QueryRecorder":
 		p.Kind = "record"
 		var mode struct {

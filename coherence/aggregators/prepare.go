@@ -13,7 +13,6 @@ import (
 
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 	"github.com/oracle/coherence-go-client/v2/internal/controls"
-	"github.com/oracle/coherence-go-client/v2/internal/jsonresult"
 	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
 )
 
@@ -97,7 +96,7 @@ func (p *PreparedResult[R]) DecodeJSON(frame []byte) (*R, error) {
 		return nil, nil
 	}
 	var result R
-	if err := jsonresult.Decode(raw, &result); err != nil {
+	if err := decodeNumericJSON(p.plan, raw, &result); err != nil {
 		return nil, err
 	}
 	if err := validateDecodedJSON(p.plan, raw, result); err != nil {

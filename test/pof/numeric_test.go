@@ -46,8 +46,8 @@ func TestNumericAggregators(t *testing.T) {
 			continue
 		}
 		for _, nested := range []any{agent, a.Composite(a.Count(), agent)} {
-			if _, err = json.Marshal(nested); !errors.Is(err, pof.ErrUnsupported) {
-				t.Errorf("JSON accepted %s: %v", name, err)
+			if wire, err := json.Marshal(nested); err != nil || !bytes.Contains(wire, []byte(`"parallel":false`)) {
+				t.Errorf("JSON %s: %s %v", name, wire, err)
 			}
 		}
 	}

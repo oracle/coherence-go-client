@@ -870,6 +870,9 @@ func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClien
 	if bc.format == "pof" {
 		return prepared.DecodePOF(bc.session.pofCodec, result.Value)
 	}
+	if bc.session.GetProtocolVersion() > 0 && len(result.Value) == 0 {
+		return prepared.DecodeJSONNull()
+	}
 	return prepared.DecodeJSON(result.Value)
 }
 

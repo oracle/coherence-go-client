@@ -41,6 +41,9 @@ func validateWireJSON(p *ctl.Aggregate, raw []byte, allowed map[string]struct{},
 		return nil
 	}
 	switch p.Kind {
+	case "long", "double":
+		_, err := primitiveJSON(p.Kind, raw)
+		return err
 	case "composite", "list", "top":
 		items, err := aggregateItems(raw)
 		if err != nil {
