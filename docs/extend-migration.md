@@ -2,7 +2,9 @@
 
 Choose the guarantee your application needs before replacing an Extend
 handle. This guide covers gRPC, the Go default. See [session transport](session-transport.md)
-for the experimental native Extend subset. A familiar method name alone does not
+for the experimental native Extend subset and the
+[dual-transport migration checks](transport-consumers.md#migration-checks)
+for sharing a cache across providers. A familiar method name alone does not
 establish the same event, consistency or lifetime guarantees.
 
 ## Query order and ranking

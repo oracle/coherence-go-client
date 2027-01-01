@@ -1,0 +1,251 @@
+/*
+ * Copyright (c) 2027 Oracle and/or its affiliates.
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"time"
+
+	"github.com/oracle/coherence-go-client/v2/coherence"
+	"github.com/oracle/coherence-go-client/v2/coherence/aggregators"
+	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
+	"github.com/oracle/coherence-go-client/v2/coherence/filters"
+	"github.com/oracle/coherence-go-client/v2/coherence/pof"
+)
+
+type key struct {
+	Tenant string
+	ID     int64
+}
+
+type associated key
+
+func (k associated) GetAssociatedKey() any { return k.Tenant }
+
+// The older Go model does not know the Tracked level or Destination.
+type Asset struct {
+	pof.PortableState
+	Number int64
+	Name   string
+}
+
+type parcel struct {
+	Asset
+	Insured bool
+	Weight  int32
+}
+
+func registry() *pof.Registry {
+	var r pof.Registry
+	check(pof.Register(&r, 10001, 0,
+		func(w *pof.Writer, k key) { w.Write(0, k.Tenant); w.Write(1, k.ID) },
+		func(r *pof.Reader) key { return key{pof.Read[string](r, 0), pof.Read[int64](r, 1)} }))
+	check(pof.Register(&r, 10004, 0,
+		func(w *pof.Writer, k associated) { w.Write(0, k.Tenant); w.Write(1, k.ID) },
+		func(r *pof.Reader) associated { return associated{pof.Read[string](r, 0), pof.Read[int64](r, 1)} }))
+	check(pof.RegisterPortable[Asset](&r, 8101, 1, pof.PortableField{Index: 0, Name: "Number"}, pof.PortableField{Index: 1, Name: "Name"}))
+	check(pof.RegisterPortable[parcel](&r, 8103, 2, pof.PortableField{Index: 0, Name: "Insured"}, pof.PortableField{Index: 1, Name: "Weight"}))
+	return &r
+}
+
+func main() {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	grpcAddr, extendAddr := os.Args[1], os.Args[2]
+	expected := int32(must(strconv.Atoi(os.Args[3])))
+	r := registry()
+	open := func(transport coherence.Transport, address string) *coherence.Session {
+		return must(coherence.NewSession(ctx, coherence.WithAddress(address), coherence.WithPlainText(),
+			coherence.WithFormat("pof"), coherence.WithPOFRegistry(r), coherence.WithTransport(transport)))
+	}
+	g := open(coherence.TransportGRPC, grpcAddr)
+	defer closeSession(g)
+	x := open(coherence.TransportExtend, extendAddr)
+	defer closeSession(x)
+	j := must(coherence.NewSession(ctx, coherence.WithAddress(grpcAddr), coherence.WithPlainText()))
+	defer closeSession(j)
+	require(g.ID() != x.ID() && j.ID() != g.ID() && j.ID() != x.ID(), "sessions share identity")
+	require(j.GetTransport() == coherence.TransportGRPC && j.GetOptions().Format == "json" && j.GetProtocolVersion() == expected, "mixed defaults")
+	require(g.GetTransport() == coherence.TransportGRPC && g.GetOptions().Format == "pof" && g.GetProtocolVersion() == expected, "gRPC negotiation")
+	profile := x.Capabilities()
+	require(profile.Transport == coherence.TransportExtend && x.GetProtocolVersion() == -1 && x.GetOptions().Format == "pof" && profile.ExtendEndpoint == extendAddr && profile.MessagingVersion == 3 && profile.CacheServiceVersion == 1 && profile.NamedCacheVersion == 10, "Extend negotiation")
+	info := must(g.GetCacheServiceInfo())
+	require(info.ProtocolVersion == expected && (expected == 0 && info.ServerVersion == "" || expected == 1 && info.ServerVersion == "26.10"), "unexpected server metadata: "+info.ServerVersion)
+	fmt.Printf("coexistence gRPC JSON/POF cache=%d Extend POF protocols=3/1/10\n", expected)
+
+	exchange(ctx, j, "native", "json")
+	closeSession(j)
+	exchange(ctx, g, "json", "grpc")
+	exchange(ctx, x, "grpc", "mixed")
+	presence(ctx, x)
+	presence(ctx, g)
+	hierarchy(ctx, x, g, r)
+	keys(ctx, x, g)
+	observe(ctx, "from-extend", x, g)
+	observe(ctx, "from-grpc", g, x)
+	unsupported(ctx, x, extendAddr)
+
+	// Retiring one provider cannot revoke handles on the other.
+	survivor := must(coherence.GetNamedCache[string, string](g, "shared"))
+	closeSession(x)
+	equal(must(survivor.Get(ctx, "hello")), "mixed")
+	replacement := open(coherence.TransportExtend, extendAddr)
+	defer closeSession(replacement)
+	peer := must(coherence.GetNamedCache[string, string](replacement, "shared"))
+	closeSession(g)
+	equal(must(peer.Get(ctx, "hello")), "mixed")
+	fmt.Println("independent close in both directions verified")
+}
+
+func presence(ctx context.Context, s *coherence.Session) {
+	q := must(coherence.GetNamedCache[string, int32](s, "shared"))
+	test := func(c coherence.NamedCache[string, int32]) {
+		for _, k := range []string{"missing", "nullable", "zero"} {
+			v, found, err := c.Lookup(ctx, k)
+			check(err)
+			require(found == (k != "missing") && (v == nil) == (k != "zero"), "incorrect membership: "+k)
+			if k == "zero" {
+				equal(v, int32(0))
+			}
+		}
+	}
+	test(q)
+	q.Release()
+	fresh := must(coherence.GetNamedCache[string, int32](s, "shared"))
+	defer fresh.Release()
+	require(fresh != q, "reused released handle")
+	q.Release()
+	test(fresh)
+	fmt.Printf("%s missing, mapped null and zero across reacquisition\n", s.GetTransport())
+}
+
+func hierarchy(ctx context.Context, x, g *coherence.Session, r *pof.Registry) {
+	k := key{"shipment", 9000000001}
+	raw := must(coherence.GetNamedCache[key, pof.RawValue](g, "parcels"))
+	original := must(raw.Get(ctx, k))
+	raw.Release()
+	m := pof.NewSerializer[parcel](pof.NewCodec(r))
+	a := must(coherence.GetNamedCache[key, parcel](x, "parcels"))
+	b := must(coherence.GetNamedCache[key, parcel](g, "parcels"))
+	v := must(a.Get(ctx, k))
+	require(v != nil && v.Insured && v.Number == k.ID && v.Name == "original" && v.Weight == 12 && v.DataVersionFor(8101) == 5 && v.DataVersionFor(8102) == 5 && v.DataVersion() == 5, "Java hierarchy")
+	require(original != nil && bytes.Equal(original.Bytes(), must(m.Serialize(*v))), "initial parcel bytes")
+	v.Name = "updated"
+	old := must(a.Put(ctx, k, *v))
+	require(old != nil && old.Name == "original", "previous Extend value")
+	read := must(b.Get(ctx, k))
+	require(read != nil && bytes.Equal(must(m.Serialize(*read)), must(m.Serialize(*v))), "gRPC readback")
+	read.Weight = 29
+	old = must(b.Put(ctx, k, *read))
+	require(old != nil && old.Name == "updated" && old.Weight == 12, "previous gRPC value")
+	result := must(a.Get(ctx, k))
+	require(result != nil && bytes.Equal(must(m.Serialize(*result)), must(m.Serialize(*read))), "Extend readback")
+	fmt.Println("Java composite key and both edits preserved unread POF hierarchy")
+}
+
+func keys(ctx context.Context, x, g *coherence.Session) {
+	a := must(coherence.GetNamedCache[associated, int64](x, "related"))
+	b := must(coherence.GetNamedCache[associated, int64](g, "related"))
+	first, second := associated{"north", 100}, associated{"north", 200}
+	equal(must(a.Put(ctx, first, 73)), int64(71))
+	equal(must(b.Get(ctx, first)), int64(73))
+	require(must(b.Put(ctx, second, 79)) == nil, "same association merged keys")
+	equal(must(a.Get(ctx, second)), int64(79))
+	p := must(coherence.GetNamedCache[any, string](x, "widths"))
+	q := must(coherence.GetNamedCache[any, string](g, "widths"))
+	require(must(p.Put(ctx, int32(42), "int")) == nil && must(q.Put(ctx, int64(42), "long")) == nil, "key widths merged")
+	equal(must(p.Get(ctx, int64(42))), "long")
+	equal(must(q.Get(ctx, int32(42))), "int")
+	fmt.Println("associated keys and Integer/Long identities verified")
+
+	// The classic .NET peer also checks these exact bulk values when enabled.
+	bulk := must(coherence.GetNamedMap[string, any](g, "shared-ops"))
+	check(bulk.PutAll(ctx, map[string]any{"wide": int64(9007199254740993), "null": nil}))
+	peer := must(coherence.GetNamedMap[string, int64](x, "shared-ops"))
+	equal(must(peer.Get(ctx, "wide")), int64(9007199254740993))
+	v, found, err := peer.Lookup(ctx, "null")
+	check(err)
+	require(v == nil && found, "lost mapped null on bulk write")
+}
+
+func observe(ctx context.Context, name string, writer, reader *coherence.Session) {
+	const wide int64 = 9007199254740993
+	w := must(coherence.GetNamedCache[string, int64](writer, name))
+	r := must(coherence.GetNamedCache[string, int64](reader, name))
+	check(w.PutAll(ctx, map[string]int64{"two": 2, "wide": 41}))
+	equal(must(r.Get(ctx, "wide")), int64(41))
+	updates := make(chan coherence.MapEvent[string, int64], 2)
+	listener := coherence.NewMapListener[string, int64]().OnUpdated(func(e coherence.MapEvent[string, int64]) { updates <- e })
+	check(r.AddKeyListener(ctx, listener, "wide"))
+	equal(must(w.Put(ctx, "wide", wide)), int64(41))
+	select {
+	case e := <-updates:
+		equal(must(e.Key()), "wide")
+		equal(must(e.OldValue()), int64(41))
+		equal(must(e.NewValue()), wide)
+	case <-time.After(10 * time.Second):
+		panic("missing peer update: " + name)
+	}
+	check(r.RemoveKeyListener(ctx, listener, "wide"))
+	equal(must(r.Get(ctx, "wide")), wide)
+	id := extractors.Identity[int64]()
+	count := 0
+	for row := range r.EntrySetFilter(ctx, filters.Greater(id, int64(2))) {
+		check(row.Err)
+		require(row.Key == "wide" && row.Value == wide, "wrong query result")
+		count++
+	}
+	require(count == 1, "query cardinality")
+	equal(must(coherence.Aggregate(ctx, r, aggregators.LongSum(id))), wide+2)
+	fmt.Println(name, "listener, previous value, query and exact sum verified")
+	destroy(ctx, name+"-temporary", writer, reader)
+}
+
+func destroy(ctx context.Context, name string, writer, reader *coherence.Session) {
+	w := must(coherence.GetNamedCache[string, int32](writer, name))
+	r := must(coherence.GetNamedCache[string, int32](reader, name))
+	must(w.Put(ctx, "key", 42))
+	equal(must(r.Get(ctx, "key")), int32(42))
+	gone := make(chan struct{}, 1)
+	r.AddLifecycleListener(coherence.NewMapLifecycleListener[string, int32]().OnDestroyed(
+		func(coherence.MapLifecycleEvent[string, int32]) { gone <- struct{}{} }))
+	check(w.Destroy(ctx))
+	select {
+	case <-gone:
+	case <-time.After(10 * time.Second):
+		panic("missing peer destruction: " + name)
+	}
+	_, err := r.Get(ctx, "key")
+	require(errors.Is(err, coherence.ErrDestroyed), "destroyed alias remained active")
+	fmt.Println(name, "peer destruction verified")
+}
+
+func unsupported(ctx context.Context, x *coherence.Session, addr string) {
+	if bad, err := coherence.NewSession(ctx, coherence.WithAddress(addr), coherence.WithPlainText(), coherence.WithTransport(coherence.TransportExtend), coherence.WithFormat("json")); err == nil {
+		bad.Close()
+		panic("accepted JSON on Extend")
+	} else {
+		require(errors.Is(err, coherence.ErrInvalidFormat), "unexpected format error")
+	}
+	_, err := x.GetCacheServiceInfo()
+	require(errors.Is(err, coherence.ErrUnsupportedOperation), "gRPC diagnostics on Extend")
+	c := must(coherence.GetNamedCache[string, string](x, "shared"))
+	_, err = c.IsReady(ctx)
+	require(errors.Is(err, coherence.ErrUnsupportedOperation), "guessed readiness")
+	_, err = coherence.GetNamedQueue[int64](ctx, x, "absent", coherence.Queue)
+	require(errors.Is(err, coherence.ErrUnsupportedOperation), "implicit queue")
+	_, err = coherence.GetNamedTopic[string](ctx, x, "absent")
+	require(errors.Is(err, coherence.ErrUnsupportedOperation), "implicit topic")
+	equal(must(c.Get(ctx, "hello")), "mixed")
+	require(x.Capabilities().TopicServiceVersion == 0 && x.Capabilities().ExtendGeneration == 1, "changed provider after refusal")
+	fmt.Println("unsupported operations rejected and messaging remained opt-in")
+}
