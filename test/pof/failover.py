@@ -8,6 +8,7 @@ from contextlib import ExitStack
 import json
 import os
 import queue
+import signal
 import subprocess
 import sys
 import threading
@@ -15,7 +16,7 @@ import uuid
 
 
 def closed(member):
-    if member.process.returncode != 0 or member.reader.is_alive():
+    if member.process.returncode != getattr(member, "expected_exit", 0) or member.reader.is_alive():
         raise RuntimeError(f"unclean {member.role} shutdown: {member.process.returncode}")
     try:
         os.kill(member.process.pid, 0)
@@ -24,7 +25,7 @@ def closed(member):
     raise RuntimeError(f"owned JVM {member.process.pid} still exists")
 
 
-def run_failover(s2, cp, test, protocol):
+def run_failover(s2, cp, test, protocol, shutdown="graceful"):
     cluster = "go-failover-" + uuid.uuid4().hex
     cluster_port, first_port, ns_port = s2.ports()
     used = {cluster_port, first_port, ns_port}
@@ -32,7 +33,7 @@ def run_failover(s2, cp, test, protocol):
     main = "grpc.client.interop.FailoverMember"
     members = []
     try:
-        _run(s2, cp, test, protocol, cluster, cluster_port, first_port, ns_port, main, used, endpoints, members)
+        _run(s2, cp, test, protocol, cluster, cluster_port, first_port, ns_port, main, used, endpoints, members, shutdown)
     finally:
         primary = sys.exc_info()[1]
         failures = []
@@ -43,16 +44,16 @@ def run_failover(s2, cp, test, protocol):
             except Exception as error:
                 failures.append(str(error))
                 status = str(error)
-            print(json.dumps(dict(cleanup=status, role=member.role, pid=member.process.pid, exit=member.process.returncode)), flush=True)
+            print(json.dumps(dict(cleanup=status, role=member.role, pid=member.process.pid, exit=member.process.returncode, expectedExit=getattr(member, "expected_exit", 0))), flush=True)
         if failures:
             if primary is None:
                 raise RuntimeError("; ".join(failures))
             print("cleanup failures: " + "; ".join(failures), file=sys.stderr)
     print(json.dumps(dict(failover="passed", protocol="v" + protocol, endpoints=endpoints,
-                          generations=3, handles=8, cleanup="clean")), flush=True)
+                          generations=3, handles=8, shutdown=shutdown, cleanup="clean")), flush=True)
 
 
-def _run(s2, cp, test, protocol, cluster, cluster_port, first_port, ns_port, main, used, endpoints, members):
+def _run(s2, cp, test, protocol, cluster, cluster_port, first_port, ns_port, main, used, endpoints, members, shutdown):
     with s2.member(cp, "storage", cluster, cluster_port, first_port, ns_port, main) as storage:
         members.append(storage)
         with ExitStack() as proxies:
@@ -80,6 +81,14 @@ def _run(s2, cp, test, protocol, cluster, cluster_port, first_port, ns_port, mai
                         if line.strip() == "PEER rotate":
                             if len(endpoints) >= 3:
                                 raise RuntimeError("unexpected extra proxy replacement")
+                            if shutdown == "abrupt":
+                                # Planned endpoint loss is distinct from cleanup escalation.
+                                if proxy.process.poll() is not None:
+                                    raise RuntimeError("proxy exited before the planned endpoint loss")
+                                proxy.expected_exit = -signal.SIGKILL
+                                proxy.process.kill()
+                                proxy.process.wait(timeout=10)
+                                proxy.reader.join(timeout=5)
                             proxies.close()
                             closed(proxy)
                             port = next(p for p in s2.ports() if p not in used)

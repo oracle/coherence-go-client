@@ -81,8 +81,12 @@ def main():
     mode.add_argument("--balanced-only", action="store_true", help="exercise indexes on two settled primary owners")
     mode.add_argument("--transfer-only", action="store_true", help="exercise ordered indexes across a storage join")
     mode.add_argument("--failover-only", action="store_true", help="replace discovered proxy endpoints while retaining sessions")
+    parser.add_argument("--failover-stop", choices=["graceful", "abrupt"], default="graceful",
+                        help="explicit proxy shutdown path for --failover-only")
     parser.add_argument("--strict-index", action="store_true", help="require full index usage even on known #244 builds")
     args = parser.parse_args()
+    if args.failover_stop != "graceful" and not args.failover_only:
+        parser.error("--failover-stop requires --failover-only")
     if args.strict_index and not args.transfer_only:
         parser.error("--strict-index requires --transfer-only")
     pin = verify_fixture(args.fixture.resolve())
@@ -161,7 +165,7 @@ def main():
         if args.failover_only:
             from failover import run_failover
             cp = s2.compile_fixture(deps, temp, [HERE / "FailoverMember.java"])
-            run_failover(s2, cp, test, args.protocol)
+            run_failover(s2, cp, test, args.protocol, args.failover_stop)
             return
         if args.transfer_only or args.balanced_only:
             from balanced import run_balanced

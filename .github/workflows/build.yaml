@@ -107,6 +107,8 @@ jobs:
           distribution: zulu
       - name: Run independent Java and Go peers on the selected server libraries
         env:
+          # Explicit test expectation for the Java #236 fix; no client capability inference.
+          GO_TEST_GRACEFUL_FAILOVER: ${{ matrix.release.version == '27.01-SNAPSHOT' }}
           COHERENCE_VERSION: ${{ matrix.release.version }}
           COHERENCE_IMAGE: ${{ matrix.release.image }}
         run: bash scripts/test-conformance.sh .java-tck "$RUNNER_TEMP/conformance"

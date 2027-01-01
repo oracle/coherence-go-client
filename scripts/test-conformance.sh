@@ -29,11 +29,21 @@ for protocol in 0 1; do
         --ce "${COHERENCE_VERSION:?}" --driver "$work/driver" --test-binary "$work/pof.test" \
         | tee "$out/v$protocol.jsonl"
     # Use isolated clusters for steady state, primary transfer and proxy failover.
-    for mode in balanced transfer failover; do
+    for mode in balanced transfer; do
         python3 -B test/pof/interop.py "$live" "$work/cp" "$protocol" \
             --ce "$COHERENCE_VERSION" --test-binary "$work/pof.test" "--$mode-only" \
             | tee "$out/$mode-v$protocol.jsonl"
     done
+    python3 -B test/pof/interop.py "$live" "$work/cp" "$protocol" \
+        --ce "$COHERENCE_VERSION" --test-binary "$work/pof.test" \
+        --failover-only --failover-stop abrupt | tee "$out/abrupt-failover-v$protocol.jsonl"
+    # Older stock releases lack Java #236. Keep orderly
+    # replacement strict on the explicitly selected fixed-server CI target.
+    if [[ "${GO_TEST_GRACEFUL_FAILOVER:-false}" == "true" ]]; then
+        python3 -B test/pof/interop.py "$live" "$work/cp" "$protocol" \
+            --ce "$COHERENCE_VERSION" --test-binary "$work/pof.test" \
+            --failover-only --failover-stop graceful | tee "$out/graceful-failover-v$protocol.jsonl"
+    fi
 done
 
 # Use a fresh member pair for the independent S4 peer tests. The proxy
