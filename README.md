@@ -30,7 +30,7 @@ to a Coherence Cluster using gRPC for the network transport.
 * [POF value types and indexed records](test/pof/README.md#pof-value-types) with primitive arrays, signed 128-bit integers, [exact decimals and uniform containers](test/pof/README.md#tagged-and-uniform-values), calendar values, owned frames and optional [near-cache refresh or invalidation](test/pof/README.md#pof-near-cache-configuration).
 * [Key extraction and POF paths](test/pof/README.md#key-extraction-and-pof-paths) for projections, filters, indexes, aggregation and updates to individual binary fields.
 * [POF vector search](test/pof/README.md#pof-vector-search) with float, signed-byte and bit vectors, document chunks and binary quantization indexes on Coherence AI servers.
-* [Numeric aggregation](test/pof/README.md#pof-aggregations) with explicit Long and Double operations in POF and comparator-based extrema in JSON and POF.
+* [Numeric aggregation](docs/json-numeric-aggregators.md) with explicit Long and Double operations in JSON and POF, and comparator-based extrema in both formats. JSON primitive operations require the qualified server aliases described in that guide.
 * [Server-maintained aggregates](test/pof/README.md#continuous-aggregation) with explicit registration, query and removal on CacheService protocol 2 and compatible storage members.
 * [Independent near-cache readers](test/pof/README.md#independent-near-cache-readers) for typed values and encoded POF frames, each with its own capacity, expiry, statistics and lifetime.
 * FIFO, paged and double-ended queues, and topics with publishers and durable subscriber groups. See [messaging support](#messaging-transport).
@@ -40,6 +40,11 @@ to a Coherence Cluster using gRPC for the network transport.
 
 * Coherence CE 22.06.4+, 25.03+ or Coherence 14.1.1.2206.4+ Commercial edition with a configured [gRPCProxy](https://docs.oracle.com/en/middleware/standalone/coherence/14.1.1.2206/develop-remote-clients/using-coherence-grpc-server.html).
 * Go 1.26 or later
+
+These are baseline requirements. Individual operations can require a separately
+qualified server deployment; see [server compatibility](docs/extend-migration.md#server-compatibility-and-expiry).
+For the next client release, see the [v2.4.0 preparation notes](docs/releases/v2.4.0.md),
+including migration changes since v2.3.1. Preparing the release does not publish its tag.
 
 Building the Java test fixtures for the default Coherence CE `27.01-SNAPSHOT` requires JDK 21.
 
@@ -141,7 +146,7 @@ docker run -d -p 1408:1408 -p 30000:30000 ghcr.io/oracle/coherence-ce:25.03.2
 
 ```bash
 go get github.com/oracle/coherence-go-client/v2@latest
-````
+```
 
 ## <a name="doc"></a>Documentation
 
