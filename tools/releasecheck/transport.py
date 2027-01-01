@@ -56,32 +56,46 @@ def build(out, receipt):
         dependencies = info["Deps"]
         require(not any("Replace" in d for d in dependencies), "unexpected replacement")
         selected = [d for d in dependencies if d["Path"] == MODULE]
-        require(selected == [dict(Path=MODULE, Version=receipt["version"], Sum=receipt["moduleSum"])],
+        require(selected == [{"Path": MODULE, "Version": receipt["version"], "Sum": receipt["moduleSum"]}],
                 f"{profile}: unexpected dependency {selected}")
         flags = {s["Key"]: s.get("Value", "") for s in info["Settings"]}
         require(flags.get("-race") == "true", "race detector missing")
-        result[profile] = dict(sha256=sha(binary), build=info)
+        result[profile] = {"sha256": sha(binary), "build": info}
         print(f"{profile}: {info['GoVersion']} -race {selected[0]}", flush=True)
     return result
 
 
-def server(out):
+def classpath(out):
     cp_file = out / "classpath.txt"
     subprocess.run(["mvn", "-B", "-ntp", "-f", FIXTURE / "pom.xml",
                     "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath",
                     f"-Dmdep.outputFile={cp_file}"], check=True, timeout=240)
-    jars = cp_file.read_text().strip().split(os.pathsep)
-    actual = [f"{sha(Path(jar))}  {Path(jar).name}" for jar in jars]
+    jars = [Path(p) for p in cp_file.read_text().strip().split(os.pathsep)]
+    require(all(p.is_absolute() and p.is_file() for p in jars), "expected absolute JAR paths")
+    actual = [f"{sha(jar)}  {jar.name}" for jar in jars]
     expected = [row for row in (PROFILES / "ce26.10.sha256").read_text().splitlines()
                 if row and not row.startswith("#")]
     require(actual == expected, f"unexpected Java classpath: {actual}")
+    # Pass only fixture-owned paths to the Java tools. Keep the pinned
+    # order and resolve these links when checking loaded class origins.
+    lib = out / "lib"
+    lib.mkdir()
+    entries = [lib / f"{i}.jar" for i in range(len(expected))]
+    for link, jar in zip(entries, jars):
+        link.symlink_to(jar)
     print(f"CE 26.10: verified {len(jars)} classpath entries", flush=True)
-    data = Path(json.loads((out / "module.json").read_text())["Dir"]) / "coherence/internal/extend/testdata"
+    return os.pathsep.join(map(str, entries)), actual
+
+
+def server(out, head, version):
+    cp, actual = classpath(out)
+    module = out / "module-cache" / head / f"{MODULE}@{version}"
+    require(json.loads((out / "module.json").read_text())["Dir"] == str(module), "unexpected module directory")
+    data = module / "coherence/internal/extend/testdata"
     classes = out / "classes"
     classes.mkdir()
     model = ["Asset", "Tracked", "Parcel", "Destination", "Peer"]
     sources = [data / f"{name}.java" for name in model] + [FIXTURE / "ConsumerPeer.java"]
-    cp = os.pathsep.join(jars)
     subprocess.run(["javac", "-encoding", "UTF-8", "-proc:none", "-cp", cp, "-d", classes, *sources],
                    check=True, timeout=60)
     subprocess.run(["java", "-cp", cp, "com.tangosol.io.pof.generator.PortableTypeGenerator", classes],
@@ -113,7 +127,8 @@ def origins(out, cp, version):
     # The classpath hashes establish which artifacts are available.
     # Check which providers actually handled this deployment, too.
     classes, _, *jars = cp.split(os.pathsep)
-    files = {Path(p).name: Path(p).resolve() for p in jars}
+    resolved = [Path(jar).resolve() for jar in jars]
+    files = {p.name: p for p in resolved}
     core = files["coherence-26.10.jar"]
     expected = {
         "com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.PartitionedCache": core,
@@ -190,19 +205,20 @@ def exercise(out, cp, version):
     require("Oracle Coherence Version 26.10 Build 123790" in log.read_text(), "unexpected server build")
     providers = origins(out, cp, version)
     print(f"{version}: independent Java readback passed, {len(providers)} providers, PID {java.pid} exited 0", flush=True)
-    return dict(cluster=name, ports=[cluster, grpc, extend], pid=java.pid, exitCode=java.returncode,
-                cacheProtocol=protocol, providers=providers, logSHA256=sha(log),
-                classicPeerSHA256=sha(Path(classic)) if classic else None)
+    return {"cluster": name, "ports": [cluster, grpc, extend], "pid": java.pid, "exitCode": java.returncode,
+            "cacheProtocol": protocol, "providers": providers, "logSHA256": sha(log),
+            "classicPeerSHA256": sha(Path(classic)) if classic else None}
 
 
-def run(out, head, java_version):
+def run(out, head, version, java_version):
     receipt = json.loads((out / "receipt.json").read_text())
-    require(receipt["status"] == "PASS" and not receipt["published"] and receipt["commit"] == head,
+    require(receipt["status"] == "PASS" and not receipt["published"] and receipt["commit"] == head
+            and receipt["version"] == version,
             "invalid installation")
     builds = build(out, receipt)
-    cp, jars = server(out)
+    cp, jars = server(out, head, version)
     runs = {v: exercise(out, cp, v) for v in ("v1", "v0")}
-    result = dict(candidate=receipt, builds=builds, java=java_version, classpath=jars, runs=runs)
+    result = {"candidate": receipt, "builds": builds, "java": java_version, "classpath": jars, "runs": runs}
     (out / "transport.json").write_text(json.dumps(result, indent=2) + "\n")
 
 
@@ -210,6 +226,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path, help="new directory outside the checkout")
     out = parser.parse_args().out.resolve()
+    require(os.pathsep not in str(out), "output path contains a classpath separator")
     root = HERE.parent.parent
     require(not out.is_relative_to(root), "use an external output directory")
     java_version = subprocess.check_output(["java", "-version"], stderr=subprocess.STDOUT, text=True)
@@ -217,10 +234,11 @@ def main():
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE, text=True).strip()
     dirty = subprocess.check_output(["git", "status", "--porcelain", "--", "tools/releasecheck"], cwd=root)
     require(not dirty, "commit the transport fixtures before qualification")
-    subprocess.run(["go", "run", "-mod=readonly", ".", "-version", f"v2.0.0-transportcheck.g{head[:12]}",
+    version = f"v2.0.0-transportcheck.g{head[:12]}"
+    subprocess.run(["go", "run", "-mod=readonly", ".", "-version", version,
                     "-ref", head, "-out", out], cwd=HERE, check=True, timeout=480,
                    env=dict(os.environ, GOWORK="off", GOTOOLCHAIN="local"))
-    run(out, head, java_version)
+    run(out, head, version, java_version)
 
 
 if __name__ == "__main__":
