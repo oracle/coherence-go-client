@@ -105,6 +105,7 @@ type SessionOptions struct {
 	extendProxy        string
 	extendIdentity     *extendIdentity
 	verifiedExpiry     *expiryPolicy
+	extendQueues       *extendQueuePolicy
 	Address            string
 	Scope              string
 	Format             string
@@ -384,10 +385,10 @@ func WithPOFRegistry(registry *pof.Registry) func(*SessionOptions) {
 	return func(s *SessionOptions) { s.POFRegistry = registry }
 }
 
-// WithPOFMessaging enables typed POF topics and, on gRPC, queues and deques on a
+// WithPOFMessaging enables typed POF topics, queues and deques on a
 // session using WithFormat("pof"). The same registry and scope apply to all
 // services. Null messages, opaque frames and subscriber filters or transformers
-// are outside this contract.
+// are outside this contract. On Extend, queues also require WithVerifiedExtendQueues.
 func WithPOFMessaging() func(*SessionOptions) {
 	return func(o *SessionOptions) { o.POFMessaging = true }
 }
@@ -556,6 +557,7 @@ func (s *Session) Close() {
 		s.maps = make(map[string]interface{}, 0)
 		s.caches = make(map[string]interface{}, 0)
 		if s.extend != nil {
+			clear(s.queues)
 			clear(s.topics)
 			clear(s.publishers)
 			clear(s.subscribers)

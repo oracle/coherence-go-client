@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024, 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2024, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -45,14 +45,6 @@ func GetNamedDeQueue[V any](ctx context.Context, session *Session, queueName str
 	return q.(NamedDequeue[V]), nil
 }
 
-func (nd *namedDequeue[V]) Clear(ctx context.Context) error {
-	if !nd.active() {
-		return ErrQueueDestroyedOrReleased
-	}
-
-	return nd.manager.genericQueueRequest(ctx, pb1.NamedQueueRequestType_Clear, nd.queueID)
-}
-
 func (nd *namedDequeue[V]) Destroy(ctx context.Context) error {
 	if !nd.active() {
 		return ErrQueueDestroyedOrReleased
@@ -61,32 +53,8 @@ func (nd *namedDequeue[V]) Destroy(ctx context.Context) error {
 	return releaseInternal(ctx, nd.baseQueueClient, true)
 }
 
-func (nd *namedDequeue[V]) IsEmpty(ctx context.Context) (bool, error) {
-	if !nd.active() {
-		return false, ErrQueueDestroyedOrReleased
-	}
-
-	return nd.manager.genericBoolValueQueue(ctx, pb1.NamedQueueRequestType_IsEmpty, nd.queueID)
-}
-
-func (nd *namedDequeue[V]) IsReady(ctx context.Context) (bool, error) {
-	if !nd.active() {
-		return false, ErrQueueDestroyedOrReleased
-	}
-
-	return nd.manager.genericBoolValueQueue(ctx, pb1.NamedQueueRequestType_IsReady, nd.queueID)
-}
-
 func (nd *namedDequeue[V]) Release() {
 	_ = releaseInternal[V](context.Background(), nd.baseQueueClient, false)
-}
-
-func (nd *namedDequeue[V]) Size(ctx context.Context) (int32, error) {
-	if !nd.active() {
-		return 0, ErrQueueDestroyedOrReleased
-	}
-
-	return nd.manager.sizeQueue(ctx, nd.queueID)
 }
 
 func (nd *namedDequeue[V]) AddLifecycleListener(listener QueueLifecycleListener[V]) error {

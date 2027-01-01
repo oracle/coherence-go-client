@@ -9,6 +9,7 @@ package extend
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"sync/atomic"
@@ -164,12 +165,13 @@ func closedChannel(d *decoder) (int64, error) {
 // Watch owns an independent, non-migrating session. Its single reader
 // handles idle notifications and serializes them with registration ACKs.
 type Watch struct {
-	h       *Handle
-	cache   *Cache
-	reply   chan []byte
-	pending atomic.Bool
-	done    chan struct{}
-	err     error
+	h          *Handle
+	cache      *Cache
+	reply      chan []byte
+	pending    atomic.Bool
+	destroying atomic.Bool // queue DestroyCache awaits its service reply, even after channel close
+	done       chan struct{}
+	err        error
 }
 
 func (h *Handle) Watch(ctx context.Context, receive func(Event), ended func(error)) (*Watch, error) {
@@ -233,8 +235,11 @@ func (w *Watch) read(receive func(Event)) error {
 				return errWire
 			}
 			receive(Event{Destroyed: true})
-			return ErrReleased
-		case ch == w.cache.id && (kind == 0 || kind == partial):
+			if !w.destroying.Load() {
+				return ErrReleased
+			}
+		case ch == w.cache.id && (kind == 0 || kind == partial) ||
+			w.destroying.Load() && ch == s.serviceID && kind == 0:
 			if !w.pending.Swap(false) {
 				return errWire
 			}
@@ -341,6 +346,10 @@ func (w *Watch) Scan(ctx context.Context, filter, extractor []byte, emit func([]
 
 // The session gate permits exactly one response route at a time.
 func (w *Watch) exchange(ctx context.Context, m message, decode func([]byte) error) error {
+	return w.send(ctx, m, false, decode)
+}
+
+func (w *Watch) send(ctx context.Context, m message, mutation bool, decode func([]byte) error) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	s := w.cache.session
@@ -373,7 +382,10 @@ func (w *Watch) exchange(ctx context.Context, m message, decode func([]byte) err
 	if err != nil || ctx.Err() != nil {
 		s.Close()
 		if ctx.Err() != nil {
-			return context.Cause(ctx)
+			err = context.Cause(ctx)
+		}
+		if mutation {
+			return errors.Join(ErrUncertain, err)
 		}
 	}
 	return err

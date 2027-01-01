@@ -96,6 +96,12 @@ func port(t *testing.T, exclude int) int {
 // An explicit classpath keeps the unit suite independent of Java.
 func startPeer(t *testing.T, ctx context.Context, jar, peer string) (netip.AddrPort, func(string)) {
 	t.Helper()
+	addr, step := startInteractivePeer(t, ctx, jar, peer)
+	return addr, func(name string) { t.Helper(); step(name, true) }
+}
+
+func startInteractivePeer(t *testing.T, ctx context.Context, jar, peer string) (netip.AddrPort, func(string, bool)) {
+	t.Helper()
 	classes := t.TempDir()
 	files, err := filepath.Glob("testdata/*.java")
 	check(t, err)
@@ -138,9 +144,14 @@ func startPeer(t *testing.T, ctx context.Context, jar, peer string) (netip.AddrP
 		}
 	}
 	expect("READY")
-	return netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(proxy)), func(name string) {
+	return netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(proxy)), func(name string, final bool) {
+		t.Helper()
 		_, err := io.WriteString(in, name+"\n")
 		check(t, err)
+		if !final {
+			expect("OK")
+			return
+		}
 		check(t, in.Close())
 		expect("VERIFIED")
 		deferOnFailure = false

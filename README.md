@@ -72,6 +72,9 @@ durable-group subscriber, explicit commits and cleanup.
 
 For native Extend, enable [POF Topics](docs/session-transport.md#native-extend-topics)
 explicitly. The adapter negotiates the two topic protocols separately from caches.
+[Cache-backed FIFO queues and deques](docs/session-transport.md#native-extend-queues)
+also require an explicit list of verified, Java-provisioned cache names.
+Paged queues require gRPC.
 The stream limits and server matrix below apply to gRPC.
 
 ##### gRPC queues and topics
