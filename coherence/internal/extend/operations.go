@@ -60,6 +60,10 @@ func (h *Handle) key(k []byte) ([]byte, error) {
 			affinity = a
 		}
 	}
+	return decorate(k, affinity)
+}
+
+func decorate(k, affinity []byte) ([]byte, error) {
 	hash := int32(^crc32.ChecksumIEEE(affinity))
 	if hash == 0 {
 		hash = 17

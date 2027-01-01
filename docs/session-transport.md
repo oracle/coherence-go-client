@@ -135,7 +135,8 @@ storage-owner eligibility or deployment-specific fixes. The gRPC diagnostic
 | Near caches and continuous views | Event-driven near caches, independent readers and bounded continuous query caches. |
 | `Truncate`, `Destroy` | Truncate clears data without individual deletes. Destroy deactivates the cache across the cluster. |
 | [Topics](#native-extend-topics) | Opt in with `WithPOFMessaging()`. Requires the separate TopicService 1 and NamedTopic 1 protocols. |
-| Other remote operations | Unsupported, including readiness (v11), continuous aggregation (v13) and queues. |
+| [FIFO queues and deques](#native-extend-queues) | Requires POF messaging and a verified, Java-provisioned simple queue for each name. |
+| Other remote operations | Unsupported, including readiness (v11), continuous aggregation (v13) and paged queues. |
 
 For a typed value, `Lookup` returns `nil, false, nil` for absence,
 `nil, true, nil` for mapped null, and a non-nil pointer for zero.
@@ -314,6 +315,77 @@ stored value before deciding whether to write again. A connection loss
 does not establish that the cache was destroyed. Explicit session close
 interrupts blocked calls and prevents further recovery.
 
+## Native Extend queues
+
+Go can share an existing Java simple FIFO queue or deque over the Extend
+cache protocol. The default gRPC transport uses its own QueueService.
+Paged queues and queue `IsReady` are unsupported on Extend.
+
+1. Dedicate one distributed POF cache to each queue. Provision it in Java
+   using `SimpleNamedMapQueue` or `SimpleNamedMapDeque` with the same name
+   as the cache. This installs the ordered queue index. Use a common POF
+   configuration, including application type IDs and the element type.
+2. Verify the cache, index, queue processors and POF format on **every**
+   eligible proxy and storage owner. The tested combination is stock CE
+   26.10 with POF on the proxy and storage. Confirm queue expiry behavior
+   separately before setting `Expiry: true`.
+3. Enable typed POF messaging and reserve each exact name and kind on the
+   session. This prevents ordinary Go cache or map access to those names
+   in that session. Keep other writers on the same queue contract too.
+
+```go
+func enqueue(ctx context.Context, value int64) (int64, error) {
+    s, err := coherence.NewSession(ctx,
+        coherence.WithTransport(coherence.TransportExtend),
+        coherence.WithAddress("127.0.0.1:18845"),
+        coherence.WithPlainText(),
+        coherence.WithFormat("pof"),
+        coherence.WithPOFMessaging(),
+        coherence.WithVerifiedExtendQueues(
+            coherence.VerifiedExtendQueue{Name: "orders", Type: coherence.Queue},
+        ))
+    if err != nil {
+        return 0, err
+    }
+    defer s.Close()
+    q, err := coherence.GetNamedQueue[int64](ctx, s, "orders", coherence.Queue)
+    if err != nil {
+        return 0, err
+    }
+    return coherence.Append(ctx, q, value, 0)
+}
+```
+
+Use `coherence.Dequeue` and `GetNamedDeQueue` for both ends. Each new
+handle opens a dedicated connection with the session's route and security
+settings. Go checks for a simple queue index and a working peek before
+returning the handle. An unverified name, a paged index or an ordinary
+cache fails acquisition. An ensure can create an empty backing cache.
+Go never installs or changes an index.
+
+- `OfferTail` and `OfferHead` use the default expiry. `Append` and `Prepend`
+  return the signed server index. Check the error first. Both zero and
+  negative indices are valid. Capacity refusal returns `ErrQueueFailedOffer`.
+- Zero TTL selects the cache default. Positive whole milliseconds and
+  `QueueExpiryNever` require a verified QueueOffer v2 deployment and the
+  per-name expiry opt-in. Otherwise the client returns
+  `ErrQueueExpiryUnsupported` before sending.
+- A successful peek or poll returns a pointer to the value, including
+  zero, or nil when the server returns no element. Null messages are
+  rejected. On CE 26.10, a peek during head expiry can briefly return nil
+  before the index advances to a surviving entry. Treat the result as a
+  single observation. Go never retries a destructive poll.
+- Aliases share one handle per session and name. Release retires them
+  together and preserves data. Clear removes entries. An external
+  truncate emits a lifecycle event and leaves the handle usable. Destroy
+  targets the backing cache by name and requires a service acknowledgement.
+  Coordinate destruction and reprovisioning with other users of that name.
+- Connection loss retires the handle. Acquire a fresh one explicitly.
+  Loss alone does not confirm destruction. An offer, poll, clear or destroy
+  that loses confirmation after dispatch can return `ErrUncertainMutation`.
+  Reconcile with storage before taking further action. A poll that returns
+  an element the client cannot decode has already removed that element.
+
 ## Native Extend Topics
 
 Enable typed POF messaging on an Extend session. The proxy must expose
@@ -409,4 +481,4 @@ chosen proxy and storage configuration before relying on these operations.
 
 Subscriber filters, transformers, null messages, raw frames, seek, peek,
 head and tail queries, subscriber-based group destruction and administration
-by bare proxy ID are outside this profile. Queues remain gRPC-only.
+by bare proxy ID are outside this profile.

@@ -88,7 +88,15 @@ func WithExtendIdentityToken(token []byte) func(*SessionOptions) {
 
 func (o *SessionOptions) validateTransport() error {
 	if o.invalidTransport {
-		return errors.New("invalid or repeated transport, proxy or identity option")
+		return errors.New("invalid or repeated transport, proxy, identity or queue option")
+	}
+	if o.extendQueues != nil {
+		if o.extendQueues.err != nil {
+			return o.extendQueues.err
+		}
+		if o.transport != TransportExtend || !o.POFMessaging {
+			return fmt.Errorf("%w: verified queues require Extend POF messaging", ErrUnsupportedOperation)
+		}
 	}
 	if o.transport != TransportExtend {
 		if o.extendProxy != "" || o.extendIdentity != nil {
@@ -282,6 +290,9 @@ type KeyAssociation interface{ GetAssociatedKey() any }
 
 // Both public entry points use the same cache handle and type binding.
 func getExtendCache[K comparable, V any](s *Session, name string, allowExpiry bool, options ...func(*CacheOptions)) (NamedCache[K, V], error) {
+	if _, reserved := s.sessOpts.extendQueue(name); reserved {
+		return nil, fmt.Errorf("%w: cache %q is reserved for an Extend queue", ErrUnsupportedOperation, name)
+	}
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("Extend requires a nonblank cache name")
 	}

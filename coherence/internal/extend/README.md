@@ -67,6 +67,31 @@ the cache connection usable.
 and partial results, retired channels and a commit losing confirmation.
 These are scripted controls. The CE 26.10 test uses the simple subscriber.
 
+## Cache-backed queues
+
+[Go #461](https://github.com/oracle/coherence-go-client/issues/461) exercises
+[verified FIFO queues and deques](../../../docs/session-transport.md#native-extend-queues)
+on NamedCache 10. [QueuePeer.java](testdata/QueuePeer.java) provisions the
+stock simple queue index. It verifies Java reads of Go writes, including
+signed IDs, associated partition, a UTF-8 name and integers above 2^53.
+Go reads Java writes in both directions. Acquisition requires a false
+MaybePagedQueueProcessor (792) result followed by a successful peek.
+An ordinary cache and a populated paged queue must remain intact.
+
+The serialized QueueKey (840) contains the queue name hash and a signed
+long ID. Its integer decoration uses the natural partition of the boxed
+Integer hash. A positive invocation ID offers at the tail and a negative
+one at the head. For peek and poll, Long.MAX_VALUE selects the head and
+Long.MIN_VALUE the tail. QueueOffer (845) v2 carries a Binary value and
+expiry. QueuePeek (846) and QueuePoll (844) return QueuePollResult (842).
+QueueOfferResult (841) carries the actual insertion ID and status.
+
+`TestJavaQueues` uses independent backing key checks for default, positive
+and never-expire offers. It also checks release, clear, external truncate,
+destroy and canceled calls after Java confirms storage changes through
+a separate handle. Scripted tests reject malformed results and a channel
+close without a matching destroy acknowledgement.
+
 ## Cache operation coverage
 
 [Go #458](https://github.com/oracle/coherence-go-client/issues/458) exercises
@@ -84,12 +109,12 @@ or repeated continuations and check ambiguous processor outcomes.
 The Go tests use recorded CE 26.10 replies and in-memory pipes. The live
 test requires JDK 21 on PATH and the stock Maven Central
 `com.oracle.coherence.ce:coherence:26.10` core JAR. The Native POF CI job
-checks its SHA-256 and runs both tests on both supported Go versions.
+checks its SHA-256 and runs the live tests on both supported Go versions.
 
 ```sh
 go test -race ./coherence/internal/extend
 export EXTEND_COHERENCE_JAR="$HOME/.m2/repository/com/oracle/coherence/ce/coherence/26.10/coherence-26.10.jar"
-go test -race -v -count=1 -timeout=4m -run '^TestJava(Cache|Connectivity|Topics)$' ./coherence/internal/extend
+go test -race -v -count=1 -timeout=4m -run '^TestJava(Cache|Connectivity|Topics|Queues)$' ./coherence/internal/extend
 ```
 
 [Go #457](https://github.com/oracle/coherence-go-client/issues/457) adds

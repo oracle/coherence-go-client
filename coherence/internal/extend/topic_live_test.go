@@ -260,27 +260,7 @@ func verifyCanceledOffer(t *testing.T, ctx context.Context, observer *coherence.
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	check(t, err)
 	defer func() { _ = l.Close() }()
-	cacheDone := make(chan error, 1)
-	go func() {
-		down, e := l.Accept()
-		if e != nil {
-			cacheDone <- e
-			return
-		}
-		defer func() { _ = down.Close() }()
-		up, e := new(net.Dialer).DialContext(ctx, "tcp", target)
-		if e != nil {
-			cacheDone <- e
-			return
-		}
-		defer func() { _ = up.Close() }()
-		sent := make(chan struct{})
-		go func() { _, _ = io.Copy(down, up); close(sent) }()
-		_, e = io.Copy(up, down)
-		_ = up.Close()
-		<-sent
-		cacheDone <- e
-	}()
+	cacheDone := relayPrimary(ctx, l, target)
 	s, err := coherence.NewSession(ctx, coherence.WithTransport(coherence.TransportExtend), coherence.WithPlainText(), coherence.WithFormat("pof"), coherence.WithAddress(l.Addr().String()), coherence.WithPOFMessaging())
 	check(t, err)
 	defer s.Close()
@@ -341,4 +321,30 @@ func verifyCanceledOffer(t *testing.T, ctx context.Context, observer *coherence.
 	}
 	check(t, sub.Close(ctx))
 	t.Log("canceled applied publish is uncertain, no replay, independent subscriber and original cache verified")
+}
+
+// relayPrimary transparently forwards the initial cache connection.
+func relayPrimary(ctx context.Context, l net.Listener, target string) <-chan error {
+	cacheDone := make(chan error, 1)
+	go func() {
+		down, e := l.Accept()
+		if e != nil {
+			cacheDone <- e
+			return
+		}
+		defer func() { _ = down.Close() }()
+		up, e := new(net.Dialer).DialContext(ctx, "tcp", target)
+		if e != nil {
+			cacheDone <- e
+			return
+		}
+		defer func() { _ = up.Close() }()
+		sent := make(chan struct{})
+		go func() { _, _ = io.Copy(down, up); close(sent) }()
+		_, e = io.Copy(up, down)
+		_ = up.Close()
+		<-sent
+		cacheDone <- e
+	}()
+	return cacheDone
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024, 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2024, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/oracle/coherence-go-client/v2/coherence/internal/extend"
 	pb1 "github.com/oracle/coherence-go-client/v2/proto/v1"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -93,6 +94,8 @@ type baseQueueClient[V any] struct {
 	valueSerializer      Serializer[V]
 	name                 string
 	manager              *streamManagerV1
+	native               *extend.Queue
+	retired, sawDestroy  bool // guarded by session.clientMutex
 	queueID              int32
 	destroying           bool // guarded by session.clientMutex
 	mutex                *sync.RWMutex
@@ -158,10 +161,15 @@ type queueHandle interface {
 	QueueEventSubmitter
 	queueManager() *streamManagerV1
 	destroyPending() bool
+	extendClosed() bool
 }
 
 func (bq *baseQueueClient[V]) queueManager() *streamManagerV1 { return bq.manager }
 func (bq *baseQueueClient[V]) destroyPending() bool           { return bq.destroying }
+
+func (bq *baseQueueClient[V]) extendClosed() bool {
+	return bq.native != nil && bq.native.Closed()
+}
 
 func (m *streamManagerV1) queueEvent(resp *pb1.NamedQueueResponse) {
 	s := m.session
@@ -211,6 +219,23 @@ func GetNamedQueue[V any](ctx context.Context, session *Session, queueName strin
 // Existing siblings keep the stream that assigned their ID, even if a
 // new generation has since issued the same numeric ID to another queue.
 func (s *Session) currentQueue(name string) (queueHandle, error) {
+	if s.GetTransport() == TransportExtend {
+		s.clientMutex.Lock()
+		defer s.clientMutex.Unlock()
+		q := s.queues[name]
+		if q != nil {
+			if q.destroyPending() {
+				return nil, ErrQueueDestroyedOrReleased
+			}
+			// A canceled exchange closes the socket before the reader's
+			// retirement callback necessarily runs.
+			if q.extendClosed() {
+				delete(s.queues, name)
+				return nil, nil
+			}
+		}
+		return q, nil
+	}
 	s.clientMutex.RLock()
 	q := s.queues[name]
 	pending := q != nil && q.destroyPending()
@@ -259,6 +284,9 @@ func getQueue[V any](ctx context.Context, s *Session, name string, kind NamedQue
 			return nil, getDifferentQueueTypeError(name, kind)
 		}
 		return q, nil
+	}
+	if s.GetTransport() == TransportExtend {
+		return openExtendQueue[V](ctx, s, name, kind)
 	}
 	m, err := s.openMessaging(ctx, queueServiceProtocol)
 	if err != nil {
@@ -317,16 +345,21 @@ func (bq *baseQueueClient[V]) current() NamedQueue[V] {
 func (bq *baseQueueClient[V]) active() bool {
 	bq.session.clientMutex.RLock()
 	defer bq.session.clientMutex.RUnlock()
-	return bq.current() != nil && !bq.destroying
+	return bq.current() != nil && !bq.destroying && !bq.extendClosed()
 }
 
 // NamedQueue
 
-func (nq *namedQueue[V]) Clear(ctx context.Context) error {
+func (nq *baseQueueClient[V]) Clear(ctx context.Context) error {
 	if !nq.active() {
 		return ErrQueueDestroyedOrReleased
 	}
 
+	if nq.native != nil {
+		ctx, cancel := nq.session.messagingContext(ctx)
+		defer cancel()
+		return nq.native.Clear(ctx)
+	}
 	return nq.manager.genericQueueRequest(ctx, pb1.NamedQueueRequestType_Clear, nq.queueID)
 }
 
@@ -339,6 +372,9 @@ func (nq *namedQueue[V]) Destroy(ctx context.Context) error {
 }
 
 func releaseInternal[V any](ctx context.Context, bc *baseQueueClient[V], destroy bool) error {
+	if bc.native != nil {
+		return bc.closeExtend(ctx, destroy)
+	}
 	s := bc.session
 	s.clientMutex.Lock()
 	q := bc.current()
@@ -368,19 +404,26 @@ func releaseInternal[V any](ctx context.Context, bc *baseQueueClient[V], destroy
 	return nil
 }
 
-func (nq *namedQueue[V]) IsEmpty(ctx context.Context) (bool, error) {
+func (nq *baseQueueClient[V]) IsEmpty(ctx context.Context) (bool, error) {
 	if !nq.active() {
 		return false, ErrQueueDestroyedOrReleased
 	}
 
+	if nq.native != nil {
+		n, err := nq.Size(ctx)
+		return n == 0 && err == nil, err
+	}
 	return nq.manager.genericBoolValueQueue(ctx, pb1.NamedQueueRequestType_IsEmpty, nq.queueID)
 }
 
-func (nq *namedQueue[V]) IsReady(ctx context.Context) (bool, error) {
+func (nq *baseQueueClient[V]) IsReady(ctx context.Context) (bool, error) {
 	if !nq.active() {
 		return false, ErrQueueDestroyedOrReleased
 	}
 
+	if nq.native != nil {
+		return false, ErrUnsupportedOperation
+	}
 	return nq.manager.genericBoolValueQueue(ctx, pb1.NamedQueueRequestType_IsReady, nq.queueID)
 }
 
@@ -396,11 +439,16 @@ func (nq *namedQueue[V]) Release() {
 	_ = releaseInternal[V](context.Background(), nq.baseQueueClient, false)
 }
 
-func (nq *namedQueue[V]) Size(ctx context.Context) (int32, error) {
+func (nq *baseQueueClient[V]) Size(ctx context.Context) (int32, error) {
 	if !nq.active() {
 		return 0, ErrQueueDestroyedOrReleased
 	}
 
+	if nq.native != nil {
+		ctx, cancel := nq.session.messagingContext(ctx)
+		defer cancel()
+		return nq.native.Size(ctx)
+	}
 	return nq.manager.sizeQueue(ctx, nq.queueID)
 }
 
@@ -412,7 +460,7 @@ func (nq *namedQueue[V]) OfferTail(ctx context.Context, value V) error {
 // QueueExpiryNever disables expiration for one offer.
 const QueueExpiryNever = -time.Millisecond
 
-// ErrQueueExpiryUnsupported means the proxy cannot process expiring offers.
+// ErrQueueExpiryUnsupported means the route lacks support or explicit qualification for expiring offers.
 var ErrQueueExpiryUnsupported = errors.New("queue service does not support expiring offers")
 
 // Append inserts at the tail and returns the server's signed insertion index.
@@ -445,12 +493,33 @@ func (bq *baseQueueClient[V]) offer(ctx context.Context, value V, op pb1.NamedQu
 	if ttl < QueueExpiryNever || ttl%time.Millisecond != 0 {
 		return 0, errors.New("queue TTL must be whole milliseconds, non-negative or QueueExpiryNever")
 	}
-	if ttl != 0 && bq.manager.serverVersion == "14.1.2.0.10" {
+	if bq.native != nil {
+		cfg, _ := bq.session.sessOpts.extendQueue(bq.name)
+		if ttl != 0 && !cfg.Expiry {
+			return 0, ErrQueueExpiryUnsupported
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = bq.session.messagingContext(ctx)
+		defer cancel()
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+	} else if ttl != 0 && bq.manager.serverVersion == "14.1.2.0.10" {
 		return 0, ErrQueueExpiryUnsupported
 	}
 	data, err := bq.valueSerializer.Serialize(value)
 	if err != nil {
 		return 0, err
+	}
+	if bq.native != nil {
+		if !bq.active() {
+			return 0, ErrQueueDestroyedOrReleased
+		}
+		index, err := bq.native.Offer(ctx, op == pb1.NamedQueueRequestType_OfferHead, data, ttl.Milliseconds())
+		if errors.Is(err, extend.ErrOfferRejected) {
+			return 0, ErrQueueFailedOffer
+		}
+		return index, err
 	}
 	var body proto.Message = wrapperspb.Bytes(data)
 	if ttl != 0 {
@@ -511,6 +580,11 @@ func peekOrPollHead[V any](ctx context.Context, bq *baseQueueClient[V], reqType 
 		return nil, ErrQueueDestroyedOrReleased
 	}
 
+	if bq.native != nil {
+		tail := reqType == pb1.NamedQueueRequestType_PeekTail || reqType == pb1.NamedQueueRequestType_PollTail
+		poll := reqType == pb1.NamedQueueRequestType_PollHead || reqType == pb1.NamedQueueRequestType_PollTail
+		return bq.extendRead(ctx, tail, poll)
+	}
 	result, err := bq.manager.queueValue(ctx, reqType, bq.queueID, nil)
 	if err != nil {
 		return nil, err

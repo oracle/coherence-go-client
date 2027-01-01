@@ -7,6 +7,7 @@
 <cache-config xmlns="http://xmlns.oracle.com/coherence/coherence-cache-config">
   <defaults><serializer>pof</serializer></defaults>
   <caching-scheme-mapping>
+    <cache-mapping><cache-name>expiry</cache-name><scheme-name>queue-expiry</scheme-name></cache-mapping>
     <cache-mapping><cache-name>*</cache-name><scheme-name>shared</scheme-name></cache-mapping>
   </caching-scheme-mapping>
   <topic-scheme-mapping>
@@ -18,6 +19,12 @@
       <service-name>ProofTopics</service-name>
       <channel-count>3</channel-count>
     </paged-topic-scheme>
+    <distributed-scheme>
+      <scheme-name>queue-expiry</scheme-name>
+      <service-name>ProofData</service-name>
+      <partition-count>257</partition-count>
+      <backing-map-scheme><local-scheme><expiry-delay>3s</expiry-delay></local-scheme></backing-map-scheme>
+    </distributed-scheme>
     <distributed-scheme>
       <scheme-name>shared</scheme-name>
       <service-name>ProofData</service-name>
