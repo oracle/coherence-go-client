@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -87,7 +87,9 @@ func checkNumericResults(t *testing.T, ctx context.Context, m coherence.NamedMap
 	const wide = int64(1 << 60)
 	g.Expect(m.PutAll(ctx, map[string]any{"a": wide + 1, "b": wide, "c": -wide})).To(gomega.Succeed())
 	g.Expect(coherence.AggregateKeys(ctx, m, []string{"a", "b"}, a.LongSum(id))).To(gomega.HaveValue(gomega.Equal(2*wide + 1)))
-	g.Expect(coherence.AggregateFilter(ctx, m, filters.Greater(id, 0), a.Priority(0, 0, 0, a.LongSum(id)))).To(gomega.HaveValue(gomega.Equal(2*wide + 1)))
+	// Keep both JSON operands in the Java Long range: a small threshold
+	// materializes as Integer and is not comparable to the stored Long.
+	g.Expect(coherence.AggregateFilter(ctx, m, filters.Greater(id, wide-1), a.Priority(0, 0, 0, a.LongSum(id)))).To(gomega.HaveValue(gomega.Equal(2*wide + 1)))
 	g.Expect(coherence.Aggregate(ctx, m, a.LongMin(id))).To(gomega.HaveValue(gomega.Equal(-wide)))
 	g.Expect(coherence.Aggregate(ctx, m, a.LongMax(id))).To(gomega.HaveValue(gomega.Equal(wide + 1)))
 	g.Expect(coherence.Aggregate(ctx, m, a.Composite(a.LongSum(id), a.DoubleSum(id)))).To(gomega.HaveValue(gomega.Equal([]any{wide + 1, float64(wide)})))
