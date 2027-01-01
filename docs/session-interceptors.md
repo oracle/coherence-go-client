@@ -38,6 +38,8 @@ For example, `WithUnaryInterceptors(a, b), WithUnaryInterceptors(c)` produces
 `a → b → c → RPC → c → b → a`. Empty lists add nothing. A nil hook is an error
 before any connection is opened. Each option immediately copies its input list,
 session construction copies the configured lists, and `GetOptions` returns copies.
+The lists are private; `SessionOptions` remains comparable. Configure interceptors
+through these options rather than assigning fields.
 Changing these slices later does not reconfigure a session. Function values and
 captured application state remain shared, so protect mutable state used by
 concurrent calls, streams or sessions that reuse an option.

@@ -30,6 +30,15 @@ import (
 )
 
 func TestSessionInterceptorsConfiguration(t *testing.T) {
+	// SessionOptions was comparable before interceptors were added.
+	// Existing equality/map-key code must continue to compile and work.
+	zero := SessionOptions{}
+	unchanged := zero
+	WithUnaryInterceptors()(&unchanged)
+	WithStreamInterceptors()(&unchanged)
+	if unchanged != zero || !map[SessionOptions]bool{zero: true}[unchanged] {
+		t.Fatal("empty interceptor options changed a comparable configuration")
+	}
 	var unaryCalls, streamCalls int
 	u := func(context.Context, string, any, any, *grpc.ClientConn, grpc.UnaryInvoker, ...grpc.CallOption) error {
 		unaryCalls++
@@ -48,25 +57,25 @@ func TestSessionInterceptorsConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	captured.UnaryInterceptors[0], captured.StreamInterceptors[0] = nil, nil
+	captured.interceptors.unary[0], captured.interceptors.stream[0] = nil, nil
 	returned := first.GetOptions()
-	returned.UnaryInterceptors[0], returned.StreamInterceptors[0] = nil, nil
+	returned.interceptors.unary[0], returned.interceptors.stream[0] = nil, nil
 	second, err := configuredSession(context.Background(), uOption, sOption, uOption, sOption)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i, session := range []*Session{first, second} {
 		options := session.GetOptions()
-		if len(options.UnaryInterceptors) != i+1 || len(options.StreamInterceptors) != i+1 {
+		if len(options.interceptors.unary) != i+1 || len(options.interceptors.stream) != i+1 {
 			t.Fatalf("session %d: repeated options did not append", i)
 		}
-		for _, hook := range options.UnaryInterceptors {
+		for _, hook := range options.interceptors.unary {
 			if hook == nil {
 				t.Fatal("unary slice escaped")
 			}
 			_ = hook(context.Background(), "", nil, nil, nil, nil)
 		}
-		for _, hook := range options.StreamInterceptors {
+		for _, hook := range options.interceptors.stream {
 			if hook == nil {
 				t.Fatal("stream slice escaped")
 			}
@@ -78,13 +87,13 @@ func TestSessionInterceptorsConfiguration(t *testing.T) {
 	}
 	directUnary, directStream := []grpc.UnaryClientInterceptor{u}, []grpc.StreamClientInterceptor{s}
 	direct, err := configuredSession(context.Background(), func(o *SessionOptions) {
-		o.UnaryInterceptors, o.StreamInterceptors = directUnary, directStream
+		o.interceptors = &sessionInterceptors{unary: directUnary, stream: directStream}
 	}, WithUnaryInterceptors(), WithStreamInterceptors())
 	if err != nil {
 		t.Fatal(err)
 	}
 	directUnary[0], directStream[0] = nil, nil
-	if direct.GetOptions().UnaryInterceptors[0] == nil || direct.GetOptions().StreamInterceptors[0] == nil {
+	if direct.GetOptions().interceptors.unary[0] == nil || direct.GetOptions().interceptors.stream[0] == nil {
 		t.Fatal("custom option slices escaped")
 	}
 	for _, tc := range []struct {
@@ -93,8 +102,12 @@ func TestSessionInterceptorsConfiguration(t *testing.T) {
 	}{
 		{"unary", WithUnaryInterceptors(u, nil)},
 		{"stream", WithStreamInterceptors(s, nil)},
-		{"custom unary", func(o *SessionOptions) { o.UnaryInterceptors = []grpc.UnaryClientInterceptor{nil} }},
-		{"custom stream", func(o *SessionOptions) { o.StreamInterceptors = []grpc.StreamClientInterceptor{nil} }},
+		{"custom unary", func(o *SessionOptions) {
+			o.interceptors = &sessionInterceptors{unary: []grpc.UnaryClientInterceptor{nil}}
+		}},
+		{"custom stream", func(o *SessionOptions) {
+			o.interceptors = &sessionInterceptors{stream: []grpc.StreamClientInterceptor{nil}}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := NewSession(context.Background(), WithTLSClientCert("/missing/interceptor-test-cert"), tc.option)

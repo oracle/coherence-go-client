@@ -25,7 +25,13 @@ import (
 func WithUnaryInterceptors(interceptors ...grpc.UnaryClientInterceptor) func(*SessionOptions) {
 	owned := slices.Clone(interceptors)
 	return func(o *SessionOptions) {
-		o.UnaryInterceptors = append(slices.Clone(o.UnaryInterceptors), owned...)
+		if len(owned) != 0 {
+			o.copyInterceptors()
+			if o.interceptors == nil {
+				o.interceptors = &sessionInterceptors{}
+			}
+			o.interceptors.unary = append(o.interceptors.unary, owned...)
+		}
 	}
 }
 
@@ -43,22 +49,42 @@ func WithUnaryInterceptors(interceptors ...grpc.UnaryClientInterceptor) func(*Se
 func WithStreamInterceptors(interceptors ...grpc.StreamClientInterceptor) func(*SessionOptions) {
 	owned := slices.Clone(interceptors)
 	return func(o *SessionOptions) {
-		o.StreamInterceptors = append(slices.Clone(o.StreamInterceptors), owned...)
+		if len(owned) != 0 {
+			o.copyInterceptors()
+			if o.interceptors == nil {
+				o.interceptors = &sessionInterceptors{}
+			}
+			o.interceptors.stream = append(o.interceptors.stream, owned...)
+		}
 	}
 }
 
+// Keep the slices behind a pointer so SessionOptions remains comparable.
+// Copies never mutate a configuration already owned by another option/session.
+type sessionInterceptors struct {
+	unary  []grpc.UnaryClientInterceptor
+	stream []grpc.StreamClientInterceptor
+}
+
 func (o *SessionOptions) copyInterceptors() {
-	o.UnaryInterceptors = slices.Clone(o.UnaryInterceptors)
-	o.StreamInterceptors = slices.Clone(o.StreamInterceptors)
+	if o.interceptors != nil {
+		o.interceptors = &sessionInterceptors{
+			unary:  slices.Clone(o.interceptors.unary),
+			stream: slices.Clone(o.interceptors.stream),
+		}
+	}
 }
 
 func (o *SessionOptions) validateInterceptors() error {
-	for i, interceptor := range o.UnaryInterceptors {
+	if o.interceptors == nil {
+		return nil
+	}
+	for i, interceptor := range o.interceptors.unary {
 		if interceptor == nil {
 			return fmt.Errorf("unary interceptor %d must not be nil", i)
 		}
 	}
-	for i, interceptor := range o.StreamInterceptors {
+	for i, interceptor := range o.interceptors.stream {
 		if interceptor == nil {
 			return fmt.Errorf("stream interceptor %d must not be nil", i)
 		}

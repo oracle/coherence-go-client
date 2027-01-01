@@ -114,10 +114,9 @@ type SessionOptions struct {
 	DisconnectTimeout  time.Duration
 	ReadyTimeout       time.Duration
 	TlSConfig          *tls.Config
-	// Interceptor lists are copied when the session is configured. The function
-	// values and any application state captured by them remain shared.
-	UnaryInterceptors  []grpc.UnaryClientInterceptor
-	StreamInterceptors []grpc.StreamClientInterceptor
+	// The private pointer preserves SessionOptions comparability. Its lists are
+	// copied by options and session construction; function values stay shared.
+	interceptors *sessionInterceptors
 }
 
 // NewSession connects to a proxy and negotiates the cache protocol. JSON is
@@ -651,11 +650,13 @@ func (s *Session) ensureConnectionContext(ctx context.Context) error {
 		MinConnectTimeout: 10 * time.Second,
 	})
 	s.dialOptions = append(s.dialOptions, connOpt)
-	if len(s.sessOpts.UnaryInterceptors) > 0 {
-		s.dialOptions = append(s.dialOptions, grpc.WithChainUnaryInterceptor(s.sessOpts.UnaryInterceptors...))
-	}
-	if len(s.sessOpts.StreamInterceptors) > 0 {
-		s.dialOptions = append(s.dialOptions, grpc.WithChainStreamInterceptor(s.sessOpts.StreamInterceptors...))
+	if hooks := s.sessOpts.interceptors; hooks != nil {
+		if len(hooks.unary) > 0 {
+			s.dialOptions = append(s.dialOptions, grpc.WithChainUnaryInterceptor(hooks.unary...))
+		}
+		if len(hooks.stream) > 0 {
+			s.dialOptions = append(s.dialOptions, grpc.WithChainStreamInterceptor(hooks.stream...))
+		}
 	}
 
 	//nolint:staticcheck // SA1019 - ignore for the moment
@@ -784,7 +785,7 @@ func (s *Session) waitForReady(parent context.Context) error {
 }
 
 // GetOptions returns a copy of the session's configuration. Changing the
-// returned format, registry or interceptor lists does not reconfigure this session.
+// returned format, registry or interceptor options does not reconfigure this session.
 func (s *Session) GetOptions() *SessionOptions {
 	options := *s.sessOpts
 	options.copyInterceptors()
