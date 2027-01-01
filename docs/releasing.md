@@ -12,8 +12,10 @@ clearance. Preparation, review, qualification and merges may continue; do not
 create release tags, GitHub releases or publish packages while the hold remains.
 
 The Java coordinator must confirm final GA artifact identifiers and inclusion
-of the required fixes. Record applicable proxy/storage and operation
-qualification against those GA artifacts using the
+of the required fixes, including release tag/commit and fix revision bindings.
+Verify fetched artifact digests and matching proxy/core/storage providers.
+Record applicable positive and historical/unsupported operation controls against
+those GA artifacts and the final client using the
 [v2.4.0 compatibility matrix](releases/v2.4.0.md#operation-compatibility-matrix).
 Source backports, timestamped development snapshots, passing CI and a calendar
 date do not clear this gate. Explicit authorization lifting the hold must then
