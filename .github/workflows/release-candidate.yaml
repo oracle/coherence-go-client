@@ -1,0 +1,56 @@
+# Copyright 2027 Oracle Corporation and/or its affiliates.
+# Licensed under the Universal Permissive License v 1.0 as shown at
+# https://oss.oracle.com/licenses/upl.
+
+name: CI - Release candidate
+
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore:
+      - gh-pages
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  consumer:
+    name: Module consumer / Go ${{ matrix.go-version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        go-version: [1.26.x, 1.27.x]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
+        with:
+          go-version: '${{ matrix.go-version }}'
+          cache-dependency-path: tools/releasecheck/go.sum
+      - name: Package and consume the committed module
+        working-directory: tools/releasecheck
+        env:
+          GOWORK: 'off'
+          GOTOOLCHAIN: local
+        run: go run . -version v2.4.0 -ref HEAD -out "$RUNNER_TEMP/release-candidate"
+      - name: Compare exported APIs with v2.3.1
+        if: matrix.go-version == '1.26.x'
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          go install golang.org/x/exp/cmd/gorelease@v0.0.0-20261221221335-b60be12c2001
+          gorelease -base=v2.3.1 -version=v2.4.0 > "$RUNNER_TEMP/release-candidate/api-report.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: release-candidate-${{ matrix.go-version }}
+          path: |
+            ${{ runner.temp }}/release-candidate/receipt.json
+            ${{ runner.temp }}/release-candidate/module.json
+            ${{ runner.temp }}/release-candidate/consumer.log
+            ${{ runner.temp }}/release-candidate/api-report.txt
+            ${{ runner.temp }}/release-candidate/consumer/go.*
