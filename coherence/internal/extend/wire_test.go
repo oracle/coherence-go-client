@@ -69,12 +69,14 @@ func TestJavaResponses(t *testing.T) {
 		{"zero", "acaecac403000a004206035b014c07154e047a65726f4c0315410040", 6, "zero", true, int32(0)},
 		{"null", "acaecac403000a004207035b014c0b154e086e756c6c61626c654c02156440", 7, "nullable", true, nil},
 		{"write", "acaecac403000a004208036440", 8, "", false, nil},
+		{"old zero", "acaecac403000a004208034c0315410040", 8, "", true, int32(0)},
+		{"old null", "acaecac403000a004208034c02156440", 8, "", true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := wireBytes(t, tc.body)
 			var key []byte
 			if tc.key != "" {
-				key = stringKey(t, tc.key).frame
+				key = stringKey(t, tc.key)
 			}
 			parse := func(b []byte) (reply, error) {
 				return decode(b, cache, 0, namedCache, tc.id, key)
@@ -100,7 +102,7 @@ func TestRejectMismatchedReply(t *testing.T) {
 	// Channel 7, NamedCache response, version 10, request 1.
 	const header = "07000a00420103"
 	const row = "4c04154e016b4c021564"
-	key := stringKey(t, "k").frame
+	key := stringKey(t, "k")
 	for name, body := range map[string]string{
 		"channel":              "08000a004201035b0040",
 		"kind":                 "07010a004201035b0040",

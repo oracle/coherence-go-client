@@ -2,8 +2,9 @@
 
 [Go #455](https://github.com/oracle/coherence-go-client/issues/455) checks
 whether an older Go POF model can safely edit a newer Java object through a
-real Extend proxy. The package is internal. It has no public session option,
-and the Go client's gRPC defaults are unchanged.
+real Extend proxy. [Go #456](https://github.com/oracle/coherence-go-client/issues/456)
+exercises this internal adapter through the [public session API](../../../docs/session-transport.md).
+The Go client's gRPC defaults are unchanged.
 
 ## Scope
 
@@ -19,7 +20,8 @@ and the Go client's gRPC defaults are unchanged.
 * Like the [.NET Extend adapter](https://github.com/oracle/coherence-dotnet-extend-client/blob/c26d251af977c5bc71bc7097e4c0132e094ff12c/src/Coherence.Client.Extend/ExtendCache.cs),
   read one key with a single GetAll (21). No row means absent. A row can
   contain a POF null or integer zero. Put (5) and Remove (6) use default
-  expiry and request no previous value.
+  expiry. Go requests the previous value in the same operation using
+  ReturnRequired at property 4 for Put and property 2 for Remove.
 * A session shares one handle per cache name. Release sends a one-way
   channel close, invalidates every alias and leaves stored data intact.
   Reacquisition creates a fresh handle. Closing one session leaves other
@@ -33,7 +35,7 @@ and the Go client's gRPC defaults are unchanged.
   is reported without deserializing the remote exception.
 
 [The epic](https://github.com/oracle/coherence-go-client/issues/454) tracks
-public selection, NameService, redirect, TLS, authentication, reconnect,
+NameService, redirect, TLS, authentication, reconnect,
 decorated and associated keys, events and other services separately. This
 proof assumes a dedicated test cache with no unsolicited events. It makes
 no claim about remote destruction, automatic recovery or release readiness.

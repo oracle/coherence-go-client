@@ -8,12 +8,13 @@
 [![GitHub release (latest by date)](https://img.shields.io/github/v/release/oracle/coherence-go-client)](https://github.com/oracle/coherence-go-client/releases)
 <a href="https://pkg.go.dev/github.com/oracle/coherence-go-client/v2/coherence"><img src="https://pkg.go.dev/badge/go get github.com/oracle/coherence-go-client.svg" alt="Go Reference"></a>
 
-The Coherence Go Client allows Go applications to act as cache clients 
-to a Coherence Cluster using gRPC for the network transport.
+The Coherence Go Client connects Go applications to a Coherence cluster
+over gRPC by default. An experimental [per-session Extend option](docs/session-transport.md)
+supports a limited set of POF cache operations on loopback.
 
 > [Coherence](https://coherence.community/) is a scalable, fault-tolerant, cloud-ready, distributed platform for building grid-based applications and reliably storing data. The product is used at scale, for both compute and raw storage, in a vast array of industries such as critical financial trading systems, high performance telecommunication products and eCommerce applications.
 
-#### Features
+#### gRPC features
 
 * Familiar Map-like interface for manipulating cache entries including but not limited to:
   * `Put`, `PutWithExpiry`, `PutIfAbsent`, `PutAll`, `Get`, `GetAll`, `Remove`, `Clear`, `GetOrDefault`, `Replace`, `ReplaceMapping`, `Size`, `IsEmpty`, `ContainsKey`, `ContainsValue`, `ContainsEntry`

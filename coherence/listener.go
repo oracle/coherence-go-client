@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -142,6 +142,9 @@ func validListenerIdentity(id any) bool {
 // A key is present even when it has the zero value. A nil key selects a
 // filter, which stays indexed by the caller's original filter instance.
 func (bc *baseClient[K, V]) changeListener(ctx context.Context, listener MapListener[K, V], key *K, filter filters.Filter, action listenerAction) error {
+	if bc.extend != nil {
+		return ErrUnsupportedOperation
+	}
 	r := bc.listeners
 	if !validListenerIdentity(listener) {
 		return errors.New("map listener requires a non-nil, comparable identity")

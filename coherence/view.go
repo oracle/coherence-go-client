@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -171,6 +171,9 @@ func newContinuousQueryCache[K comparable, V any](ctx context.Context, source Na
 		return nil, errors.New("view limits must be positive")
 	}
 	bc := source.getBaseClient()
+	if bc.extend != nil {
+		return nil, ErrUnsupportedOperation
+	}
 	frozen, err := bc.session.freezePredicate(predicate)
 	if err != nil {
 		return nil, err

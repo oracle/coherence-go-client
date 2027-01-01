@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -54,6 +54,9 @@ func NewWriteBundler[K comparable, V any](source NamedMap[K, V], size int, delay
 		return nil, errors.New("write bundler requires a source, positive size and positive delay")
 	}
 	bc := source.getBaseClient()
+	if bc.extend != nil {
+		return nil, ErrUnsupportedOperation
+	}
 	if !bc.listenerActive() {
 		return nil, ErrReleased
 	}

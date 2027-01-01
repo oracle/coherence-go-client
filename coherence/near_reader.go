@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -77,6 +77,9 @@ func openNearReader[K comparable, V, R any](ctx context.Context, source NamedMap
 		return nil, errors.New("a near reader requires a source")
 	}
 	owner := source.getBaseClient()
+	if owner.extend != nil {
+		return nil, ErrUnsupportedOperation
+	}
 	if encoded && owner.format != "pof" {
 		return nil, errors.New("encoded near readers require a POF session")
 	}

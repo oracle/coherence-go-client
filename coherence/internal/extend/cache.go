@@ -27,7 +27,7 @@ import (
 var ErrUncertain = errors.New("Extend mutation outcome is unknown")
 var ErrReleased = errors.New("Extend cache was released")
 
-// Session owns one TCP connection. The proof serializes requests across
+// Session owns one TCP connection. This profile serializes requests across
 // channels. A failed exchange retires the connection, including late replies.
 type Session struct {
 	conn   net.Conn
@@ -41,16 +41,19 @@ type Session struct {
 	caches    map[string]*Cache
 }
 
-// Key can only be constructed from a lossless, ordinary POF key mapping.
-// Associated keys and explicit partition routing are outside this profile.
-type Key struct{ frame []byte }
-
-func NewKey[K comparable](codec *pof.Codec, key K) (Key, error) {
-	b, err := pof.NewKeySerializer[K](codec).Serialize(key)
-	if err != nil {
-		return Key{}, err
+// IsClosed includes connections retired after a failed exchange.
+func (s *Session) IsClosed() bool {
+	select {
+	case <-s.closed:
+		return true
+	default:
+		return false
 	}
-	return Key{frame: b}, nil
+}
+
+// Versions returns the single negotiated profile after a successful Dial.
+func (s *Session) Versions() (int32, int32, int32) {
+	return messaging, service, namedCache
 }
 
 type Cache struct {
@@ -59,8 +62,7 @@ type Cache struct {
 	id      int64
 }
 
-// Dial accepts only an explicit numeric loopback endpoint. The proof does
-// not expose a plaintext remote provider or consult the gRPC resolver.
+// Dial accepts only an explicit numeric loopback endpoint.
 func Dial(ctx context.Context, addr netip.AddrPort) (*Session, error) {
 	if !addr.Addr().IsLoopback() || addr.Port() == 0 {
 		return nil, errors.New("expected loopback Extend address and port")
@@ -280,23 +282,24 @@ func (c *Cache) Release(ctx context.Context) error {
 	return err
 }
 
-// Lookup requests a singleton GetAll. A mapped null has its own POF frame.
-func (c *Cache) Lookup(ctx context.Context, key Key) (pof.RawValue, bool, error) {
-	r, err := c.call(ctx, getAll, key, pof.RawValue{})
-	return r.value, r.found, err
+// All keys and values are complete external frames from the session's
+// ordinary POF key and value serializers. A mapped null has its own frame.
+func (c *Cache) Lookup(ctx context.Context, key []byte) ([]byte, bool, error) {
+	r, err := c.call(ctx, getAll, key, nil)
+	return r.value.Bytes(), r.found, err
 }
 
-func (c *Cache) Put(ctx context.Context, key Key, value pof.RawValue) error {
-	_, err := c.call(ctx, put, key, value)
-	return err
+func (c *Cache) Put(ctx context.Context, key, value []byte) ([]byte, error) {
+	r, err := c.call(ctx, put, key, value)
+	return r.value.Bytes(), err
 }
 
-func (c *Cache) Remove(ctx context.Context, key Key) error {
-	_, err := c.call(ctx, remove, key, pof.RawValue{})
-	return err
+func (c *Cache) Remove(ctx context.Context, key []byte) ([]byte, error) {
+	r, err := c.call(ctx, remove, key, nil)
+	return r.value.Bytes(), err
 }
 
-func (c *Cache) call(ctx context.Context, op int64, key Key, value pof.RawValue) (reply, error) {
+func (c *Cache) call(ctx context.Context, op int64, k, v []byte) (reply, error) {
 	s := c.session
 	if err := s.acquire(ctx); err != nil {
 		return reply{}, err
@@ -305,16 +308,11 @@ func (c *Cache) call(ctx context.Context, op int64, key Key, value pof.RawValue)
 	if s.caches[c.name] != c {
 		return reply{}, ErrReleased
 	}
-	k := key.frame
 	if len(k) == 0 {
-		return reply{}, errors.New("missing or null POF key")
+		return reply{}, errors.New("missing POF key")
 	}
-	var v []byte
-	if op == put {
-		v = value.Bytes()
-		if len(v) == 0 {
-			return reply{}, errors.New("missing POF value")
-		}
+	if op == put && len(v) == 0 {
+		return reply{}, errors.New("missing POF value")
 	}
 	s.next++
 	m := request(c.id, op, namedCache, s.next)
@@ -332,8 +330,10 @@ func (c *Cache) call(ctx context.Context, op int64, key Key, value pof.RawValue)
 			if err := m.field(2, pof.Binary(v)); err != nil {
 				return reply{}, err
 			}
+			m.ints(4, pofTrue) // ReturnRequired, default expiry
+		} else {
+			m.ints(2, pofTrue) // Remove.ReturnRequired
 		}
-		// Omitted expiry and ReturnRequired use the protocol defaults.
 	}
 	return s.exchange(ctx, m, c.id, 0, namedCache, expected, op != getAll)
 }

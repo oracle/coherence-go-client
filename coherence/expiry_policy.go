@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -88,11 +88,14 @@ func (o *SessionOptions) cacheInfo(init *pb.InitResponse) CacheServiceInfo {
 	return info
 }
 
-// GetCacheServiceInfo returns a diagnostic snapshot. Reconnection may
+// GetCacheServiceInfo returns a gRPC diagnostic snapshot. Reconnection may
 // change the proxy before the next request. Writes check their own stream.
 func (s *Session) GetCacheServiceInfo() (CacheServiceInfo, error) {
 	if s.IsClosed() {
 		return CacheServiceInfo{}, ErrClosed
+	}
+	if s.GetTransport() == TransportExtend {
+		return CacheServiceInfo{}, ErrUnsupportedOperation
 	}
 	m := s.v1StreamManagerCache
 	if m == nil {
