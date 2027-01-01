@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
 	"unicode/utf8"
 )
 
@@ -19,6 +20,7 @@ type member struct {
 	keyStart, keyEnd     int
 	valueStart, valueEnd int
 	items, depth         int
+	encodingUnsafe       bool
 }
 
 type object struct {
@@ -27,11 +29,12 @@ type object struct {
 }
 
 type parser struct {
-	raw   []byte
-	dec   *json.Decoder
-	limit Limits
-	count int
-	depth int
+	raw           []byte
+	dec           *json.Decoder
+	limit         Limits
+	count         int
+	depth         int
+	unsafeStrings int
 }
 
 func parse(raw []byte, l Limits) (object, error) {
@@ -88,12 +91,16 @@ func (p *parser) readObject(depth int, root bool) ([]member, error) {
 		}
 		names[name] = true
 		keyEnd := int(p.dec.InputOffset())
+		if !validNameSurrogates(p.raw[start:keyEnd]) {
+			return nil, fmt.Errorf("%w: unpaired surrogate in member name", ErrInvalid)
+		}
 		valueStart := skipSpace(p.raw, keyEnd)
 		if valueStart >= len(p.raw) || p.raw[valueStart] != ':' {
 			return nil, ErrInvalid
 		}
 		valueStart = skipSpace(p.raw, valueStart+1)
 		beforeDepth := p.depth
+		beforeUnsafe := p.unsafeStrings
 		if root {
 			p.depth = 1
 		}
@@ -101,7 +108,7 @@ func (p *parser) readObject(depth int, root bool) ([]member, error) {
 			return nil, err
 		}
 		if root {
-			fields = append(fields, member{name, start, keyEnd, valueStart, int(p.dec.InputOffset()), p.count - beforeCount, p.depth})
+			fields = append(fields, member{name, start, keyEnd, valueStart, int(p.dec.InputOffset()), p.count - beforeCount, p.depth, p.unsafeStrings != beforeUnsafe})
 			p.depth = max(p.depth, beforeDepth)
 		}
 	}
@@ -112,9 +119,15 @@ func (p *parser) readObject(depth int, root bool) ([]member, error) {
 }
 
 func (p *parser) value(depth int) error {
+	start := int(p.dec.InputOffset())
 	token, err := p.dec.Token()
 	if err != nil {
 		return ErrInvalid
+	}
+	if value, ok := token.(string); ok && (value == "<" || value == ">" || value == "&" || value == "\u2028" || value == "\u2029") {
+		if !bytes.Contains(p.raw[start:int(p.dec.InputOffset())], []byte(`\u`)) {
+			p.unsafeStrings++
+		}
 	}
 	switch token {
 	case json.Delim('{'):
@@ -140,6 +153,39 @@ func (p *parser) value(depth int) error {
 		return ErrInvalid
 	}
 	return nil
+}
+
+// encoding/json replaces unpaired UTF-16 surrogates. That is not an injective
+// member-name decode, so reject them before testing ownership or duplicates.
+func validNameSurrogates(raw []byte) bool {
+	for i := 1; i < len(raw)-1; i++ {
+		if raw[i] != '\\' {
+			continue
+		}
+		i++
+		if raw[i] != 'u' {
+			continue
+		}
+		unit, err := strconv.ParseUint(string(raw[i+1:i+5]), 16, 16)
+		if err != nil {
+			return false
+		}
+		i += 4
+		if unit >= 0xdc00 && unit <= 0xdfff {
+			return false
+		}
+		if unit >= 0xd800 && unit <= 0xdbff {
+			if i+7 >= len(raw) || raw[i+1] != '\\' || raw[i+2] != 'u' {
+				return false
+			}
+			low, err := strconv.ParseUint(string(raw[i+3:i+7]), 16, 16)
+			if err != nil || low < 0xdc00 || low > 0xdfff {
+				return false
+			}
+			i += 6
+		}
+	}
+	return true
 }
 
 func skipSpace(raw []byte, offset int) int {

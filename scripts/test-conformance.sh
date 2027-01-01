@@ -21,6 +21,7 @@ docker cp coherence-ce:/app/libs "$work/libs"
 printf '%s\n' "$work"/libs/*.jar | paste -sd: - > "$work/cp"
 
 python3 -B test/pof/test_transfer.py
+python3 -B test/pof/test_json_evolution.py
 go -C test test -race -c -o "$work/pof.test" ./pof
 (cd test/pof && "$work/pof.test" -test.run '^TestJavaFixtureSchema$' -test.v)
 go -C test build -o "$work/driver" ./pof/driver
@@ -28,6 +29,9 @@ for protocol in 0 1; do
     python3 -B test/pof/interop.py "$live" "$work/cp" "$protocol" \
         --ce "${COHERENCE_VERSION:?}" --driver "$work/driver" --test-binary "$work/pof.test" \
         | tee "$out/v$protocol.jsonl"
+    python3 -B test/pof/json_evolution.py "$live" "$work/cp" "$protocol" \
+        --ce "$COHERENCE_VERSION" --test-binary "$work/pof.test" \
+        --output "$out/json-evolution-v$protocol" | tee "$out/json-evolution-v$protocol.jsonl"
     # Use isolated clusters for steady state, primary transfer and proxy failover.
     for mode in balanced transfer; do
         python3 -B test/pof/interop.py "$live" "$work/cp" "$protocol" \

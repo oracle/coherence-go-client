@@ -25,6 +25,8 @@ var (
 	ErrLimit = errors.New("JSON evolution limit exceeded")
 	// ErrSchema indicates changed ownership or an undeclared encoded member.
 	ErrSchema = errors.New("JSON evolution schema mismatch")
+	// ErrEncoding indicates unread data that an enclosing JSON encoder cannot retain.
+	ErrEncoding = errors.New("JSON evolution enclosing encoder incompatibility")
 )
 
 // Limits bounds each input, retained schema and merged output. MaxDepth counts
@@ -69,6 +71,7 @@ type State struct {
 type savedMember struct {
 	name, key, value string
 	items, depth     int
+	encodingUnsafe   bool
 }
 
 // CaptureObject validates raw JSON and retains members outside ownedNames.
@@ -102,6 +105,7 @@ func CaptureObject(raw []byte, ownedNames []string, limits Limits) (State, error
 		if !s.names[field.name] {
 			m.value = string(raw[field.valueStart:field.valueEnd])
 			m.items, m.depth = field.items, field.depth
+			m.encodingUnsafe = field.encodingUnsafe
 		}
 		members[i] = m
 	}
@@ -116,6 +120,10 @@ func CaptureObject(raw []byte, ownedNames []string, limits Limits) (State, error
 // tokens are preserved; newly introduced owned members follow in encoder order.
 // The returned bytes are newly owned.
 func MergeObject(encodedKnown []byte, ownedNames []string, state State, limits Limits) ([]byte, error) {
+	return mergeObject(encodedKnown, ownedNames, state, limits, false)
+}
+
+func mergeObject(encodedKnown []byte, ownedNames []string, state State, limits Limits, forMarshal bool) ([]byte, error) {
 	l, err := limits.checked()
 	if err != nil {
 		return nil, err
@@ -157,6 +165,9 @@ func MergeObject(encodedKnown []byte, ownedNames []string, state State, limits L
 		if saved.depth > l.MaxDepth || saved.items > l.MaxItems-items {
 			return nil, ErrLimit
 		}
+		if forMarshal && saved.encodingUnsafe {
+			return nil, fmt.Errorf("%w: unread member %q", ErrEncoding, saved.name)
+		}
 		items += saved.items
 		output = append(output, piece{saved.key, saved.value})
 	}
@@ -166,6 +177,18 @@ func MergeObject(encodedKnown []byte, ownedNames []string, state State, limits L
 		}
 	}
 	return join(l.MaxBytes, output)
+}
+
+// MergeForMarshal combines owned and unread members for use in a MarshalJSON
+// hook. Unlike raw MergeObject, it rejects retained one-character string values
+// that encoding/json would rewrite with a Unicode escape: literal <, >, &,
+// U+2028 and U+2029. Java JSON can distinguish these from already escaped
+// Character values. Member names, multi-character strings and application-owned
+// values are unaffected. Incompatible retained strings return an error wrapping
+// ErrEncoding. Other outer-encoder whitespace
+// and escape normalization still applies; this is not an exact-byte serializer.
+func MergeForMarshal(encodedKnown []byte, ownedNames []string, state State, limits Limits) ([]byte, error) {
+	return mergeObject(encodedKnown, ownedNames, state, limits, true)
 }
 
 type schema struct {

@@ -46,7 +46,7 @@ func (p profile) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return j.MergeObject(known, profileFields(), p.Future, j.Limits{})
+	return j.MergeForMarshal(known, profileFields(), p.Future, j.Limits{})
 }
 
 type address struct {
@@ -75,7 +75,7 @@ func (a address) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return j.MergeObject(known, []string{"city"}, a.Future, j.Limits{})
+	return j.MergeForMarshal(known, []string{"city"}, a.Future, j.Limits{})
 }
 
 func ExampleCaptureObject() {

@@ -9,7 +9,7 @@ The value carries a `jsonvalue.State` field tagged `json:"-"`. Its read hook cal
 `CaptureObject` with the original JSON and the complete set of member names owned
 by that schema, then decodes a method-free shadow type. Install the decoded value
 and state only after both operations succeed. The write hook encodes the shadow
-type once and passes those final bytes to `MergeObject`. The helpers do not call
+type once and passes those final bytes to `MergeForMarshal`. The helpers do not call
 application hooks themselves.
 
 ```go
@@ -36,7 +36,7 @@ func (p Person) MarshalJSON() ([]byte, error) {
     type plain Person
     known, err := json.Marshal(plain(p))
     if err != nil { return nil, err }
-    return jsonvalue.MergeObject(known, personFields(), p.Future, jsonvalue.Limits{})
+    return jsonvalue.MergeForMarshal(known, personFields(), p.Future, jsonvalue.Limits{})
 }
 ```
 
@@ -60,7 +60,10 @@ again with the new schema instead. Final encoder output containing undeclared
 members also fails. Empty ownership is supported; the encoder then supplies `{}`.
 
 Duplicate decoded member names are rejected at every object depth, including
-escaped equivalents. Owned names must be distinct under Unicode simple folding,
+escaped equivalents. Unpaired UTF-16 surrogate escapes in member names are
+rejected at every depth: replacing them with U+FFFD would lose name identity.
+Valid surrogate pairs and literal or escaped U+FFFD remain valid names. Owned
+names must be distinct under Unicode simple folding,
 consistent with `encoding/json` case matching. An incoming case variant of an
 owned name is rejected rather than retained as a second spelling. Unrelated,
 unowned names that differ by case remain distinct. Inputs must be UTF-8 JSON
@@ -73,7 +76,7 @@ element needs its own opt-in state and hooks to retain its unread members. A
 parent's state cannot repair data already discarded by a plain child decoder.
 State travels with each nested value when array elements are reordered.
 
-Raw unread tokens retain integer precision, decimal spelling, exponents and
+`CaptureObject` and `MergeObject` operate on raw JSON. Unread tokens retain integer precision, decimal spelling, exponents and
 escaped characters without conversion to `float64`. Known members follow the
 application's encoder and decoder; use concrete numeric fields or a decoder with
 `UseNumber` where appropriate. `WithJSONNumbers` alone is not field retention.
@@ -85,6 +88,19 @@ owned members append in encoder order. Raw member names and unread values remain
 unchanged, including escaped character tokens and leading `@class`/`@version`
 members. Whitespace around the outer members is normalized; complete byte identity
 is not promised. No Java alias or server capability is registered by these helpers.
+
+Use `MergeForMarshal`, not raw `MergeObject`, inside a `MarshalJSON` hook. The
+enclosing `encoding/json.Marshal` can normalize whitespace and escapes even in
+the bytes returned by a hook. In particular, it rewrites literal `<`, `>` and
+`&`, and U+2028/U+2029, as Unicode escapes. Java's untyped JSON reader can treat
+a single Unicode-escaped character as a `Character` rather than a `String`.
+`MergeForMarshal` therefore rejects retained value-string tokens containing
+exactly one of these literal characters with an error matching `ErrEncoding`.
+It checks nested unread arrays and objects too, before a session can dispatch
+the value. Already Unicode-escaped character tokens, multi-character strings,
+member names and application-owned values keep their existing behavior. It
+does not interpret aliases or change the ordinary serializer. Raw `MergeObject`
+continues to retain these tokens for callers that own the enclosing encoding.
 
 The existing session JSON decoder handles a root null before invoking application
 hooks and unwraps root `math.BigInt`/`math.BigDec` results. This helper targets
@@ -120,3 +136,15 @@ concurrently with a call. Errors can be checked with `errors.Is` against
 This is a value helper. It does not relax the client's existing key comparability,
 round-trip identity, numeric precision, membership or duplicate checks. Do not
 infer key compatibility from a successful value round-trip.
+
+## Interoperability regression
+
+The conformance job runs `test/pof/json_evolution.py` separately for both
+protocols, with JSON clients and both Java and POF storage. Its scoped Java DTO
+has an exact test alias and POF ID; the shared storage/proxy fixture is unchanged.
+The old Go model edits only its name and child name. Independent raw v0 reads
+compare every received future field, and Java reads the newer model and checks
+its exact wide integer, decimal and Character types. Copied state is also used
+for bulk writes. Initial Java object-null omission is witnessed, not repaired.
+The enclosing-encoder incompatibility and invalid member-name cases are local
+regressions, rejected before a public write dispatch.
