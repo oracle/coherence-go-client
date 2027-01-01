@@ -164,6 +164,7 @@ func (s *Session) Capabilities() SessionCapabilities {
 			c.MessagingVersion, c.CacheServiceVersion, c.NamedCacheVersion = p.Messaging, p.Service, p.NamedCache
 			c.SingleEntry = p.Generation != 0
 			if c.SingleEntry {
+				c.MapListeners, c.NearCache, c.Destroy = true, true, true
 				c.Bulk, c.SinglePutExpiry = true, true
 				c.Queries, c.EntryProcessors, c.Aggregations = true, true, true
 			}
@@ -295,13 +296,16 @@ func getExtendCache[K comparable, V any](s *Session, name string, allowExpiry bo
 	if err := checkCacheExpiry(singlePutExpiry(opts.DefaultExpiry)); err != nil {
 		return nil, err
 	}
-	if opts.NearCacheOptions != nil {
-		return nil, fmt.Errorf("%w: Extend cache options", ErrUnsupportedOperation)
+	if err := opts.configureNearCache(); err != nil {
+		return nil, err
 	}
 
 	if existing != nil {
 		if !ok {
 			return nil, getExistingError("NamedCache", name)
+		}
+		if !isNearCacheEqual[K, V](cache.nearCache, opts.NearCacheOptions) {
+			return nil, getExistingNearCacheError("NamedCache", name)
 		}
 		if singlePutExpiry(cache.cacheOpts.DefaultExpiry) != singlePutExpiry(opts.DefaultExpiry) {
 			return nil, fmt.Errorf("NamedCache %q already has default expiry %s, requested %s", name, cache.cacheOpts.DefaultExpiry, opts.DefaultExpiry)
@@ -314,7 +318,7 @@ func getExtendCache[K comparable, V any](s *Session, name string, allowExpiry bo
 	if err != nil {
 		return nil, extendError(err)
 	}
-	bc := newBaseClient[K, V](s, name, s.sessOpts.Format, s.sessOpts, &CacheOptions{DefaultExpiry: opts.DefaultExpiry})
+	bc := newBaseClient[K, V](s, name, s.sessOpts.Format, s.sessOpts, &opts)
 	bc.extend = channel
 	if reflect.TypeFor[K]().Kind() == reflect.Interface || reflect.TypeFor[K]().Implements(reflect.TypeFor[KeyAssociation]()) {
 		channel.AssociatedKey = func(frame []byte) ([]byte, error) {
@@ -331,10 +335,24 @@ func getExtendCache[K comparable, V any](s *Session, name string, allowExpiry bo
 		}
 	}
 	cache = &NamedCacheClient[K, V]{baseClient: bc}
+	bc.extendSource = cache
+	if bc.nearCache != nil {
+		if err = bc.ensureWatch(ctx); err == nil {
+			err = cache.subscribeNearCache()
+		}
+		if err != nil {
+			bc.listeners.set.recovery.stop()
+			channel.Release(ctx)
+			return nil, err
+		}
+	}
 	s.clientMutex.Lock()
 	defer s.clientMutex.Unlock()
 	if s.IsClosed() {
 		return nil, ErrClosed
+	}
+	if bc.destroyed.Load() {
+		return nil, ErrDestroyed
 	}
 	s.caches[name] = cache
 	return cache, nil
@@ -342,6 +360,7 @@ func getExtendCache[K comparable, V any](s *Session, name string, allowExpiry bo
 
 func (nc *NamedCacheClient[K, V]) releaseExtend() {
 	s := nc.session
+	nc.listeners.set.recovery.interrupt()
 	s.mapMutex.Lock()
 	s.clientMutex.Lock()
 	if s.caches[nc.name] != nc {
@@ -352,6 +371,8 @@ func (nc *NamedCacheClient[K, V]) releaseExtend() {
 	nc.released.Store(true)
 	delete(s.caches, nc.name)
 	s.clientMutex.Unlock()
+	nc.listeners.set.recovery.stop()
+	nc.listenerGap()
 	ctx, cancel := context.WithTimeout(context.Background(), s.GetRequestTimeout())
 	nc.extend.Release(ctx)
 	cancel()

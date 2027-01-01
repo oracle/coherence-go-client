@@ -46,6 +46,9 @@ func (nc *NamedCacheClient[K, V]) GetCacheName() string {
 func (nc *NamedCacheClient[K, V]) AddLifecycleListener(listener MapLifecycleListener[K, V]) {
 	if nc.extend != nil || nc.getBaseClient().getProtocolVersion() > 0 {
 		nc.getBaseClient().addLifecycleListener(listener)
+		if nc.extend != nil {
+			nc.watchLifecycle()
+		}
 	} else {
 		registerLifecycleListener(nc.getBaseClient(), listener)
 	}
@@ -112,6 +115,9 @@ func (nc *NamedCacheClient[K, V]) Truncate(ctx context.Context) error {
 func (nc *NamedCacheClient[K, V]) Destroy(ctx context.Context) error {
 	bc := nc.baseClient
 	s := bc.session
+	if nc.extend != nil {
+		return nc.destroyExtend(ctx)
+	}
 	if s.GetProtocolVersion() > 0 {
 		return bc.destroyV1(ctx)
 	}
@@ -571,7 +577,7 @@ func (nc *NamedCacheClient[K, V]) IsReady(ctx context.Context) (bool, error) {
 // GetNearCacheStats returns the [CacheStats] for a near cache for a [NamedMap].
 // If no near cache is defined, nil is returned.
 func (nc *NamedCacheClient[K, V]) GetNearCacheStats() CacheStats {
-	if nc.extend != nil {
+	if nc.nearCache == nil {
 		return nil
 	}
 	return nc.getBaseClient().nearCache

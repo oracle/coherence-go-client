@@ -168,15 +168,10 @@ func (h *Handle) execute(ctx context.Context, op operation, previous *Session, c
 		owner = s
 		ch := s.caches[h.name].id
 		s.next++
-		m := request(ch, op.code, namedCache, s.next)
-		m = append(m, op.fields...)
+		m := op.request(ch, s.next, cookie)
 		kind := int64(0)
-		if op.code == query || op.code == invokeFilter {
+		if op.traversal != nil {
 			kind = partial
-			if cookie != nil {
-				m.ints(3)
-				m.binary(cookie)
-			}
 		}
 		var err error
 		result, err = s.exchangeWith(ctx, m, kind, op.mutation, func(frame []byte) (reply, error) {
@@ -185,6 +180,16 @@ func (h *Handle) execute(ctx context.Context, op operation, previous *Session, c
 		return err
 	})
 	return result, owner, err
+}
+
+func (op operation) request(ch, id int64, cookie []byte) message {
+	m := request(ch, op.code, namedCache, id)
+	m = append(m, op.fields...)
+	if cookie != nil {
+		m.ints(3)
+		m.binary(cookie)
+	}
+	return m
 }
 
 func (op operation) decode(frame []byte, ch, kind, id int64) (reply, error) {

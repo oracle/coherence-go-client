@@ -114,6 +114,8 @@ type baseClient[K comparable, V any] struct {
 	sessionOpts       *SessionOptions // Options for the sessions
 	cacheOpts         *CacheOptions   // Options for the cache or map
 	extend            *extend.Handle
+	extendSource      *NamedCacheClient[K, V]
+	extendWatch       *extend.Watch              // guarded by the listener change token
 	client            pb.NamedCacheServiceClient // original v0 client
 	format            string
 	keySerializer     Serializer[K]
@@ -311,7 +313,7 @@ func executeTruncate[K comparable, V any](ctx context.Context, bc *baseClient[K,
 		defer cancel()
 	}
 	var (
-		err       = bc.ensureClientConnectionContext(newCtx)
+		err       = bc.ensureEntryConnection(newCtx)
 		nearCache = bc.nearCache
 	)
 	if err != nil {
@@ -319,6 +321,9 @@ func executeTruncate[K comparable, V any](ctx context.Context, bc *baseClient[K,
 	}
 
 	defer bc.session.fenceNear(bc.name)()
+	if bc.extend != nil {
+		return extendError(bc.extend.Truncate(newCtx))
+	}
 	if bc.session.GetProtocolVersion() > 0 {
 		err = bc.session.v1StreamManagerCache.truncateCache(newCtx, bc.name)
 		if err != nil {
@@ -1684,7 +1689,7 @@ func (bc *baseClient[K, V]) getProtocolVersion() int32 {
 	return bc.session.GetProtocolVersion()
 }
 
-// generateMapLifecycleEvent emits the [MapLifeCycleEvent] for v1 clients.
+// generateMapLifecycleEvent emits the [MapLifecycleEvent] for v1 and Extend clients.
 func (bc *baseClient[K, V]) generateMapLifecycleEvent(client interface{}, eventType MapLifecycleEventType) {
 	if namedMap, ok := client.(NamedMap[K, V]); ok || client == nil {
 		bc.nearLifecycle(eventType)
@@ -1708,6 +1713,13 @@ func (bc *baseClient[K, V]) generateMapLifecycleEvent(client interface{}, eventT
 			}
 			return
 		}
+		if bc.extend != nil && eventType == Truncated {
+			// Invalidate inline but let callbacks make requests on this generation.
+			if len(listeners) != 0 {
+				go emit(eventType)
+			}
+			return
+		}
 		emit(eventType)
 	}
 }
@@ -1724,6 +1736,9 @@ func (bc *baseClient[K, V]) generateMapEvent(client interface{}, eventResponse *
 func (bc *baseClient[K, V]) ensureEntryConnection(ctx context.Context) error {
 	if bc.extend == nil {
 		return bc.ensureClientConnectionContext(ctx)
+	}
+	if bc.destroyed.Load() {
+		return ErrDestroyed
 	}
 	if bc.released.Load() {
 		return ErrReleased

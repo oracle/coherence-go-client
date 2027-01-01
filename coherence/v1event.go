@@ -17,7 +17,7 @@ func newMapEventV1[K comparable, V any](source NamedMap[K, V], response *pb1.Map
 		keyBytes:      &response.Key,
 		oldValueBytes: &response.OldValue,
 		newValueBytes: &response.NewValue,
-		isgRPCv1:      true,
+		hasExpiry:     true,
 		isExpired:     response.Expired,
 		isSynthetic:   response.Synthetic,
 		isPriming:     response.Priming,

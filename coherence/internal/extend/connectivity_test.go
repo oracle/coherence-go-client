@@ -262,6 +262,7 @@ func TestJavaConnectivity(t *testing.T) {
 	retained, err := coherence.GetNamedCache[string, int32](discovered, "routes")
 	check(t, err)
 	read(retained)
+	afterLoss := observeRecovery(t, ctx, discovered, s)
 	cfg.ServerName = "mutated.invalid"
 	cfg.Certificates[0].Certificate[0][0] ^= 1
 	second("stop")
@@ -271,6 +272,7 @@ func TestJavaConnectivity(t *testing.T) {
 	}
 	read(retained)
 	assertRoute(discovered, a, 2)
+	afterLoss()
 	assertRoute(s, a, 1)
 	read(cache)
 	first("verify")

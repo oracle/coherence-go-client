@@ -538,6 +538,9 @@ func (s *Session) Close() {
 		if s.extend != nil {
 			// Interrupt a blocked exchange before waiting for cache acquisition.
 			s.extend.Close()
+			for _, r := range s.recoveries() {
+				r.stop()
+			}
 		} else {
 			s.closeMessaging()
 			for _, r := range s.recoveries() {

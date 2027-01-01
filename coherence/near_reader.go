@@ -77,9 +77,6 @@ func openNearReader[K comparable, V, R any](ctx context.Context, source NamedMap
 		return nil, errors.New("a near reader requires a source")
 	}
 	owner := source.getBaseClient()
-	if owner.extend != nil {
-		return nil, ErrUnsupportedOperation
-	}
 	if encoded && owner.format != "pof" {
 		return nil, errors.New("encoded near readers require a POF session")
 	}
@@ -97,9 +94,14 @@ func openNearReader[K comparable, V, R any](ctx context.Context, source NamedMap
 		return nil, err
 	}
 
+	if owner.extend != nil && (opt.InvalidationStrategy.present() || opt.InvalidationStrategy == ListenNone) {
+		if err := owner.openLifecycleWatch(ctx); err != nil {
+			return nil, err
+		}
+	}
 	// Share the existing connection and recovery gate. Never publish a
 	// second handle in the session or consult the source's own front.
-	bc := &baseClient[K, R]{session: owner.session, name: owner.name, client: owner.client,
+	bc := &baseClient[K, R]{session: owner.session, name: owner.name, client: owner.client, extend: owner.extend,
 		sessionOpts: owner.sessionOpts, format: owner.format, keySerializer: owner.keySerializer,
 		valueSerializer: sessionSerializer[R](owner.session), listeners: &listenerRegistry[K, R]{set: owner.listeners.set}}
 	bc.initNearCache(&opt)
@@ -228,7 +230,7 @@ func (r *NearReader[K, V]) Lookup(parent context.Context, key K) (*V, bool, erro
 	}
 	bc := r.client
 	stream := bc.nearGeneration()
-	if err := r.readError(ctx, bc.ensureClientConnectionContext(ctx)); err != nil {
+	if err := r.readError(ctx, bc.ensureEntryConnection(ctx)); err != nil {
 		return nil, false, err
 	}
 	data, err := bc.keySerializer.Serialize(key)
@@ -330,7 +332,7 @@ func (r *NearReader[K, V]) GetAll(parent context.Context, keys []K) ([]Entry[K, 
 	}
 	bc := r.client
 	stream := bc.nearGeneration()
-	if err := r.readError(ctx, bc.ensureClientConnectionContext(ctx)); err != nil {
+	if err := r.readError(ctx, bc.ensureEntryConnection(ctx)); err != nil {
 		return nil, err
 	}
 	batch, frames, err := bc.prepareNearBatch(stream, keys)

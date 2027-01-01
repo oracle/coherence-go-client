@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -119,7 +119,7 @@ func InvokeViewKeys[K comparable, V, R any](ctx context.Context, w *WritableQuer
 	if err != nil {
 		return nil, err
 	}
-	if err = bc.ensureClientConnectionContext(ctx); err != nil {
+	if err = bc.ensureEntryConnection(ctx); err != nil {
 		return nil, err
 	}
 	targets := bc.session.nearTargets(bc.name)
