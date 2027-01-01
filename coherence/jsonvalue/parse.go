@@ -1,0 +1,185 @@
+/*
+ * Copyright (c) 2027 Oracle and/or its affiliates.
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+package jsonvalue
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"unicode/utf8"
+)
+
+type member struct {
+	name                 string
+	keyStart, keyEnd     int
+	valueStart, valueEnd int
+	items, depth         int
+}
+
+type object struct {
+	fields []member
+	count  int
+}
+
+type parser struct {
+	raw   []byte
+	dec   *json.Decoder
+	limit Limits
+	count int
+	depth int
+}
+
+func parse(raw []byte, l Limits) (object, error) {
+	if len(raw) > l.MaxBytes {
+		return object{}, ErrLimit
+	}
+	if !utf8.Valid(raw) {
+		return object{}, fmt.Errorf("%w: invalid UTF-8", ErrInvalid)
+	}
+	p := parser{raw: raw, dec: json.NewDecoder(bytes.NewReader(raw)), limit: l}
+	p.dec.UseNumber()
+	token, err := p.dec.Token()
+	if err != nil || token != json.Delim('{') {
+		return object{}, fmt.Errorf("%w: expected object", ErrInvalid)
+	}
+	fields, err := p.readObject(1, true)
+	if err != nil {
+		return object{}, err
+	}
+	if _, err = p.dec.Token(); err != io.EOF {
+		return object{}, fmt.Errorf("%w: trailing data", ErrInvalid)
+	}
+	return object{fields, p.count}, nil
+}
+
+func (p *parser) item() error {
+	if p.count == p.limit.MaxItems {
+		return ErrLimit
+	}
+	p.count++
+	return nil
+}
+
+func (p *parser) readObject(depth int, root bool) ([]member, error) {
+	if depth > p.limit.MaxDepth {
+		return nil, ErrLimit
+	}
+	p.depth = max(p.depth, depth)
+	names := make(map[string]bool)
+	var fields []member
+	for first := true; p.dec.More(); first = false {
+		beforeCount := p.count
+		if err := p.item(); err != nil {
+			return nil, err
+		}
+		start := skipSpace(p.raw, int(p.dec.InputOffset()))
+		if !first && start < len(p.raw) && p.raw[start] == ',' {
+			start = skipSpace(p.raw, start+1)
+		}
+		token, err := p.dec.Token()
+		name, ok := token.(string)
+		if err != nil || !ok || names[name] {
+			return nil, fmt.Errorf("%w: invalid or duplicate member", ErrInvalid)
+		}
+		names[name] = true
+		keyEnd := int(p.dec.InputOffset())
+		valueStart := skipSpace(p.raw, keyEnd)
+		if valueStart >= len(p.raw) || p.raw[valueStart] != ':' {
+			return nil, ErrInvalid
+		}
+		valueStart = skipSpace(p.raw, valueStart+1)
+		beforeDepth := p.depth
+		if root {
+			p.depth = 1
+		}
+		if err = p.value(depth); err != nil {
+			return nil, err
+		}
+		if root {
+			fields = append(fields, member{name, start, keyEnd, valueStart, int(p.dec.InputOffset()), p.count - beforeCount, p.depth})
+			p.depth = max(p.depth, beforeDepth)
+		}
+	}
+	if token, err := p.dec.Token(); err != nil || token != json.Delim('}') {
+		return nil, ErrInvalid
+	}
+	return fields, nil
+}
+
+func (p *parser) value(depth int) error {
+	token, err := p.dec.Token()
+	if err != nil {
+		return ErrInvalid
+	}
+	switch token {
+	case json.Delim('{'):
+		_, err = p.readObject(depth+1, false)
+		return err
+	case json.Delim('['):
+		if depth+1 > p.limit.MaxDepth {
+			return ErrLimit
+		}
+		p.depth = max(p.depth, depth+1)
+		for p.dec.More() {
+			if err = p.item(); err != nil {
+				return err
+			}
+			if err = p.value(depth + 1); err != nil {
+				return err
+			}
+		}
+		if token, err = p.dec.Token(); err != nil || token != json.Delim(']') {
+			return ErrInvalid
+		}
+	case json.Delim(']'), json.Delim('}'):
+		return ErrInvalid
+	}
+	return nil
+}
+
+func skipSpace(raw []byte, offset int) int {
+	for offset < len(raw) {
+		switch raw[offset] {
+		case ' ', '\n', '\r', '\t':
+			offset++
+		default:
+			return offset
+		}
+	}
+	return offset
+}
+
+type piece struct{ key, value string }
+
+func join(maxBytes int, fields []piece) ([]byte, error) {
+	size := 2
+	for i, field := range fields {
+		part := len(field.key) + 1 + len(field.value)
+		if i > 0 {
+			part++
+		}
+		if size > maxBytes-part {
+			return nil, ErrLimit
+		}
+		size += part
+	}
+	if size > maxBytes {
+		return nil, ErrLimit
+	}
+	out := make([]byte, 0, size)
+	out = append(out, '{')
+	for i, field := range fields {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		out = append(out, field.key...)
+		out = append(out, ':')
+		out = append(out, field.value...)
+	}
+	return append(out, '}'), nil
+}
