@@ -168,7 +168,7 @@ func TestJavaCache(t *testing.T) {
 	if s.ID() == other.ID() || s.GetTransport() != coherence.TransportExtend || s.GetProtocolVersion() != -1 {
 		t.Fatal("unexpected session identity or transport")
 	}
-	wantCaps := coherence.SessionCapabilities{Transport: coherence.TransportExtend, MessagingVersion: 3, CacheServiceVersion: 1, NamedCacheVersion: 10, SingleEntry: true}
+	wantCaps := coherence.SessionCapabilities{Transport: coherence.TransportExtend, ExtendGeneration: 1, ExtendEndpoint: addr.String(), MessagingVersion: 3, CacheServiceVersion: 1, NamedCacheVersion: 10, SingleEntry: true}
 	if got := s.Capabilities(); got != wantCaps {
 		t.Fatalf("negotiation: %+v", got)
 	}

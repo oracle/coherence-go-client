@@ -149,6 +149,48 @@ func TestTransportExtendHandshakeFailure(t *testing.T) {
 	}
 }
 
+func TestExtendConnectionPolicy(t *testing.T) {
+	ctx := t.Context()
+	for _, opt := range []func(*SessionOptions){WithExtendIdentityToken([]byte("x")), WithExtendProxy("svc")} {
+		if _, e := configuredSession(ctx, opt); e == nil {
+			t.Fatal("gRPC accepted an Extend option")
+		}
+	}
+	base := []func(*SessionOptions){WithTransport(TransportExtend), WithFormat("pof"), WithAddress("coherence:///server.test:7574/cluster"), WithExtendProxy("Proxy"), WithScope("tenant")}
+	for _, opt := range [][]func(*SessionOptions){
+		{WithPlainText(), WithExtendIdentityToken([]byte("x"))},
+		{WithTLSConfig(&tls.Config{InsecureSkipVerify: true})},
+		{WithTLSClientKey("key")},
+		{WithTLSConfig(&tls.Config{}), WithTLSCertsPath("ca")},
+		{WithPlainText(), WithExtendProxy("another")},
+		{WithTLSConfig(&tls.Config{}), WithExtendIdentityToken(nil)},
+		{WithTLSConfig(&tls.Config{}), WithExtendIdentityToken([]byte("x")), WithExtendIdentityToken([]byte("y"))},
+		{WithPlainText(), WithScope("a:b")},
+	} {
+		if _, e := configuredSession(ctx, append(base, opt...)...); e == nil {
+			t.Fatal("invalid Extend option set")
+		}
+	}
+	token := []byte("original")
+	opt := WithExtendIdentityToken(token)
+	token[0] = 'x'
+	s, err := configuredSession(ctx, append(base, WithTLSConfig(&tls.Config{}), opt)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := s.GetOptions().extendConfig()
+	if err != nil || cfg.Address != "server.test:7574" || cfg.Cluster != "cluster" || cfg.Proxy != "tenant:Proxy" || cfg.TLS.ServerName != "server.test" || string(cfg.Identity) != "original" {
+		t.Fatalf("wrong Extend settings: %v", err)
+	}
+	for _, addr := range []string{"coherence:///server:7574", "coherence:///server:7574/", "coherence:///server:7574/cluster/path"} {
+		o := s.GetOptions()
+		o.Address = addr
+		if _, err = o.extendConfig(); err == nil {
+			t.Fatalf("accepted %q", addr)
+		}
+	}
+}
+
 func TestTransportExtendUnsupported(t *testing.T) {
 	ctx := t.Context()
 	s, err := configuredSession(ctx, WithTransport(TransportExtend), WithPlainText(), WithFormat("pof"), WithAddress("127.0.0.1:7777"))

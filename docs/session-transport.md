@@ -5,8 +5,8 @@ explicitly, add `coherence.WithTransport(coherence.TransportGRPC)`. Existing
 gRPC v1/v0 negotiation, TLS, discovery and serializer options still apply.
 A second selection, even of the same transport, is an error.
 
-The experimental Extend adapter in this source tree supports a dedicated
-loopback TCP proxy running POF. Use a separate session for each provider.
+The experimental Extend adapter in this source tree supports POF cache operations
+over native TCP. Use a separate session for each provider.
 An unavailable endpoint or an unsupported operation never switches providers.
 
 ## Connect to an Extend proxy
@@ -43,25 +43,71 @@ func lookupCount(ctx context.Context, key string) (*int32, bool, error) {
 }
 ```
 
-In an application, reuse the session and cache across calls. Extend requires
-all four options shown above. It accepts a numeric loopback address with
-a nonzero port and ignores the gRPC address environment variable. Use
+In an application, reuse the session and cache across calls. For local
+plaintext connections, use a numeric loopback address with a nonzero port.
+Extend ignores the gRPC address and TLS environment variables. Use
 `WithPOFRegistry` to register user types before opening the session. The
 session takes a snapshot of those registrations. Use ordinary lossless
 POF keys without custom key association or partition routing.
 
-`WithRequestTimeout` supplies the default deadline. Extend also limits each
-wire exchange to ten seconds, uses a 16 MiB frame limit and serializes
-requests across the connection. TLS settings, gRPC interceptors, nonempty
-scope, POF messaging, JSON number options, verified v1 expiry and nonzero
-ready or disconnect timeouts are rejected. Discovery, authentication,
-redirect and reconnect remain outside this loopback profile.
+## Discover a proxy and verify its identity
+
+For a direct TLS connection, specify `WithAddress("proxy.example.com:18845")`
+and `WithTLSConfig` with the deployment's trust settings. For discovery,
+use the NameService host, port and cluster name. This example assumes the
+server certificate covers `proxy.example.com` and uses system trust roots.
+
+```go
+session, err := coherence.NewSession(ctx,
+    coherence.WithTransport(coherence.TransportExtend),
+    coherence.WithFormat("pof"),
+    coherence.WithAddress("coherence:///directory.example.com:7574/Orders"),
+    coherence.WithScope("tenant"),
+    coherence.WithExtendProxy("SecureProxy"),
+    coherence.WithTLSConfig(&tls.Config{ServerName: "proxy.example.com"}),
+)
+```
+
+This uses `crypto/tls`. The temporary NameService v1 connection goes to
+the named cluster on multiplexed subport 3. It sends the lookup name
+`tenant:SecureProxy` in cleartext and carries no client certificate or
+application identity. Use a trusted discovery network. The service name
+can also be supplied as `WithExtendProxy("tenant:SecureProxy")` without
+`WithScope`. For direct TCP, the proxy name is optional. A missing lookup
+returns `ErrExtendProxyNotFound`. An unreachable directory, wrong cluster
+or malformed reply fails the call. There is no default proxy fallback.
+
+* The client verifies TLS against the configured server name, defaulting
+  to the host in `WithAddress`. Choose an explicit name for a proxy with
+  a different certificate identity. Discovery, redirect and recovery keep
+  the same authority. The client tries one ordered list of up to 32
+  redirect targets. Only a failed TCP dial advances to the next candidate.
+  A TLS or identity refusal ends the attempt. Plaintext still requires
+  numeric loopback at every hop.
+* For mutual TLS, supply a client certificate in the TLS config. As an
+  alternative to `WithTLSConfig`, use `WithTLSCertsPath` for a PEM trust
+  bundle and optionally `WithTLSClientCert` with `WithTLSClientKey`.
+  Files load once when the session opens. Certificate verification cannot
+  be disabled. Keep application keys and TLS callbacks valid for the
+  lifetime of the session.
+* If a deployment has an identity asserter, `WithExtendIdentityToken`
+  accepts its pre-serialized identity bytes over TLS. The adapter copies
+  the token and uses it on proxy connection and channel opens. It does
+  not create credentials, refresh tokens or retry anonymously after
+  refusal. The stock hardened CE test rejects a Java Subject.
+
+`WithRequestTimeout` supplies the default deadline. One caller budget covers
+queueing, discovery, dialing, TLS, protocol and cache-channel negotiation
+and the operation. Each wire exchange is capped at ten seconds and 16 MiB.
+Requests are serialized per connection. gRPC interceptors, POF messaging,
+JSON number options, verified v1 expiry and nonzero ready or disconnect
+timeouts are rejected.
 
 ## Check capabilities
 
 `session.GetTransport()` identifies the selected adapter.
 `session.Capabilities()` returns a value snapshot of protocol versions and
-client operations. An open Extend session has negotiated Messaging 3,
+client operations. A connected Extend session has negotiated Messaging 3,
 CacheService 1 and NamedCache 10. A gRPC session reports its ordinary
 cache protocol version and leaves the Extend-specific versions zero.
 These numbers belong to different protocols. They cannot establish
@@ -91,8 +137,20 @@ functions `coherence.InvokeAll`, `coherence.InvokeAllKeys` or
 `coherence.InvokeAllFilter`. They preserve the explicit result type and
 selection. Extend does not support entry processors in this profile.
 
-A failed exchange retires the connection. A cancellation before dispatch
-does not send a mutation. If `errors.Is(err, coherence.ErrUncertainMutation)`
-is true, some write bytes were sent and confirmation was lost. This includes
-cancellation or timeout after dispatch. Reconcile state through a new
-session before deciding what to do. Go never replays an uncertain mutation.
+## Recover after a connection failure
+
+A failed exchange returns an error and retires that connection. The session
+and unreleased cache handles remain usable. A later operation repeats the
+configured route selection and protocol negotiation, then ensures the cache
+on the new connection. `ExtendEndpoint` reports the selected socket endpoint
+and `ExtendGeneration` increments on each successful connection. During a
+detected gap both fields and the negotiated capabilities are empty.
+An idle socket can fail before an operation detects the loss.
+
+Cancellation before dispatch sends no mutation. When
+`errors.Is(err, coherence.ErrUncertainMutation)` is true, the write may have
+reached storage. This includes a partial send or lost confirmation after
+cancellation or timeout. Go never replays that operation. Reconcile the
+stored value before deciding whether to write again. A connection loss
+does not establish that the cache was destroyed. Explicit session close
+interrupts blocked calls and prevents further recovery.

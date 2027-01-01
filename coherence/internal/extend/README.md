@@ -8,7 +8,7 @@ The Go client's gRPC defaults are unchanged.
 
 ## Scope
 
-* Dial a numeric loopback endpoint over TCP. Offer only Messaging 3,
+* Connect by direct TCP or scoped NameService v1. Offer only Messaging 3,
   CacheService 1 and NamedCache 10. Channel zero can reply with the Java
   pre-negotiation factory version 4. Open CacheService on channel zero,
   ensure the cache on the service channel, and confirm the returned
@@ -35,25 +35,34 @@ The Go client's gRPC defaults are unchanged.
   is reported without deserializing the remote exception.
 
 [The epic](https://github.com/oracle/coherence-go-client/issues/454) tracks
-NameService, redirect, TLS, authentication, reconnect,
 decorated and associated keys, events and other services separately. This
 proof assumes a dedicated test cache with no unsolicited events. It makes
-no claim about remote destruction, automatic recovery or release readiness.
+no claim about remote destruction or release readiness.
 
 ## Run from the repository root
 
 The Go tests use recorded CE 26.10 replies and in-memory pipes. The live
 test requires JDK 21 on PATH and the stock Maven Central
 `com.oracle.coherence.ce:coherence:26.10` core JAR. The Native POF CI job
-checks its SHA-256 and runs the test on both supported Go versions.
+checks its SHA-256 and runs both tests on both supported Go versions.
 
 ```sh
 go test -race ./coherence/internal/extend
 export EXTEND_COHERENCE_JAR="$HOME/.m2/repository/com/oracle/coherence/ce/coherence/26.10/coherence-26.10.jar"
-go test -race -v -count=1 -timeout=2m -run '^TestJavaCache$' ./coherence/internal/extend
+go test -race -v -count=1 -timeout=4m -run '^TestJava(Cache|Connectivity)$' ./coherence/internal/extend
 ```
 
-The test instruments the [newer Java model](https://github.com/oracle/coherence-dotnet-extend-client/tree/c26d251af977c5bc71bc7097e4c0132e094ff12c/tests/PortableTypes/v2)
+[Go #457](https://github.com/oracle/coherence-go-client/issues/457) adds
+`TestJavaConnectivity`. It uses JDK keytool and temporary certificates, two
+stock Java proxies on private ports, and a fixture load balancer which
+prefers the newest member. It checks direct and scoped discovery, mutual
+TLS, refusal of an untrusted application identity, redirect and recovery
+after stopping the preferred proxy. The storage member stays up. A TLS
+relay also holds a real reply until a separate session observes the write
+and the caller cancels. Scripted tests cover partial sends, stale channels,
+deadlines, malformed routes and shutdown.
+
+`TestJavaCache` instruments the [newer Java model](https://github.com/oracle/coherence-dotnet-extend-client/tree/c26d251af977c5bc71bc7097e4c0132e094ff12c/tests/PortableTypes/v2)
 in a temporary directory. Its four source files under `testdata` use the
 Go repository's license header. One Java member owns storage and the
 loopback proxy. Java seeds a composite key (type 10001, tenant `shipment`,

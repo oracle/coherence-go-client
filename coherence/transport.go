@@ -7,11 +7,15 @@
 package coherence
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
-	"net/netip"
+	"os"
+	"slices"
 	"strings"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/internal/extend"
@@ -23,7 +27,7 @@ type Transport string
 const (
 	// TransportGRPC is the default, with the usual gRPC v1/v0 negotiation.
 	TransportGRPC Transport = "grpc"
-	// TransportExtend selects the experimental loopback POF cache profile.
+	// TransportExtend selects the experimental native POF cache profile.
 	TransportExtend Transport = "extend"
 )
 
@@ -35,11 +39,14 @@ var (
 	// ErrUncertainMutation means an Extend mutation may have reached storage.
 	// Reconcile with the server before deciding whether to write again.
 	ErrUncertainMutation = extend.ErrUncertain
+
+	// ErrExtendProxyNotFound means the NameService lookup returned no endpoint.
+	ErrExtendProxyNotFound = extend.ErrNoService
 )
 
 // WithTransport selects a provider once. Omitting it selects [TransportGRPC].
-// Extend requires [WithAddress] with a numeric loopback address and port,
-// [WithPlainText] and WithFormat("pof"). It does not use the gRPC resolver.
+// Extend requires WithFormat("pof"), an explicit address and TLS options
+// or [WithPlainText] for numeric loopback. See [WithExtendProxy].
 func WithTransport(t Transport) func(*SessionOptions) {
 	return func(o *SessionOptions) {
 		if o.transport != "" || (t != TransportGRPC && t != TransportExtend) {
@@ -50,25 +57,63 @@ func WithTransport(t Transport) func(*SessionOptions) {
 	}
 }
 
+// WithExtendProxy selects the exact Extend proxy service. Use WithScope
+// with an unqualified service, or supply "scope:service" here. Required for
+// WithAddress("coherence:///host:port/cluster"), optional on direct routes.
+func WithExtendProxy(service string) func(*SessionOptions) {
+	return func(o *SessionOptions) {
+		if service == "" || o.extendProxy != "" {
+			o.invalidTransport = true
+		}
+		o.extendProxy = service
+	}
+}
+
+type extendIdentity struct{ token []byte }
+
+// WithExtendIdentityToken supplies an already serialized identity for the
+// proxy's configured identity asserter. Requires TLS. The bytes are copied
+// once and never sent on the temporary NameService connection.
+func WithExtendIdentityToken(token []byte) func(*SessionOptions) {
+	identity := &extendIdentity{token: bytes.Clone(token)}
+	return func(o *SessionOptions) {
+		if len(identity.token) == 0 || o.extendIdentity != nil {
+			o.invalidTransport = true
+		}
+		o.extendIdentity = identity
+	}
+}
+
 func (o *SessionOptions) validateTransport() error {
 	if o.invalidTransport {
-		return errors.New("select grpc or extend at most once with WithTransport")
+		return errors.New("invalid or repeated transport, proxy or identity option")
 	}
 	if o.transport != TransportExtend {
+		if o.extendProxy != "" || o.extendIdentity != nil {
+			return fmt.Errorf("%w: Extend options require TransportExtend", ErrUnsupportedOperation)
+		}
 		return nil
 	}
 	if o.Format != "pof" {
 		return fmt.Errorf("%w: Extend requires WithFormat(\"pof\")", ErrInvalidFormat)
 	}
-	if !o.PlainText || o.TlSConfig != nil || o.IgnoreInvalidCerts || o.ClientCertPath != "" || o.ClientKeyPath != "" || o.CaCertPath != "" {
-		return fmt.Errorf("%w: loopback Extend requires explicit plaintext without TLS options", ErrUnsupportedOperation)
+	hasFiles := o.ClientCertPath != "" || o.ClientKeyPath != "" || o.CaCertPath != ""
+	hasConfig := o.TlSConfig != nil
+	invalidTLS := o.IgnoreInvalidCerts || (hasConfig && o.TlSConfig.InsecureSkipVerify) ||
+		(o.ClientCertPath == "") != (o.ClientKeyPath == "")
+	if invalidTLS || (o.PlainText && (hasFiles || hasConfig || o.extendIdentity != nil)) ||
+		(!o.PlainText && hasFiles == hasConfig) {
+		return fmt.Errorf("%w: choose verified Extend TLS configuration, TLS files or explicit loopback plaintext", ErrUnsupportedOperation)
 	}
-	if o.Scope != "" || o.JSONNumbers || o.POFMessaging || o.interceptors != nil || o.verifiedExpiry != nil ||
+	if o.Scope != "" && (o.extendProxy == "" || strings.Contains(o.extendProxy, ":") || strings.Contains(o.Scope, ":")) {
+		return errors.New("use WithScope with an unscoped Extend proxy")
+	}
+	if o.JSONNumbers || o.POFMessaging || o.interceptors != nil || o.verifiedExpiry != nil ||
 		o.ReadyTimeout != 0 || o.DisconnectTimeout != 0 {
-		return fmt.Errorf("%w: Extend accepts only address, plaintext, POF format and registry, and request timeout", ErrUnsupportedOperation)
+		return fmt.Errorf("%w: incompatible Extend session options", ErrUnsupportedOperation)
 	}
 	if o.Address == "" {
-		return errors.New("Extend requires an explicit numeric loopback address and port")
+		return errors.New("Extend requires an explicit address and port")
 	}
 	return nil
 }
@@ -91,7 +136,9 @@ type SessionCapabilities struct {
 	CacheServiceVersion int32
 	MessagingVersion    int32
 	NamedCacheVersion   int32
-	SingleEntry         bool // Get, Lookup, GetOrDefault, ContainsKey, Put and Remove
+	ExtendGeneration    uint64 // increases after each successful replacement
+	ExtendEndpoint      string // connected route, independent of the TLS server name
+	SingleEntry         bool   // Get, Lookup, GetOrDefault, ContainsKey, Put and Remove
 	Bulk                bool
 	SinglePutExpiry     bool // Nonzero TTL on PutWithExpiry
 	Queries             bool
@@ -110,8 +157,10 @@ func (s *Session) Capabilities() SessionCapabilities {
 	}
 	if c.Transport == TransportExtend {
 		if s.extend != nil {
-			c.MessagingVersion, c.CacheServiceVersion, c.NamedCacheVersion = s.extend.Versions()
-			c.SingleEntry = true
+			p := s.extend.Profile()
+			c.ExtendGeneration, c.ExtendEndpoint = p.Generation, p.Endpoint
+			c.MessagingVersion, c.CacheServiceVersion, c.NamedCacheVersion = p.Messaging, p.Service, p.NamedCache
+			c.SingleEntry = p.Generation != 0
 		}
 		return c
 	}
@@ -123,14 +172,87 @@ func (s *Session) Capabilities() SessionCapabilities {
 	}
 }
 
+func (o *SessionOptions) extendConfig() (extend.Config, error) {
+	cfg := extend.Config{Address: o.Address, Proxy: o.extendProxy}
+	if o.Scope != "" {
+		cfg.Proxy = o.Scope + ":" + cfg.Proxy
+	}
+	if rest, ok := strings.CutPrefix(o.Address, "coherence:///"); ok {
+		cfg.Address, cfg.Cluster, _ = strings.Cut(rest, "/")
+		if cfg.Cluster == "" {
+			return cfg, errors.New("Extend discovery requires an explicit cluster")
+		}
+	}
+	for _, name := range []string{o.Scope, cfg.Cluster, o.extendProxy} {
+		if strings.TrimSpace(name) != name || strings.ContainsAny(name, "/?#\x00") || strings.HasPrefix(name, ":") || strings.HasSuffix(name, ":") || strings.Count(name, ":") > 1 {
+			return cfg, errors.New("invalid Extend cluster, scope or proxy name")
+		}
+	}
+	if o.extendIdentity != nil {
+		cfg.Identity = o.extendIdentity.token
+	}
+	if o.PlainText {
+		return cfg, nil
+	}
+	t := &tls.Config{}
+	if o.TlSConfig != nil {
+		t = o.TlSConfig.Clone()
+		if t.RootCAs != nil {
+			t.RootCAs = t.RootCAs.Clone()
+		}
+		// Clone copies slice headers. Keep the selected certificate chains
+		// and negotiation settings stable across reconnects. Private keys
+		// and callbacks remain application-owned, as in crypto/tls.
+		t.Certificates = slices.Clone(t.Certificates)
+		for i := range t.Certificates {
+			cert := &t.Certificates[i]
+			cert.Certificate = slices.Clone(cert.Certificate)
+			for j, der := range cert.Certificate {
+				cert.Certificate[j] = bytes.Clone(der)
+			}
+		}
+		t.NextProtos = slices.Clone(t.NextProtos)
+		t.CipherSuites = slices.Clone(t.CipherSuites)
+		t.CurvePreferences = slices.Clone(t.CurvePreferences)
+	} else {
+		if o.CaCertPath != "" {
+			pem, err := os.ReadFile(o.CaCertPath)
+			if err != nil {
+				return cfg, err
+			}
+			t.RootCAs = x509.NewCertPool()
+			if !t.RootCAs.AppendCertsFromPEM(pem) {
+				return cfg, errors.New("no certificates in Extend trust file")
+			}
+		}
+		if o.ClientCertPath != "" {
+			cert, err := tls.LoadX509KeyPair(o.ClientCertPath, o.ClientKeyPath)
+			if err != nil {
+				return cfg, err
+			}
+			t.Certificates = []tls.Certificate{cert}
+		}
+	}
+	// Resolve the authority exactly once, before discovery or redirection.
+	if t.ServerName == "" {
+		host, _, err := net.SplitHostPort(cfg.Address)
+		if err != nil {
+			return cfg, err
+		}
+		t.ServerName = host
+	}
+	cfg.TLS = t
+	return cfg, nil
+}
+
 func (s *Session) openExtend(ctx context.Context) (*Session, error) {
-	addr, err := netip.ParseAddrPort(s.sessOpts.Address)
+	cfg, err := s.sessOpts.extendConfig()
 	if err != nil {
-		return nil, fmt.Errorf("Extend address: %w", err)
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.GetRequestTimeout())
 	defer cancel()
-	s.extend, err = extend.Dial(ctx, addr)
+	s.extend, err = extend.Open(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -193,11 +315,7 @@ func (nc *NamedCacheClient[K, V]) releaseExtend() {
 	delete(s.caches, nc.name)
 	s.clientMutex.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), s.GetRequestTimeout())
-	// Release has no error return. Retire a failed channel close so a
-	// subsequent acquisition can never share the old channel.
-	if err := nc.extend.Release(ctx); err != nil {
-		s.extend.Close()
-	}
+	nc.extend.Release(ctx)
 	cancel()
 	s.mapMutex.Unlock()
 	nc.generateMapLifecycleEvent(nc, Released)

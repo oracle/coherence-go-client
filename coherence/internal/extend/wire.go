@@ -4,8 +4,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-// Package extend is the direct TCP Extend cache adapter.
-// It does not implement discovery, redirect, authentication, or reconnect.
+// Package extend implements the native TCP Extend cache adapter.
 package extend
 
 import (
@@ -41,14 +40,18 @@ const (
 	maxFrame = 16 << 20
 
 	// Intrinsic type identifiers in protocol POF, outside the application registry.
-	pofInt32  = -2
-	pofInt64  = -3
-	pofBinary = -13
-	pofString = -15
-	pofArray  = -24
-	pofMap    = -28
-	pofTrue   = -34
-	pofNull   = -37
+	pofInt32             = -2
+	pofInt64             = -3
+	pofOctet             = -12
+	pofBinary            = -13
+	pofString            = -15
+	pofCollection        = -22
+	pofUniformCollection = -23
+	pofArray             = -24
+	pofUniformArray      = -25
+	pofMap               = -28
+	pofTrue              = -34
+	pofNull              = -37
 )
 
 var errWire = errors.New("invalid Extend message")
@@ -120,7 +123,14 @@ func request(channel, kind, version, id int64) message {
 	return m
 }
 
-func connectRequest(id int64) (message, error) {
+func (m *message) token(index int64, b []byte) {
+	if len(b) != 0 {
+		m.ints(index, pofUniformArray, pofOctet, int64(len(b)))
+		*m = append(*m, b...)
+	}
+}
+
+func connectRequest(id int64, cfg Config, ns, redirected bool) (message, error) {
 	m := request(0, openConnection, messaging, id)
 	// com.tangosol.util.UUID (14), version 0. Timestamp and six random
 	// words identify this peer independently of the cache serializer.
@@ -131,13 +141,39 @@ func connectRequest(id int64) (message, error) {
 		m.ints(int64(i+1), pofInt32, int64(int32(binary.BigEndian.Uint32(words[4*i:]))))
 	}
 	m.ints(-1, 2, pofInt32, 5) // UUID terminator, edition
-	versions := pof.Map{
-		{Key: "MessagingProtocol", Value: []int32{messaging, messaging}},
-		{Key: "CacheServiceProtocol", Value: []int32{service, service}},
-		{Key: "NamedCacheProtocol", Value: []int32{namedCache, namedCache}},
+	versions := pof.Map{{Key: "MessagingProtocol", Value: []int32{messaging, messaging}}}
+	if ns {
+		versions = append(versions, pof.MapEntry{Key: "NameServiceProtocol", Value: []int32{1, 1}})
+	} else {
+		versions = append(versions, pof.MapEntry{Key: "CacheServiceProtocol", Value: []int32{service, service}},
+			pof.MapEntry{Key: "NamedCacheProtocol", Value: []int32{namedCache, namedCache}})
 	}
-	err := m.field(3, versions)
-	return m, err
+	if err := m.field(3, versions); err != nil {
+		return nil, err
+	}
+	receiver := cfg.Proxy
+	if ns {
+		receiver = "NameService"
+	} else {
+		m.token(4, cfg.Identity)
+	}
+	if cfg.Cluster != "" {
+		if err := m.field(6, cfg.Cluster); err != nil {
+			return nil, err
+		}
+	}
+	if receiver != "" {
+		if err := m.field(7, receiver); err != nil {
+			return nil, err
+		}
+	}
+	if !ns {
+		m.ints(10, pofTrue)
+		if redirected {
+			m.ints(11, pofTrue)
+		}
+	}
+	return m, nil
 }
 
 func (m message) frame() ([]byte, error) {
@@ -215,6 +251,7 @@ func (d *decoder) connectionIDs() {
 }
 
 type reply struct {
+	route   endpoint
 	channel int64
 	uri     string
 	value   pof.RawValue
@@ -244,6 +281,9 @@ func (d *decoder) singleton(key []byte) (pof.RawValue, bool) {
 var errRejected = errors.New("Extend peer rejected the request")
 
 func decode(frame []byte, channel, kind, version, id int64, key []byte) (reply, error) {
+	return decodeResponse(frame, channel, kind, version, id, key, false, false)
+}
+func decodeResponse(frame []byte, channel, kind, version, id int64, key []byte, ns, redirected bool) (reply, error) {
 	d := decoder{Reader: bytes.NewReader(frame)}
 	d.expect(channel, kind)
 	// Channel zero retains the peer's pre-negotiation factory. Stock CE
@@ -261,6 +301,9 @@ func decode(frame []byte, channel, kind, version, id int64, key []byte) (reply, 
 		if d.err != nil {
 			return reply{}, errWire
 		}
+		if channel == 0 && kind == 0 && !ns {
+			return reply{}, d.redirect()
+		}
 		return reply{}, errRejected
 	}
 	if field != 3 || d.err != nil {
@@ -270,11 +313,27 @@ func decode(frame []byte, channel, kind, version, id int64, key []byte) (reply, 
 	switch {
 	case channel == 0 && kind == 0:
 		d.connectionIDs()
+		if redirected {
+			d.expect(10, pofTrue)
+		}
 		// No downgrade map is valid for the offered singleton ranges.
 	case channel == 0:
 		d.expect(pofInt32)
 		result.channel = d.number(32)
 		if result.channel <= 0 {
+			return reply{}, errWire
+		}
+	case ns:
+		switch d.number(32) {
+		case pofNull:
+			d.expect(-1)
+			if d.err != nil || d.Len() != 0 {
+				return reply{}, errWire
+			}
+			return reply{}, ErrNoService
+		case pofArray:
+			result.route = d.endpoint()
+		default:
 			return reply{}, errWire
 		}
 	case version == service:
@@ -304,4 +363,64 @@ func decode(frame []byte, channel, kind, version, id int64, key []byte) (reply, 
 		return reply{}, errWire
 	}
 	return result, nil
+}
+
+func (d *decoder) endpoint() endpoint {
+	d.expect(2)
+	host := string(d.blob(pofString))
+	d.expect(pofInt32)
+	port := d.number(32)
+	if d.err != nil {
+		return endpoint{}
+	}
+	var e endpoint
+	e, d.err = proxyEndpoint(host, port)
+	return e
+}
+
+// A stock TCP redirect is an OpenConnection failure with two additional
+// properties. Walk the bounded, cause-free portable exception structurally.
+// Never instantiate remote exception classes or use their text for routing.
+func (d *decoder) redirect() error {
+	d.expect(3, 3, 0, 0)
+	if string(d.blob(pofString)) != "com.tangosol.net.messaging.ConnectionException" {
+		return errRejected
+	}
+	skip := func() {
+		n := d.number(32)
+		if d.err != nil || n < 0 || n > int64(d.Len()) {
+			d.err = errWire
+			return
+		}
+		_, d.err = d.Seek(n, io.SeekCurrent)
+	}
+	d.expect(1, pofString)
+	skip()
+	d.expect(2, pofUniformCollection, pofString)
+	frames := d.number(32)
+	if d.err != nil || frames < 0 || frames > 1024 {
+		return errRejected
+	}
+	for range frames {
+		skip()
+	}
+	d.expect(3, pofNull, -1)
+	if d.err != nil || d.Len() <= 1 {
+		return errRejected
+	}
+	d.expect(10, pofTrue, 11, pofCollection)
+	n := d.number(32)
+	if d.err != nil || n < 1 || n > 32 {
+		return errWire
+	}
+	routes := make(redirect, n)
+	for i := range routes {
+		d.expect(pofArray)
+		routes[i] = d.endpoint()
+	}
+	d.expect(-1)
+	if d.err != nil || d.Len() != 0 {
+		return errWire
+	}
+	return routes
 }
