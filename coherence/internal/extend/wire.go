@@ -4,7 +4,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-// Package extend is an internal proof of the direct TCP Extend cache profile.
+// Package extend is the direct TCP Extend cache adapter.
 // It does not implement discovery, redirect, authentication, or reconnect.
 package extend
 
@@ -177,6 +177,10 @@ func (d *decoder) expect(ns ...int64) {
 
 func (d *decoder) blob(tag int64) []byte {
 	d.expect(tag)
+	return d.readBlob()
+}
+
+func (d *decoder) readBlob() []byte {
 	n := d.number(32)
 	if d.err != nil || n < 1 || n > int64(d.Len()) {
 		d.err = errWire
@@ -278,7 +282,19 @@ func decode(frame []byte, channel, kind, version, id int64, key []byte) (reply, 
 	case key != nil:
 		result.value, result.found = d.singleton(key)
 	default:
-		d.expect(pofNull) // ReturnRequired=false
+		// A mutation returns the previous Binary, or null if absent.
+		// A previous mapped null is itself a framed Binary.
+		switch d.number(32) {
+		case pofNull:
+		case pofBinary:
+			v, err := pof.NewRawValue(d.readBlob())
+			if err != nil || d.err != nil {
+				return reply{}, errWire
+			}
+			result.value, result.found = v, true
+		default:
+			return reply{}, errWire
+		}
 	}
 	d.expect(-1)
 	if d.err != nil {

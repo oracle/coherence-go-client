@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -29,6 +29,15 @@ type NamedMapClient[K comparable, V any] struct {
 
 func (nm *NamedMapClient[K, V]) getBaseClient() *baseClient[K, V] { //nolint
 	return nm.baseClient
+}
+
+// InvokeAll preserves an explicit delegate and rejects the legacy method
+// on session handles. See the typed package function [InvokeAll].
+func (nm *NamedMapClient[K, V]) InvokeAll(ctx context.Context, selection any, proc processors.Processor) <-chan *StreamedValue[V] {
+	if nm.NamedMap != nil {
+		return nm.NamedMap.InvokeAll(ctx, selection, proc)
+	}
+	return failedStream(&StreamedValue[V]{Err: ErrUnsupportedOperation})
 }
 
 // Invoke the specified processor against the entry mapped to the specified key.

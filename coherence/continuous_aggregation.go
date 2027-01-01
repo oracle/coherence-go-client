@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -39,6 +39,9 @@ func NewContinuousAggregation[K comparable, V, R any](source NamedMap[K, V], pre
 		return nil, errors.New("continuous aggregation requires a source, supported predicate and continuous aggregator")
 	}
 	bc := source.getBaseClient()
+	if bc.extend != nil {
+		return nil, ErrUnsupportedOperation
+	}
 	if bc.getProtocolVersion() == 0 {
 		return nil, ErrContinuousAggregationUnsupported
 	}

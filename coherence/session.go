@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/google/uuid"
+	"github.com/oracle/coherence-go-client/v2/coherence/internal/extend"
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
@@ -60,6 +61,7 @@ type Session struct {
 	sessionID         uuid.UUID
 	sessOpts          *SessionOptions
 	conn              *grpc.ClientConn
+	extend            *extend.Session
 	dialOptions       []grpc.DialOption
 	closed            atomic.Bool
 	genericSerializer Serializer[any]
@@ -98,6 +100,8 @@ type Session struct {
 
 // SessionOptions holds the session attributes like host, port, tls attributes etc.
 type SessionOptions struct {
+	transport          Transport
+	invalidTransport   bool
 	verifiedExpiry     *expiryPolicy
 	Address            string
 	Scope              string
@@ -119,9 +123,13 @@ type SessionOptions struct {
 	interceptors *sessionInterceptors
 }
 
-// NewSession connects to a proxy and negotiates the cache protocol. JSON is
-// the default. The format selected by [WithFormat] applies to the entire session,
-// including reconnects. Only a missing v1 service or method selects v0.
+// NewSession connects to a proxy and negotiates the cache protocol. The default
+// is gRPC with JSON. [WithTransport] selects a provider for the entire session.
+// The experimental [TransportExtend] profile requires explicit loopback TCP,
+// plaintext and POF. No session switches providers after a failure.
+//
+// The following examples use gRPC. The format selected by [WithFormat] applies
+// across reconnects. Only a missing v1 service or method selects v0.
 // Initialization errors (including serializer rejection) are returned to the caller.
 //
 // Example 1: Create a [Session] that connects to host "localhost" and gRPC port: 1408 using an insecure connection.
@@ -187,6 +195,9 @@ func NewSession(ctx context.Context, options ...func(session *SessionOptions)) (
 	if err != nil {
 		return nil, err
 	}
+	if session.GetTransport() == TransportExtend {
+		return session.openExtend(ctx)
+	}
 	if err = session.ensureConnection(); err != nil {
 		return nil, err
 	}
@@ -234,6 +245,9 @@ func configuredSession(ctx context.Context, options ...func(*SessionOptions)) (*
 	for _, f := range options {
 		f(&opts)
 	}
+	if err := opts.validateTransport(); err != nil {
+		return nil, err
+	}
 	if err := opts.validateInterceptors(); err != nil {
 		return nil, err
 	}
@@ -266,6 +280,13 @@ func configuredSession(ctx context.Context, options ...func(*SessionOptions)) (*
 			return nil, err
 		}
 		session.sessOpts.RequestTimeout = timeout
+	}
+
+	if session.GetTransport() == TransportExtend {
+		if session.GetRequestTimeout() <= 0 {
+			return nil, errors.New("Extend requires a positive request timeout")
+		}
+		return session, nil
 	}
 
 	// if no disconnect timeout then use the env or default
@@ -511,11 +532,17 @@ func (s *Session) ID() string {
 // Close closes a connection.
 func (s *Session) Close() {
 	if !s.closed.Swap(true) {
-		s.closeMessaging()
-		for _, r := range s.recoveries() {
-			r.stop()
+		var err error
+		if s.extend != nil {
+			// Interrupt a blocked exchange before waiting for cache acquisition.
+			s.extend.Close()
+		} else {
+			s.closeMessaging()
+			for _, r := range s.recoveries() {
+				r.stop()
+			}
+			err = s.conn.Close()
 		}
-		err := s.conn.Close()
 		s.mapMutex.Lock()
 		for _, handle := range s.listenerHandles() {
 			handle.listenerGap()
@@ -540,6 +567,9 @@ func (s *Session) Close() {
 func (s *Session) String() string {
 	s.clientMutex.RLock()
 	defer s.clientMutex.RUnlock()
+	if s.extend != nil {
+		return fmt.Sprintf("Session{id=%s, closed=%v, caches=%d, transport=extend, options=%v}", s.sessionID, s.IsClosed(), len(s.caches), s.sessOpts)
+	}
 	var serverProtocolVersion int32
 	if s.v1StreamManagerCache != nil {
 		serverProtocolVersion = s.v1StreamManagerCache.serverProtocolVersion
@@ -616,6 +646,9 @@ func (s *Session) ensureConnectionContext(ctx context.Context) error {
 
 	if s.IsClosed() {
 		return ErrClosed
+	}
+	if s.GetTransport() == TransportExtend {
+		return ErrUnsupportedOperation
 	}
 	if s.firstConnectAttempted {
 		// We have previously tried to connect so check that the connect state is connected
@@ -754,8 +787,12 @@ func (s *Session) watchConnection() {
 	}
 }
 
-// GetProtocolVersion returns the protocol version used by the server.
+// GetProtocolVersion returns the gRPC cache protocol version, or -1 for
+// Extend. Use [Session.Capabilities] for transport-specific versions.
 func (s *Session) GetProtocolVersion() int32 {
+	if s.GetTransport() == TransportExtend {
+		return -1
+	}
 	if s.v1StreamManagerCache == nil {
 		return 0
 	}
@@ -849,6 +886,9 @@ func checkCacheFormat[V any](format string) error {
 //	    log.Fatal(err)
 //	}
 func GetNamedMap[K comparable, V any](session *Session, cacheName string, options ...func(session *CacheOptions)) (NamedMap[K, V], error) {
+	if session.GetTransport() == TransportExtend {
+		return GetNamedCache[K, V](session, cacheName, options...)
+	}
 	return getNamedMap[K, V](session, cacheName, session.sessOpts, options...)
 }
 
@@ -877,12 +917,15 @@ func GetNamedMap[K comparable, V any](session *Session, cacheName string, option
 //
 //	namedCache, err := coherence.GetNamedCache[int, Person](session, "cache-expiry", coherence.WithExpiry(time.Duration(5)*time.Second))
 func GetNamedCache[K comparable, V any](session *Session, cacheName string, options ...func(session *CacheOptions)) (NamedCache[K, V], error) {
+	if session.GetTransport() == TransportExtend {
+		return getExtendCache[K, V](session, cacheName, options...)
+	}
 	return getNamedCache[K, V](session, cacheName, session.sessOpts, options...)
 }
 
 // IsClosed returns true if the Session is closed. Returns false otherwise.
 func (s *Session) IsClosed() bool {
-	return s.closed.Load()
+	return s.closed.Load() || s.extend != nil && s.extend.IsClosed()
 }
 
 // IsPlainText returns true if plain text, e.g. Non TLS. Returns false otherwise.

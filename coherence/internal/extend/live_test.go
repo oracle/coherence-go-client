@@ -4,7 +4,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-package extend
+package extend_test
 
 import (
 	"bufio"
@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oracle/coherence-go-client/v2/coherence"
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 )
 
@@ -44,7 +45,7 @@ type composite struct {
 	ID     int64
 }
 
-func proofCodec(t *testing.T) *pof.Codec {
+func proofRegistry(t *testing.T) *pof.Registry {
 	t.Helper()
 	var r pof.Registry
 	check(t, pof.Register(&r, 10001, 0,
@@ -52,7 +53,7 @@ func proofCodec(t *testing.T) *pof.Codec {
 		func(r *pof.Reader) composite { return composite{pof.Read[string](r, 0), pof.Read[int64](r, 1)} }))
 	check(t, pof.RegisterPortable[Asset](&r, 8101, 1, pof.PortableField{Index: 0, Name: "Number"}, pof.PortableField{Index: 1, Name: "Name"}))
 	check(t, pof.RegisterPortable[parcel](&r, 8103, 2, pof.PortableField{Index: 0, Name: "Insured"}, pof.PortableField{Index: 1, Name: "Weight"}))
-	return pof.NewCodec(&r)
+	return &r
 }
 
 func check(t *testing.T, err error) {
@@ -67,13 +68,6 @@ func encoded(t *testing.T, v any) pof.RawValue {
 	raw, err := pof.Encode(v)
 	check(t, err)
 	return raw
-}
-
-func stringKey(t *testing.T, s string) Key {
-	t.Helper()
-	key, err := NewKey(nil, s)
-	check(t, err)
-	return key
 }
 
 func port(t *testing.T, exclude int) int {
@@ -161,43 +155,107 @@ func TestJavaCache(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	t.Cleanup(cancel)
 	addr, verify := startPeer(t, ctx, jar)
-	open := func() (*Session, *Cache) {
+	registry := proofRegistry(t)
+	open := func() *coherence.Session {
 		t.Helper()
-		session, err := Dial(ctx, addr)
+		session, err := coherence.NewSession(ctx, coherence.WithTransport(coherence.TransportExtend),
+			coherence.WithAddress(addr.String()), coherence.WithPlainText(), coherence.WithFormat("pof"), coherence.WithPOFRegistry(registry))
 		check(t, err)
 		t.Cleanup(session.Close)
-		cache, err := session.Ensure(ctx, "parcels")
-		check(t, err)
-		return session, cache
+		return session
 	}
-	s, c := open()
-	other, b := open()
-	alias, err := s.Ensure(ctx, "parcels")
+	s, other := open(), open()
+	if s.ID() == other.ID() || s.GetTransport() != coherence.TransportExtend || s.GetProtocolVersion() != -1 {
+		t.Fatal("unexpected session identity or transport")
+	}
+	wantCaps := coherence.SessionCapabilities{Transport: coherence.TransportExtend, MessagingVersion: 3, CacheServiceVersion: 1, NamedCacheVersion: 10, SingleEntry: true}
+	if got := s.Capabilities(); got != wantCaps {
+		t.Fatalf("negotiation: %+v", got)
+	}
+	c, err := coherence.GetNamedCache[string, pof.RawValue](s, "parcels")
+	check(t, err)
+	alias, err := coherence.GetNamedMap[string, pof.RawValue](s, "parcels")
 	check(t, err)
 	if alias != c {
 		t.Fatal("acquisition did not share the handle")
 	}
-	lookup := func(c *Cache, k Key, want bool) pof.RawValue {
+	if _, err = coherence.GetNamedMap[string, string](s, "parcels"); err == nil {
+		t.Fatal("conflicting value type")
+	}
+	if _, err = coherence.GetNamedCache[composite, pof.RawValue](s, "parcels"); err == nil {
+		t.Fatal("conflicting key type")
+	}
+	lookup := func(k string, want bool) *pof.RawValue {
 		t.Helper()
-		v, found, err := c.Lookup(ctx, k)
-		check(t, err)
+		v, found, e := c.Lookup(ctx, k)
+		check(t, e)
 		if found != want {
 			t.Fatalf("found %v, expected %v", found, want)
 		}
 		return v
 	}
-	missing, nullable, zero := stringKey(t, "missing"), stringKey(t, "nullable"), stringKey(t, "zero")
-	lookup(c, missing, false)
 	null := encoded(t, nil)
-	if !bytes.Equal(lookup(c, nullable, true).Bytes(), null.Bytes()) || !bytes.Equal(lookup(c, zero, true).Bytes(), encoded(t, int32(0)).Bytes()) {
-		t.Fatal("mapped null or zero changed")
+	if lookup("missing", false) != nil || !bytes.Equal(lookup("nullable", true).Bytes(), null.Bytes()) || !bytes.Equal(lookup("zero", true).Bytes(), encoded(t, int32(0)).Bytes()) {
+		t.Fatal("absent, mapped null or zero changed")
 	}
-	codec := proofCodec(t)
-	key, err := NewKey(codec, composite{"shipment", 9000000001})
+	present, err := alias.ContainsKey(ctx, "nullable")
 	check(t, err)
-	model := pof.NewSerializer[parcel](codec)
-	original := lookup(c, key, true).Bytes()
-	v, err := model.Deserialize(original)
+	if !present {
+		t.Fatal("mapped null treated as absent")
+	}
+	old, err := c.Put(ctx, "go-null", null)
+	check(t, err)
+	if old != nil {
+		t.Fatal("absent previous value")
+	}
+	old, err = c.Remove(ctx, "nullable")
+	check(t, err)
+	if old == nil || !bytes.Equal(old.Bytes(), null.Bytes()) {
+		t.Fatal("lost previous mapped null")
+	}
+
+	// Use another name on the same session without disturbing the first.
+	aux, err := coherence.GetNamedMap[string, int32](s, "counts")
+	check(t, err)
+	testOperations(t, ctx, s, aux)
+	b, err := coherence.GetNamedCache[string, int32](other, "parcels")
+	check(t, err)
+	if _, found, e := b.Lookup(ctx, "nullable"); e != nil || found {
+		t.Fatalf("second session after removal: %v, %v", found, e)
+	}
+	if value, e := b.GetOrDefault(ctx, "go-null", 42); e != nil || value != nil {
+		t.Fatalf("default over mapped null: %v, %v", value, e)
+	}
+	if value, e := b.GetOrDefault(ctx, "missing", 42); e != nil || value == nil || *value != 42 {
+		t.Fatalf("missing default: %v, %v", value, e)
+	}
+	b.Release()
+	releases := 0
+	c.AddLifecycleListener(coherence.NewMapLifecycleListener[string, pof.RawValue]().OnReleased(func(coherence.MapLifecycleEvent[string, pof.RawValue]) {
+		releases++
+	}))
+	alias.Release()
+	c.Release()
+	if releases != 1 {
+		t.Fatalf("local release callbacks: %d", releases)
+	}
+	if _, _, err = c.Lookup(ctx, "zero"); !errors.Is(err, coherence.ErrReleased) {
+		t.Fatalf("released handle: %v", err)
+	}
+
+	key := composite{"shipment", 9000000001}
+	raw, err := coherence.GetNamedMap[composite, pof.RawValue](other, "parcels")
+	check(t, err)
+	original, err := raw.Get(ctx, key)
+	check(t, err)
+	if original == nil {
+		t.Fatal("missing Java model")
+	}
+	raw.Release()
+	model := pof.NewSerializer[parcel](pof.NewCodec(registry))
+	typed, err := coherence.GetNamedCache[composite, parcel](s, "parcels")
+	check(t, err)
+	v, err := typed.Get(ctx, key)
 	check(t, err)
 	if v == nil || v.Name != "original" || v.Number != 9000000001 || !v.Insured || v.Weight != 12 ||
 		v.DataVersionFor(8101) != 5 || v.DataVersionFor(8102) != 5 || v.DataVersion() != 5 {
@@ -207,40 +265,51 @@ func TestJavaCache(t *testing.T) {
 	// three levels of this freshly created parcel. Preserve the actual bytes.
 	unchanged, err := model.Serialize(*v)
 	check(t, err)
-	if !bytes.Equal(unchanged, original) {
+	if !bytes.Equal(unchanged, original.Bytes()) {
 		t.Fatal("older reader changed untouched portable levels")
 	}
 	v.Name = "updated"
 	v.Weight = 29
 	data, err := model.Serialize(*v)
 	check(t, err)
-	updated, err := pof.NewRawValue(data)
+	previous, err := typed.Put(ctx, key, *v)
 	check(t, err)
-	check(t, c.Put(ctx, key, updated))
-	check(t, c.Put(ctx, stringKey(t, "go-null"), null))
-	check(t, c.Remove(ctx, nullable))
-	lookup(b, nullable, false)
-	check(t, alias.Release(ctx))
-	if _, _, err = c.Lookup(ctx, key); !errors.Is(err, ErrReleased) {
-		t.Fatalf("released handle: %v", err)
+	if previous == nil || previous.Name != "original" || previous.Weight != 12 {
+		t.Fatalf("previous parcel: %+v", previous)
 	}
-	replacement, err := s.Ensure(ctx, "parcels")
+	typed.Release()
+	replacement, err := coherence.GetNamedCache[composite, parcel](s, "parcels")
 	check(t, err)
-	if replacement == c {
+	if replacement == typed {
 		t.Fatal("released handle reused")
 	}
-	check(t, c.Release(ctx))
-	if !bytes.Equal(lookup(replacement, key, true).Bytes(), data) {
-		t.Fatal("release changed parcel")
+	typed.Release()
+	assertParcel := func(handle coherence.NamedMap[composite, parcel]) {
+		t.Helper()
+		current, e := handle.Get(ctx, key)
+		check(t, e)
+		if current == nil {
+			t.Fatal("lost parcel")
+		}
+		got, e := model.Serialize(*current)
+		check(t, e)
+		if !bytes.Equal(got, data) {
+			t.Fatal("release changed parcel")
+		}
 	}
+	assertParcel(replacement)
 	s.Close()
-	if _, _, err = replacement.Lookup(ctx, key); !errors.Is(err, net.ErrClosed) {
+	if _, _, err = replacement.Lookup(ctx, key); !errors.Is(err, coherence.ErrClosed) || s.Capabilities().SingleEntry {
 		t.Fatalf("closed session: %v", err)
 	}
-	check(t, b.Put(ctx, stringKey(t, "written"), encoded(t, "survived")))
-	if !bytes.Equal(lookup(b, key, true).Bytes(), data) {
-		t.Fatal("second session lost parcel")
-	}
+	writer, err := coherence.GetNamedMap[string, string](other, "parcels")
+	check(t, err)
+	_, err = writer.Put(ctx, "written", "survived")
+	check(t, err)
+	writer.Release()
+	reader, err := coherence.GetNamedMap[composite, parcel](other, "parcels")
+	check(t, err)
+	assertParcel(reader)
 	want := "updated"
 	if peer := os.Getenv("EXTEND_DOTNET_PEER"); peer != "" {
 		cmd := exec.CommandContext(ctx, "dotnet", peer, strconv.Itoa(int(addr.Port())))
@@ -248,7 +317,7 @@ func TestJavaCache(t *testing.T) {
 			t.Fatalf("classic .NET exchange: %v\n%s", err, out)
 		}
 		want = "classic"
-		after, err := model.Deserialize(lookup(b, key, true).Bytes())
+		after, err := reader.Get(ctx, key)
 		check(t, err)
 		if after == nil || after.Name != want || after.Weight != 29 || !after.Insured {
 			t.Fatalf("classic edit not visible to Go: %+v", after)
@@ -258,4 +327,56 @@ func TestJavaCache(t *testing.T) {
 	other.Close()
 	verify(want)
 	t.Log("CE 26.10 Java peer verified final storage and unread portable fields")
+}
+
+func testOperations(t *testing.T, ctx context.Context, s *coherence.Session, c coherence.NamedMap[string, int32]) {
+	t.Helper()
+	if c.GetSession() != s || c.Name() != "counts" {
+		t.Fatal("wrong handle")
+	}
+	for _, err := range []error{c.Destroy(ctx), c.Clear(ctx), c.Truncate(ctx), c.AddListener(ctx, coherence.NewMapListener[string, int32]()), c.PutAll(ctx, map[string]int32{"k": 1})} {
+		if !errors.Is(err, coherence.ErrUnsupportedOperation) {
+			t.Fatalf("expected unsupported operation, got %v", err)
+		}
+	}
+	if row, ok := <-c.GetAll(ctx, []string{"k"}); !ok || !errors.Is(row.Err, coherence.ErrUnsupportedOperation) {
+		t.Fatal("unsupported bulk read")
+	}
+	if row, ok := <-c.InvokeAll(ctx, []string{"k"}, nil); !ok || !errors.Is(row.Err, coherence.ErrUnsupportedOperation) {
+		t.Fatal("unsupported processor invocation")
+	}
+	alias, err := coherence.GetNamedCache[string, int32](s, c.Name())
+	check(t, err)
+	if alias != c {
+		t.Fatal("cache did not share map")
+	}
+	if _, err = alias.PutWithExpiry(ctx, "k", 1, time.Second); !errors.Is(err, coherence.ErrUnsupportedOperation) {
+		t.Fatalf("expiry: %v", err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err = c.Put(cancelled, "k", 1); !errors.Is(err, context.Canceled) || errors.Is(err, coherence.ErrUncertainMutation) {
+		t.Fatalf("cancellation: %v", err)
+	}
+	old, err := c.Put(ctx, "k", 0)
+	check(t, err)
+	if old != nil {
+		t.Fatal("unsupported or canceled operation wrote a value")
+	}
+	old, err = c.Put(ctx, "k", 73)
+	check(t, err)
+	if old == nil || *old != 0 {
+		t.Fatal("missing previous zero")
+	}
+	old, err = c.Remove(ctx, "k")
+	check(t, err)
+	if old == nil || *old != 73 {
+		t.Fatal("missing removed value")
+	}
+	old, err = c.Remove(ctx, "k")
+	check(t, err)
+	if old != nil {
+		t.Fatal("expected missing old value")
+	}
+	t.Log("public Extend session verified previous values, cancellation and unsupported operations")
 }

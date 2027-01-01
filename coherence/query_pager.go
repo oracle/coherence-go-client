@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -89,6 +89,9 @@ func newPager[K comparable, V, T any](m NamedMap[K, V], f filters.Filter, size i
 		f = filters.Always()
 	}
 	s := m.getBaseClient().session
+	if s.GetTransport() == TransportExtend {
+		return nil, ErrUnsupportedOperation
+	}
 	condition, err := s.freezePredicate(f)
 	if err != nil {
 		return nil, err

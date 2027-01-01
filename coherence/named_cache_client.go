@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
+	"github.com/oracle/coherence-go-client/v2/coherence/processors"
 	"time"
 )
 
@@ -26,6 +27,15 @@ func (nc *NamedCacheClient[K, V]) getBaseClient() *baseClient[K, V] { // nolint
 	return nc.baseClient
 }
 
+// InvokeAll preserves an explicit delegate and rejects the legacy method
+// on session handles. See the typed package function [InvokeAll].
+func (nc *NamedCacheClient[K, V]) InvokeAll(ctx context.Context, selection any, proc processors.Processor) <-chan *StreamedValue[V] {
+	if nc.NamedCache != nil {
+		return nc.NamedCache.InvokeAll(ctx, selection, proc)
+	}
+	return failedStream(&StreamedValue[V]{Err: ErrUnsupportedOperation})
+}
+
 // GetCacheName returns the cache name of the [NamedCache].
 func (nc *NamedCacheClient[K, V]) GetCacheName() string {
 	return nc.name
@@ -34,7 +44,7 @@ func (nc *NamedCacheClient[K, V]) GetCacheName() string {
 // AddLifecycleListener Adds a [MapLifecycleListener] that will receive events (truncated or released) that occur
 // against the [NamedCache].
 func (nc *NamedCacheClient[K, V]) AddLifecycleListener(listener MapLifecycleListener[K, V]) {
-	if nc.getBaseClient().getProtocolVersion() > 0 {
+	if nc.extend != nil || nc.getBaseClient().getProtocolVersion() > 0 {
 		nc.getBaseClient().addLifecycleListener(listener)
 	} else {
 		registerLifecycleListener(nc.getBaseClient(), listener)
@@ -129,6 +139,10 @@ func (nc *NamedCacheClient[K, V]) Destroy(ctx context.Context) error {
 // resources. To access the [NamedCache], you must get a new instance.
 func (nc *NamedCacheClient[K, V]) Release() {
 	s := nc.session
+	if nc.extend != nil {
+		nc.releaseExtend()
+		return
+	}
 	nc.listeners.set.recovery.interrupt()
 
 	// protect updates to maps
@@ -447,7 +461,7 @@ func (nc *NamedCacheClient[K, V]) Remove(ctx context.Context, key K) (*V, error)
 
 // RemoveLifecycleListener removes the lifecycle listener that was previously registered to receive events.
 func (nc *NamedCacheClient[K, V]) RemoveLifecycleListener(listener MapLifecycleListener[K, V]) {
-	if nc.getBaseClient().getProtocolVersion() > 0 {
+	if nc.extend != nil || nc.getBaseClient().getProtocolVersion() > 0 {
 		nc.getBaseClient().removeLifecycleListener(listener)
 	} else {
 		unregisterLifecycleListener[K, V](nc.getBaseClient(), listener)
@@ -557,6 +571,9 @@ func (nc *NamedCacheClient[K, V]) IsReady(ctx context.Context) (bool, error) {
 // GetNearCacheStats returns the [CacheStats] for a near cache for a [NamedMap].
 // If no near cache is defined, nil is returned.
 func (nc *NamedCacheClient[K, V]) GetNearCacheStats() CacheStats {
+	if nc.extend != nil {
+		return nil
+	}
 	return nc.getBaseClient().nearCache
 }
 

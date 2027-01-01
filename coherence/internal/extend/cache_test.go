@@ -19,6 +19,27 @@ import (
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 )
 
+func check(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func encoded(t *testing.T, v any) pof.RawValue {
+	t.Helper()
+	raw, err := pof.Encode(v)
+	check(t, err)
+	return raw
+}
+
+func stringKey(t *testing.T, s string) []byte {
+	t.Helper()
+	key, err := pof.NewKeySerializer[string](nil).Serialize(s)
+	check(t, err)
+	return key
+}
+
 func pipeCache(t *testing.T) (*Cache, *Session) {
 	t.Helper()
 	local, remote := net.Pipe()
@@ -103,14 +124,14 @@ func TestNoDispatchBeforeAdmission(t *testing.T) {
 	c, peer := pipeCache(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	k, v := stringKey(t, "k"), encoded(t, "v")
-	if err := c.Put(ctx, k, v); !errors.Is(err, context.Canceled) || errors.Is(err, ErrUncertain) {
+	k, v := stringKey(t, "k"), encoded(t, "v").Bytes()
+	if _, err := c.Put(ctx, k, v); !errors.Is(err, context.Canceled) || errors.Is(err, ErrUncertain) {
 		t.Fatalf("canceled before dispatch: %v", err)
 	}
-	if err := c.Remove(t.Context(), Key{}); err == nil || errors.Is(err, ErrUncertain) {
+	if _, err := c.Remove(t.Context(), nil); err == nil || errors.Is(err, ErrUncertain) {
 		t.Fatalf("missing key: %v", err)
 	}
-	if err := c.Put(t.Context(), k, pof.RawValue{}); err == nil || errors.Is(err, ErrUncertain) {
+	if _, err := c.Put(t.Context(), k, nil); err == nil || errors.Is(err, ErrUncertain) {
 		t.Fatalf("missing value: %v", err)
 	}
 	// The first bytes reaching the peer must belong to this read.
@@ -133,9 +154,9 @@ func TestUncertainWrite(t *testing.T) {
 			c, peer := pipeCache(t)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			k, v := stringKey(t, "k"), encoded(t, "v")
+			k, v := stringKey(t, "k"), encoded(t, "v").Bytes()
 			done := make(chan error, 1)
-			go func() { done <- c.Put(ctx, k, v) }()
+			go func() { _, err := c.Put(ctx, k, v); done <- err }()
 			if scenario == "partial send" {
 				// Consume only the length byte. The peer closes mid-write.
 				_, err := io.ReadFull(peer.conn, make([]byte, 1))
@@ -160,7 +181,7 @@ func TestUncertainWrite(t *testing.T) {
 			if !errors.Is(err, ErrUncertain) || (scenario == "cancel" && !errors.Is(err, context.Canceled)) {
 				t.Fatalf("expected uncertain mutation, got %v", err)
 			}
-			if err := c.Remove(t.Context(), k); !errors.Is(err, net.ErrClosed) {
+			if _, err := c.Remove(t.Context(), k); !errors.Is(err, net.ErrClosed) {
 				t.Fatalf("unexpected reuse after failure: %v", err)
 			}
 			if scenario != "partial send" && scenario != "lost reply" {
@@ -181,7 +202,7 @@ func TestCancelQueuedWrite(t *testing.T) {
 	expectRequest(t, peer, "07150a004201")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
-	if err := c.Remove(ctx, k); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUncertain) {
+	if _, err := c.Remove(ctx, k); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUncertain) {
 		t.Fatalf("queued write: %v", err)
 	}
 	respond(t, peer, wireBytes(t, "07000a004201035b00"))

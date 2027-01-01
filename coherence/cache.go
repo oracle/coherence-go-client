@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -122,9 +122,9 @@ type NamedMap[K comparable, V any] interface {
 	// or if there is no mapping, it will return the specified default.
 	GetOrDefault(ctx context.Context, key K, def V) (*V, error)
 
-	// InvokeAll invokes the specified processor against the entries matching the specified keys or filter.  If no
-	// keys or filter are specified, then the function will be run against all entries.
-	// Functions are invoked atomically against a specific entry as the function may mutate the entry.
+	// InvokeAll is a legacy method. Session handles return [ErrUnsupportedOperation].
+	// On gRPC use the typed package functions [InvokeAll], [InvokeAllKeys]
+	// or [InvokeAllFilter] with an explicit result type and selection.
 	InvokeAll(ctx context.Context, keysOrFilter any, proc processors.Processor) <-chan *StreamedValue[V]
 
 	// KeySetFilter returns a channel from which keys of the entries that satisfy the filter can be obtained.

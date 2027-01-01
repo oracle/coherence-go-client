@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -40,6 +40,9 @@ func (s *Session) messagingContext(ctx context.Context) (context.Context, contex
 // The caller holds the corresponding service gate. Each new subchannel gets
 // its own manager. A request built with an old proxy ID stays on that manager.
 func (s *Session) openMessaging(ctx context.Context, protocol V1ProxyProtocol) (*streamManagerV1, error) {
+	if s.GetTransport() == TransportExtend {
+		return nil, ErrUnsupportedOperation
+	}
 	if s.sessOpts.Format == "pof" && !s.sessOpts.POFMessaging {
 		return nil, errPOFMessaging
 	}

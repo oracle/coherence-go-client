@@ -13,6 +13,7 @@ import (
 	"github.com/oracle/coherence-go-client/v2/coherence/aggregators"
 	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
+	"github.com/oracle/coherence-go-client/v2/coherence/internal/extend"
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 	"github.com/oracle/coherence-go-client/v2/coherence/processors"
 	"github.com/oracle/coherence-go-client/v2/internal/controls"
@@ -108,9 +109,10 @@ type InvalidationStrategyType int
 // baseClient is a struct that is used for both NamedMap and NamedCache
 type baseClient[K comparable, V any] struct {
 	session           *Session
-	name              string                     // Name of the NamedMap or NamedCache
-	sessionOpts       *SessionOptions            // Options for the sessions
-	cacheOpts         *CacheOptions              // Options for the cache or map
+	name              string          // Name of the NamedMap or NamedCache
+	sessionOpts       *SessionOptions // Options for the sessions
+	cacheOpts         *CacheOptions   // Options for the cache or map
+	extend            *extend.Cache
 	client            pb.NamedCacheServiceClient // original v0 client
 	format            string
 	keySerializer     Serializer[K]
@@ -383,7 +385,7 @@ func executeContainsKey[K comparable, V any](ctx context.Context, bc *baseClient
 	generation := bc.nearGeneration()
 	var (
 		result    *wrapperspb.BoolValue
-		err       = bc.ensureClientConnectionContext(newCtx)
+		err       = bc.ensureEntryConnection(newCtx)
 		binKey    []byte
 		nearCache = bc.nearCache
 	)
@@ -411,6 +413,10 @@ func executeContainsKey[K comparable, V any](ctx context.Context, bc *baseClient
 		return false, err
 	}
 
+	if bc.extend != nil {
+		entry, err := bc.getRemote(newCtx, binKey)
+		return entry.Present, err
+	}
 	if bc.session.GetProtocolVersion() > 0 {
 		return bc.session.v1StreamManagerCache.containsKey(newCtx, bc.name, binKey)
 	}
@@ -552,7 +558,7 @@ func executeLookup[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 	generation := bc.nearGeneration()
 	var (
 		binKey    []byte
-		err       = bc.ensureClientConnectionContext(newCtx)
+		err       = bc.ensureEntryConnection(newCtx)
 		nearCache = bc.nearCache
 	)
 
@@ -612,9 +618,22 @@ func executeLookup[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 	return nil, false, nil
 }
 
-func (bc *baseClient[K, V]) getRemote(ctx context.Context, key []byte) (*pb.OptionalValue, error) {
+// entryValue keeps absence independent of an encoded null on every wire.
+type entryValue struct {
+	Value   []byte
+	Present bool
+}
+
+func (bc *baseClient[K, V]) getRemote(ctx context.Context, key []byte) (entryValue, error) {
 	var result *pb.OptionalValue
 	var err error
+	if bc.extend != nil {
+		value, present, e := bc.extend.Lookup(ctx, key)
+		if cause := context.Cause(ctx); cause != nil {
+			return entryValue{}, cause
+		}
+		return entryValue{Value: value, Present: present}, extendError(e)
+	}
 	if bc.getProtocolVersion() > 0 {
 		var value *[]byte
 		value, err = bc.session.v1StreamManagerCache.get(ctx, bc.name, key)
@@ -623,15 +642,15 @@ func (bc *baseClient[K, V]) getRemote(ctx context.Context, key []byte) (*pb.Opti
 		result, err = bc.client.Get(ctx, &pb.GetRequest{Key: key, Cache: bc.name, Format: bc.format, Scope: bc.sessionOpts.Scope})
 	}
 	if cause := context.Cause(ctx); cause != nil {
-		return nil, cause
+		return entryValue{}, cause
 	}
 	if err != nil {
-		return nil, err
+		return entryValue{}, err
 	}
 	if result == nil || result.Present && len(result.Value) == 0 {
-		return nil, errors.New("missing value in Get response")
+		return entryValue{}, errors.New("missing value in Get response")
 	}
-	return result, nil
+	return entryValue{Value: result.Value, Present: result.Present}, nil
 }
 
 // A serializer can reject a key or control object before a streaming RPC
@@ -781,6 +800,9 @@ func makeStreamedEntry[K comparable, V any](key *K, value *V, err error) *Stream
 }
 
 func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClient[K, V], keys []K, filter filters.Filter, aggr aggregators.Aggregator[R]) (*R, error) {
+	if bc.extend != nil {
+		return nil, ErrUnsupportedOperation
+	}
 	if controls.Missing(aggr) {
 		return nil, fmt.Errorf("aggregation requires an aggregator")
 	}
@@ -1240,7 +1262,7 @@ func executePutWithExpiry[K comparable, V any](ctx context.Context, bc *baseClie
 	var (
 		binKey    []byte
 		binValue  []byte
-		err       = bc.ensureClientConnectionContext(newCtx)
+		err       = bc.ensureEntryConnection(newCtx)
 		zeroValue *V
 	)
 
@@ -1253,6 +1275,9 @@ func executePutWithExpiry[K comparable, V any](ctx context.Context, bc *baseClie
 		return zeroValue, err
 	}
 
+	if bc.extend != nil && ttl != 0 {
+		return nil, ErrUnsupportedOperation
+	}
 	binKey, err = bc.keySerializer.Serialize(key)
 	if err != nil {
 		return zeroValue, err
@@ -1269,19 +1294,30 @@ func executePutWithExpiry[K comparable, V any](ctx context.Context, bc *baseClie
 		return nil, err
 	}
 
-	return bc.valueSerializer.Deserialize(result.Value)
+	return bc.valueSerializer.Deserialize(result)
 }
 
 // putFrame dispatches one prepared Put. Callers own validation and near fences.
-func (bc *baseClient[K, V]) putFrame(ctx context.Context, key, value []byte, ttl time.Duration) (*wrapperspb.BytesValue, error) {
+func (bc *baseClient[K, V]) putFrame(ctx context.Context, key, value []byte, ttl time.Duration) ([]byte, error) {
+	if bc.extend != nil {
+		if ttl != 0 {
+			return nil, ErrUnsupportedOperation
+		}
+		prev, err := bc.extend.Put(ctx, key, value)
+		return prev, extendError(err)
+	}
 	if bc.session.GetProtocolVersion() > 0 {
 		prev, err := bc.session.v1StreamManagerCache.put(ctx, bc.name, key, value, ttl)
 		if err != nil {
 			return nil, err
 		}
-		return ensureBytesValue(prev), nil
+		return ensureBytesValue(prev).Value, nil
 	}
-	return bc.client.Put(ctx, &pb.PutRequest{Key: key, Value: value, Cache: bc.name, Format: bc.format, Ttl: ttl.Milliseconds(), Scope: bc.sessionOpts.Scope})
+	prev, err := bc.client.Put(ctx, &pb.PutRequest{Key: key, Value: value, Cache: bc.name, Format: bc.format, Ttl: ttl.Milliseconds(), Scope: bc.sessionOpts.Scope})
+	if err != nil {
+		return nil, err
+	}
+	return prev.GetValue(), nil
 }
 
 func ensureBytesValue(result *[]byte) *wrapperspb.BytesValue {
@@ -1312,12 +1348,10 @@ func executeRemove[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 		defer cancel()
 	}
 	var (
-		err         = bc.ensureClientConnectionContext(newCtx)
-		oldValue    *wrapperspb.BytesValue
-		bytesResult *[]byte
-		binKey      []byte
-		zeroValue   *V
-		nearCache   = bc.nearCache
+		err       = bc.ensureEntryConnection(newCtx)
+		binKey    []byte
+		zeroValue *V
+		nearCache = bc.nearCache
 	)
 	if err != nil {
 		return zeroValue, err
@@ -1329,26 +1363,35 @@ func executeRemove[K comparable, V any](ctx context.Context, bc *baseClient[K, V
 	}
 
 	defer bc.session.fenceNear(bc.name, binKey)()
-	if bc.session.GetProtocolVersion() > 0 {
-		bytesResult, err = bc.session.v1StreamManagerCache.remove(newCtx, bc.name, binKey)
-		if err != nil {
-			return zeroValue, err
-		}
-		oldValue = ensureBytesValue(bytesResult)
-	} else {
-		removeRequest := pb.RemoveRequest{Key: binKey, Cache: bc.name, Format: bc.format, Scope: bc.sessionOpts.Scope}
-
-		oldValue, err = bc.client.Remove(newCtx, &removeRequest)
-		if err != nil {
-			return zeroValue, err
-		}
+	oldValue, err := bc.removeFrame(newCtx, binKey)
+	if err != nil {
+		return nil, err
 	}
 
 	if bc.session.GetProtocolVersion() == 0 && nearCache != nil && !nearCache.invalidates() {
 		nearCache.evict(key)
 	}
 
-	return bc.valueSerializer.Deserialize(oldValue.Value)
+	return bc.valueSerializer.Deserialize(oldValue)
+}
+
+func (bc *baseClient[K, V]) removeFrame(ctx context.Context, key []byte) ([]byte, error) {
+	if bc.extend != nil {
+		prev, err := bc.extend.Remove(ctx, key)
+		return prev, extendError(err)
+	}
+	if bc.session.GetProtocolVersion() > 0 {
+		prev, err := bc.session.v1StreamManagerCache.remove(ctx, bc.name, key)
+		if err != nil {
+			return nil, err
+		}
+		return ensureBytesValue(prev).Value, nil
+	}
+	prev, err := bc.client.Remove(ctx, &pb.RemoveRequest{Key: key, Cache: bc.name, Format: bc.format, Scope: bc.sessionOpts.Scope})
+	if err != nil {
+		return nil, err
+	}
+	return prev.GetValue(), nil
 }
 
 // executeRemoveMapping executes the RemoveMapping operation against a baseClient.
@@ -1595,6 +1638,21 @@ func (bc *baseClient[K, V]) generateMapEvent(client interface{}, eventResponse *
 	if namedMap, ok := client.(NamedMap[K, V]); ok {
 		bc.dispatchMapEvent(newMapEventV1(namedMap, eventResponse), eventResponse.FilterIds)
 	}
+}
+
+// Only the single-entry operations may enter the native adapter. Other
+// operations use ensureClientConnectionContext, which requires gRPC.
+func (bc *baseClient[K, V]) ensureEntryConnection(ctx context.Context) error {
+	if bc.extend == nil {
+		return bc.ensureClientConnectionContext(ctx)
+	}
+	if bc.released.Load() {
+		return ErrReleased
+	}
+	if bc.session.IsClosed() {
+		return ErrClosed
+	}
+	return context.Cause(ctx)
 }
 
 // ensureClientConnection ensures the connection is established and

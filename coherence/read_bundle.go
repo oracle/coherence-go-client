@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -39,6 +39,9 @@ type ReadBundler[K comparable, V any] struct {
 func NewReadBundler[K comparable, V any](source NamedMap[K, V], size int, delay time.Duration) (*ReadBundler[K, V], error) {
 	if source == nil || size <= 0 || delay <= 0 {
 		return nil, errors.New("read bundler requires a source, positive size and positive delay")
+	}
+	if source.getBaseClient().extend != nil {
+		return nil, ErrUnsupportedOperation
 	}
 	life, stop := context.WithCancelCause(context.Background())
 	return &ReadBundler[K, V]{bc: source.getBaseClient(), size: size, delay: delay, life: life, stop: stop}, nil

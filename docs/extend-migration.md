@@ -1,7 +1,8 @@
 # Moving cache workloads from Extend to Go
 
 Choose the guarantee your application needs before replacing an Extend
-handle. Go connects over gRPC. A familiar method name alone does not
+handle. This guide covers gRPC, the Go default. See [session transport](session-transport.md)
+for the experimental native Extend subset. A familiar method name alone does not
 establish the same event, consistency or lifetime guarantees.
 
 ## Query order and ranking
