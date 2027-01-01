@@ -58,10 +58,7 @@ func (s *Session) IsClosed() bool {
 	}
 }
 
-// Versions returns the single negotiated profile after a successful Dial.
-func (s *Session) Versions() (int32, int32, int32) {
-	return messaging, service, namedCache
-}
+func (s *Session) cacheVersion() int64 { return int64(s.profile.NamedCache) }
 
 type Cache struct {
 	session   *Session
@@ -93,8 +90,12 @@ func (s *Session) open(ctx context.Context, cfg Config, redirected bool) error {
 	if err != nil {
 		return err
 	}
-	if _, err = s.exchange(ctx, m, 0, 0, messaging, nil, false); err != nil {
+	open, err := s.exchange(ctx, m, 0, 0, messaging, nil, false)
+	if err != nil {
 		return fmt.Errorf("open connection: %w", err)
+	}
+	if cfg.topics && open.cacheVersion != 0 {
+		return fmt.Errorf("unexpected cache negotiation on topic connection: %w", errWire)
 	}
 	s.next++
 	m = request(0, openChannel, messaging, s.next)
@@ -117,6 +118,13 @@ func (s *Session) open(ctx context.Context, cfg Config, redirected bool) error {
 			err = errors.Join(errCacheServiceUnavailable, err)
 		}
 		return fmt.Errorf("open %s: %w", protocol, err)
+	}
+	if !s.ns && !cfg.topics {
+		s.profile.Messaging, s.profile.Service = messaging, service
+		s.profile.NamedCache = namedCacheCurrent
+		if open.cacheVersion != 0 {
+			s.profile.NamedCache = open.cacheVersion
+		}
 	}
 	s.serviceID = r.channel
 	return nil
@@ -359,7 +367,7 @@ func (c *Cache) callTTL(ctx context.Context, op int64, k, v []byte, ttl int64) (
 		return reply{}, errors.New("missing POF value")
 	}
 	s.next++
-	m := request(c.id, op, namedCache, s.next)
+	m := request(c.id, op, s.cacheVersion(), s.next)
 	var expected []byte
 	if op == getAll {
 		expected = k
@@ -382,5 +390,5 @@ func (c *Cache) callTTL(ctx context.Context, op int64, k, v []byte, ttl int64) (
 			m.ints(2, pofTrue) // Remove.ReturnRequired
 		}
 	}
-	return s.exchange(ctx, m, c.id, 0, namedCache, expected, op != getAll)
+	return s.exchange(ctx, m, c.id, 0, s.cacheVersion(), expected, op != getAll)
 }

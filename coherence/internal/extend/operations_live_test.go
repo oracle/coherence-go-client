@@ -150,7 +150,7 @@ func testNativeOperations(t *testing.T, ctx context.Context, s, observer *cohere
 	if empty, e := c.IsEmpty(ctx); e != nil || !empty {
 		t.Fatalf("empty %v %v", empty, e)
 	}
-	if _, e := c.IsReady(ctx); !errors.Is(e, coherence.ErrUnsupportedOperation) {
+	if ready, e := c.IsReady(ctx); e != nil || !ready {
 		t.Fatalf("v11 readiness: %v", e)
 	}
 	if _, e := coherence.NewEntryPager(c, nil, 10); !errors.Is(e, coherence.ErrUnsupportedOperation) {

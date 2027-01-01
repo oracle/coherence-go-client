@@ -126,8 +126,8 @@ func TestTopicServiceIsolation(t *testing.T) {
 			expectRequest(t, peer, "000d03004204014107")
 			respond(t, peer, wireBytes(t, "000e04004204034107"))
 			if missing == "Topic" {
-				expectRequest(t, peer, "07010a004205")
-				respond(t, peer, wireBytes(t, "07000a00420503412a"))
+				expectRequest(t, peer, "07010b004205")
+				respond(t, peer, wireBytes(t, "07000b00420503412a"))
 			} else {
 				expectRequest(t, peer, "020101004205")
 				respond(t, peer, wireBytes(t, "020001004205034103"))

@@ -48,6 +48,7 @@ func pipeCache(t *testing.T) (*Cache, *Session) {
 	t.Cleanup(peer.Close)
 	check(t, remote.SetDeadline(time.Now().Add(5*time.Second)))
 	client.serviceID = 2
+	client.profile = Profile{Messaging: messaging, Service: service, NamedCache: namedCacheMin}
 	c := &Cache{session: client, name: "parcels", id: 7}
 	client.caches[c.name] = c
 	return c, peer

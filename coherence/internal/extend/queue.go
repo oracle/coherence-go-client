@@ -113,9 +113,9 @@ func (q *Queue) call(ctx context.Context, op operation, decode func(reply) error
 	defer s.unlock()
 	ch := w.cache.id
 	s.next++
-	m := op.request(ch, s.next, nil)
+	m := op.request(ch, s.cacheVersion(), s.next, nil)
 	return w.send(ctx, m, op.mutation, func(b []byte) error {
-		r, err := op.decode(b, ch, 0, s.next)
+		r, err := op.decode(b, ch, 0, s.cacheVersion(), s.next)
 		if err != nil {
 			return err
 		}

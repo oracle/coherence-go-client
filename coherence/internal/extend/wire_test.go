@@ -79,7 +79,7 @@ func TestJavaResponses(t *testing.T) {
 				key = stringKey(t, tc.key)
 			}
 			parse := func(b []byte) (reply, error) {
-				return decode(b, cache, 0, namedCache, tc.id, key)
+				return decode(b, cache, 0, namedCacheMin, tc.id, key)
 			}
 			got, err := parse(body)
 			check(t, err)
@@ -117,12 +117,12 @@ func TestRejectMismatchedReply(t *testing.T) {
 		"missing binary":       header + "5b014c04154e016b6440",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := decode(wireBytes(t, body), 7, 0, namedCache, 1, key); !errors.Is(err, errWire) {
+			if _, err := decode(wireBytes(t, body), 7, 0, namedCacheMin, 1, key); !errors.Is(err, errWire) {
 				t.Fatalf("unexpected error %v", err)
 			}
 		})
 	}
-	if _, err := decode(wireBytes(t, "07000a0042010161036440"), 7, 0, namedCache, 1, key); !errors.Is(err, errRejected) {
+	if _, err := decode(wireBytes(t, "07000a0042010161036440"), 7, 0, namedCacheMin, 1, key); !errors.Is(err, errRejected) {
 		t.Fatalf("failure was not propagated: %v", err)
 	}
 }

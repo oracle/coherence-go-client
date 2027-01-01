@@ -45,14 +45,14 @@ func TestRoutingIdentity(t *testing.T) {
 	}
 	op, err := h.selection(getAll, [][]byte{key, other}, nil, nil)
 	check(t, err)
-	m := request(7, 0, namedCache, 1)
+	m := request(7, 0, namedCacheMin, 1)
 	m.ints(3, pofMap, 2)
 	m.binary(a)
 	m.binary(encoded(t, nil).Bytes())
 	m.binary(other)
 	m.binary(encoded(t, int64(0)).Bytes())
 	m.ints(-1)
-	got, err := op.decode(m, 7, 0, 1)
+	got, err := op.decode(m, 7, 0, namedCacheMin, 1)
 	check(t, err)
 	if len(got.rows) != 2 || !bytes.Equal(got.rows[0].Key, key) || !bytes.Equal(got.rows[1].Key, other) {
 		t.Fatal("key identity")
@@ -69,14 +69,14 @@ func TestBulkResponseIntegrity(t *testing.T) {
 			for _, code := range []int64{getAll, invokeKeys} {
 				op, e := h.selection(code, [][]byte{k}, nil, object(16))
 				check(t, e)
-				m := request(7, 0, namedCache, 1)
+				m := request(7, 0, namedCacheMin, 1)
 				m.ints(3, pofMap, int64(len(keys)))
 				for _, key := range keys {
 					m.binary(key)
 					m.binary(encoded(t, nil).Bytes())
 				}
 				m.ints(-1)
-				if rows, e := op.decode(m, 7, 0, 1); !errors.Is(e, errWire) || len(rows.rows) != 0 {
+				if rows, e := op.decode(m, 7, 0, namedCacheMin, 1); !errors.Is(e, errWire) || len(rows.rows) != 0 {
 					t.Fatalf("accepted op %d: %v", code, e)
 				}
 			}
@@ -86,7 +86,7 @@ func TestBulkResponseIntegrity(t *testing.T) {
 
 func fragment(t *testing.T, code, id int64, key string, cookie []byte) message {
 	t.Helper()
-	m := request(7, partial, namedCache, id)
+	m := request(7, partial, namedCacheMin, id)
 	if code == query {
 		m.ints(2, entrySetFormat, 5)
 	} else {
@@ -136,7 +136,7 @@ func TestPartialTraversal(t *testing.T) {
 			}()
 			first, e := peer.readFrame()
 			check(t, e)
-			want := request(7, tc.code, namedCache, 1)
+			want := request(7, tc.code, namedCacheMin, 1)
 			want = append(want, op.fields...)
 			if !bytes.Equal(first, packed(want, -1)) {
 				t.Fatal("first request")
@@ -147,7 +147,7 @@ func TestPartialTraversal(t *testing.T) {
 			default:
 				second, e := peer.readFrame()
 				check(t, e)
-				want = request(7, tc.code, namedCache, 2)
+				want = request(7, tc.code, namedCacheMin, 2)
 				want = append(want, op.fields...)
 				want.ints(3)
 				want.binary(cookie)
@@ -157,7 +157,7 @@ func TestPartialTraversal(t *testing.T) {
 				}
 				switch tc.name {
 				case "failure":
-					m := request(7, partial, namedCache, 2)
+					m := request(7, partial, namedCacheMin, 2)
 					m.ints(1, pofTrue, 3, pofNull)
 					respond(t, peer, m)
 				case "duplicate":
@@ -195,12 +195,12 @@ func TestPartialEnvelope(t *testing.T) {
 		return o
 	}
 	for i := range frame {
-		if _, e := op().decode(frame[:i], 7, partial, 1); e == nil {
+		if _, e := op().decode(frame[:i], 7, partial, namedCacheMin, 1); e == nil {
 			t.Fatalf("accepted prefix %d", i)
 		}
 	}
 	for _, bad := range [][]byte{append(bytes.Clone(frame), 0), packed(fragment(t, query, 1, "a", make([]byte, maxCookie+1)), -1), append(bytes.Clone(frame[:len(frame)-5]), 7, 0x64, 8, 0x61, 0x40)} {
-		if _, e := op().decode(bad, 7, partial, 1); e == nil {
+		if _, e := op().decode(bad, 7, partial, namedCacheMin, 1); e == nil {
 			t.Fatal("accepted malformed partial")
 		}
 	}
@@ -213,7 +213,7 @@ func TestPartialEnvelope(t *testing.T) {
 				o.traversal.cookies[string(rune(i))] = struct{}{}
 			}
 		}
-		if _, e := o.decode(packed(fragment(t, query, 1, "a", []byte("cookie")), -1), 7, partial, 1); !errors.Is(e, errWire) {
+		if _, e := o.decode(packed(fragment(t, query, 1, "a", []byte("cookie")), -1), 7, partial, namedCacheMin, 1); !errors.Is(e, errWire) {
 			t.Fatal(test)
 		}
 	}

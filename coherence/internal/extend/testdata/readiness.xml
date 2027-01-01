@@ -1,0 +1,41 @@
+<?xml version="1.0"?>
+<!--
+    Copyright (c) 2027 Oracle and/or its affiliates.
+    Licensed under the Universal Permissive License v 1.0 as shown at
+    https://oss.oracle.com/licenses/upl.
+-->
+<cache-config xmlns="http://xmlns.oracle.com/coherence/coherence-cache-config">
+  <caching-scheme-mapping>
+    <cache-mapping><cache-name>available</cache-name><scheme-name>data</scheme-name></cache-mapping>
+    <cache-mapping><cache-name>no-storage</cache-name><scheme-name>empty</scheme-name></cache-mapping>
+  </caching-scheme-mapping>
+  <caching-schemes>
+    <distributed-scheme>
+      <scheme-name>data</scheme-name>
+      <service-name>ReadyData</service-name>
+      <serializer>pof</serializer>
+      <backing-map-scheme><local-scheme/></backing-map-scheme>
+    </distributed-scheme>
+    <distributed-scheme>
+      <scheme-name>empty</scheme-name>
+      <service-name>NoStorage</service-name>
+      <serializer>pof</serializer>
+      <local-storage>false</local-storage>
+      <backing-map-scheme><local-scheme/></backing-map-scheme>
+    </distributed-scheme>
+    <proxy-scheme>
+      <service-name>ProofProxy</service-name>
+      <acceptor-config>
+        <tcp-acceptor>
+          <local-address>
+            <address>127.0.0.1</address>
+            <port system-property="proof.port"/>
+            <port-auto-adjust>false</port-auto-adjust>
+          </local-address>
+        </tcp-acceptor>
+        <serializer>pof</serializer>
+      </acceptor-config>
+      <autostart>true</autostart>
+    </proxy-scheme>
+  </caching-schemes>
+</cache-config>

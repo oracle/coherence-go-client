@@ -1666,9 +1666,12 @@ func executeIsReady[K comparable, V any](ctx context.Context, bc *baseClient[K, 
 	if cancel != nil {
 		defer cancel()
 	}
-	err := bc.ensureClientConnectionContext(newCtx)
-	if err != nil {
+	if err := bc.ensureEntryConnection(newCtx); err != nil {
 		return false, err
+	}
+	if bc.extend != nil {
+		ready, err := bc.extend.IsReady(newCtx)
+		return ready, extendError(err)
 	}
 
 	if bc.session.GetProtocolVersion() > 0 {

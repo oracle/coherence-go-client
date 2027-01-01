@@ -35,12 +35,12 @@ type Event struct {
 	Truncated, Destroyed                     bool
 }
 
-// Event 13 uses sparse POF fields. NamedCache 10 includes truncate (v6),
+// Event 13 uses sparse POF fields. NamedCache versions 10 and 11 include truncate (v6),
 // priming (v7) and expired (v9). A v6 priming request alone would not
 // establish the availability of the explicit priming bit on replies.
-func decodeEvent(d *decoder) (Event, error) {
+func decodeEvent(d *decoder, version int64) (Event, error) {
 	var e Event
-	d.expect(namedCache)
+	d.expect(version)
 	last := int64(-1)
 	for d.err == nil {
 		i := d.number(32)
@@ -224,7 +224,7 @@ func (w *Watch) read(receive func(Event)) error {
 		ch, kind := d.number(32), d.number(32)
 		switch {
 		case ch == w.cache.id && kind == mapEvent:
-			event, err := decodeEvent(&d)
+			event, err := decodeEvent(&d, s.cacheVersion())
 			if err != nil {
 				return err
 			}
@@ -272,14 +272,14 @@ func (w *Watch) Change(ctx context.Context, key, filter []byte, id int64, add, l
 		if err != nil {
 			return err
 		}
-		m = request(ch, listenerKey, namedCache, s.next)
+		m = request(ch, listenerKey, s.cacheVersion(), s.next)
 		m.ints(1)
 		m.binary(k)
 	} else {
 		if id <= 0 || prime {
 			return errWire
 		}
-		m = request(ch, listenerFilter, namedCache, s.next)
+		m = request(ch, listenerFilter, s.cacheVersion(), s.next)
 		if err := m.control(1, filter); err != nil {
 			return err
 		}
@@ -295,7 +295,7 @@ func (w *Watch) Change(ctx context.Context, key, filter []byte, id int64, add, l
 	if prime {
 		m.ints(offset+3, pofTrue)
 	}
-	return w.exchange(ctx, m, func(b []byte) error { return decodeAck(b, ch, namedCache, s.next) })
+	return w.exchange(ctx, m, func(b []byte) error { return decodeAck(b, ch, s.cacheVersion(), s.next) })
 }
 
 // Scan runs a view image or repair on the same channel as its acknowledged
@@ -321,10 +321,10 @@ func (w *Watch) Scan(ctx context.Context, filter, extractor []byte, emit func([]
 			return ErrReleased
 		}
 		s.next++
-		m := op.request(w.cache.id, s.next, page.cookie)
+		m := op.request(w.cache.id, s.cacheVersion(), s.next, page.cookie)
 		err = w.exchange(ctx, m, func(frame []byte) error {
 			var decodeErr error
-			page, decodeErr = op.decode(frame, w.cache.id, partial, s.next)
+			page, decodeErr = op.decode(frame, w.cache.id, partial, s.cacheVersion(), s.next)
 			return decodeErr
 		})
 		if err != nil {
@@ -482,7 +482,7 @@ func (s *Session) readResponse() ([]byte, error) {
 		ch, kind := d.number(32), d.number(32)
 		switch {
 		case ch != 0 && kind == mapEvent:
-			e, err := decodeEvent(&d)
+			e, err := decodeEvent(&d, s.cacheVersion())
 			if err != nil || !e.Truncated {
 				return nil, errWire
 			}

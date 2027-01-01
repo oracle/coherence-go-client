@@ -141,6 +141,7 @@ func (s *Session) GetTransport() Transport {
 // cannot establish storage readiness, eligibility for a specific TTL or
 // the availability of optional server features. MessagingVersion is the
 // Extend connection protocol. NamedCacheVersion is also Extend-specific.
+// On Extend, version 11 supports the cache IsReady request. Its result can change.
 type SessionCapabilities struct {
 	Transport           Transport
 	CacheServiceVersion int32
@@ -402,6 +403,8 @@ func (nc *NamedCacheClient[K, V]) releaseExtend() {
 
 func extendError(err error) error {
 	switch {
+	case errors.Is(err, extend.ErrReadyUnsupported):
+		return errors.Join(ErrUnsupportedOperation, err)
 	case errors.Is(err, extend.ErrReleased):
 		return ErrReleased
 	case errors.Is(err, net.ErrClosed):

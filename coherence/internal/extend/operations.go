@@ -17,7 +17,7 @@ import (
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 )
 
-// NamedCacheProtocol 10. PartialResponse has its own type and continuation
+// NamedCacheProtocol 10 and 11. PartialResponse has its own type and continuation
 // properties. Neither a gRPC page token nor a LimitFilter anchor is valid here.
 const (
 	size              = 1
@@ -31,6 +31,7 @@ const (
 	invoke            = 53
 	invokeKeys        = 54
 	invokeFilter      = 55
+	ready             = 61
 	partial           = 1000
 	integerDecoration = 13
 	external          = 21
@@ -163,6 +164,14 @@ func (h *Handle) execute(ctx context.Context, op operation, previous *Session, c
 		return result, nil, ErrReleased
 	}
 	err := h.client.runOn(ctx, previous, func(ctx context.Context, s *Session) error {
+		// Check the actual replacement under the dispatch gate. An older
+		// cache service remains usable without sending a ReadyRequest.
+		if op.code == ready && s.cacheVersion() < 11 {
+			if h.released.Load() {
+				return ErrReleased
+			}
+			return ErrReadyUnsupported
+		}
 		if err := h.bind(ctx, s); err != nil {
 			return err
 		}
@@ -172,22 +181,22 @@ func (h *Handle) execute(ctx context.Context, op operation, previous *Session, c
 		owner = s
 		ch := s.caches[h.name].id
 		s.next++
-		m := op.request(ch, s.next, cookie)
+		m := op.request(ch, s.cacheVersion(), s.next, cookie)
 		kind := int64(0)
 		if op.traversal != nil {
 			kind = partial
 		}
 		var err error
 		result, err = s.exchangeWith(ctx, m, kind, op.mutation, func(frame []byte) (reply, error) {
-			return op.decode(frame, ch, kind, s.next)
+			return op.decode(frame, ch, kind, s.cacheVersion(), s.next)
 		})
 		return err
 	})
 	return result, owner, err
 }
 
-func (op operation) request(ch, id int64, cookie []byte) message {
-	m := request(ch, op.code, namedCache, id)
+func (op operation) request(ch, version, id int64, cookie []byte) message {
+	m := request(ch, op.code, version, id)
 	m = append(m, op.fields...)
 	if cookie != nil {
 		m.ints(3)
@@ -196,10 +205,10 @@ func (op operation) request(ch, id int64, cookie []byte) message {
 	return m
 }
 
-func (op operation) decode(frame []byte, ch, kind, id int64) (reply, error) {
+func (op operation) decode(frame []byte, ch, kind, version, id int64) (reply, error) {
 	var out reply
 	d := decoder{Reader: bytes.NewReader(frame)}
-	field, err := d.responseHeader(ch, kind, namedCache, id, false)
+	field, err := d.responseHeader(ch, kind, version, id, false)
 	if err != nil {
 		return reply{}, err
 	}
@@ -218,7 +227,7 @@ func (op operation) decode(frame []byte, ch, kind, id int64) (reply, error) {
 		if out.count < 0 {
 			return reply{}, errWire
 		}
-	case containsValue:
+	case containsValue, ready:
 		d.expect(pofBoolean)
 		n := d.number(32)
 		if n != 0 && n != 1 {
@@ -316,6 +325,13 @@ func (h *Handle) stream(ctx context.Context, op operation, emit func([]byte, []b
 
 		owner, cookie = s, r.cookie
 	}
+}
+
+var ErrReadyUnsupported = errors.New("cache readiness requires Extend NamedCache protocol 11")
+
+func (h *Handle) IsReady(ctx context.Context) (bool, error) {
+	r, _, err := h.execute(ctx, operation{code: ready}, nil, nil)
+	return r.flag, err
 }
 
 func (h *Handle) Size(ctx context.Context) (int, error) {
