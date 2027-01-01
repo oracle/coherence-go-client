@@ -1,4 +1,4 @@
-# Copyright 2022, 2026 Oracle Corporation and/or its affiliates.
+# Copyright 2022, 2027 Oracle Corporation and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -38,6 +38,19 @@ jobs:
         run: |
           go test -race ./internal/pofvectors ./coherence/...
           go -C test test -race ./internal/indexcheck ./pof/... ./conformance/...
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # actions/setup-java@v6.3.0
+        with:
+          java-version: '21'
+          distribution: zulu
+      - name: Exercise native Extend against a stock Java POF proxy
+        env:
+          EXTEND_COHERENCE_JAR: ${{ runner.temp }}/coherence-26.10.jar
+        run: |
+          curl --fail --silent --show-error --retry 3 --max-time 60 --proto '=https' \
+            https://repo.maven.apache.org/maven2/com/oracle/coherence/ce/coherence/26.10/coherence-26.10.jar \
+            --output "$EXTEND_COHERENCE_JAR"
+          echo "1c973969ab3a469d4aa9d7a4d9a1d6841fb2063ff8766252160f19df6f6fa4cf  $EXTEND_COHERENCE_JAR" | sha256sum --check
+          go test -race -v -count=1 -timeout=2m -run '^TestJavaCache$' ./coherence/internal/extend
       - name: Capture local read latency, allocations and RPC counts
         run: go test -run '^$' -bench '^BenchmarkNearReads$' -benchtime=1000x -benchmem -count=3 ./coherence
 
