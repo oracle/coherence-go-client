@@ -37,6 +37,7 @@ docker run -d -p 1408:1408 -p 30000:30000 ghcr.io/oracle/coherence-ce:25.03.1
 * [Listening for session lifecycle events](#session-lifecycle-events)
 * [Adding indexes](#indexes)
 * [Working with Queues](#queues)
+* [Publishing and consuming topic messages](#topics)
 * [Basic REST server](#rest)
 * [Custom Comparators and Entry Processors](#custom)
 
@@ -345,6 +346,15 @@ Source code: [queues/events/main.go](queues/events/main.go)
 ```go
 go run queues/events/main.go
 ```
+
+### <a name="topics"></a> Publishing and consuming topic messages
+
+The [topic example](topics/README.md) runs a publisher and subscriber in separate
+processes, creates a durable group before publishing, and explicitly commits
+received channel/position pairs. It includes bounded waits and explicit group
+cleanup. Use a server with TopicService support; cache support alone is not enough.
+
+Source code: [topics/main.go](topics/main.go)
 
 ### <a name="rest"></a> Basic REST server
 

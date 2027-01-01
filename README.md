@@ -63,6 +63,9 @@ error. Check the terminal error before treating a scan as complete.
 
 #### Messaging transport
 
+See the [runnable topic example](examples/topics/README.md) for a publisher,
+durable-group subscriber, explicit commits and cleanup.
+
 Queues and topics use separate v1 service streams on the session connection. JSON is the default.
 For [typed POF messaging](test/pof/README.md#portable-messaging), supply both
 `coherence.WithFormat("pof")` and `coherence.WithPOFMessaging()` when opening the session.
