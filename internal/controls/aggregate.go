@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -82,6 +82,10 @@ func jsonAggregate(data []byte, depth int, budget *int) (*pofwire.Aggregate, err
 		if err = json.Unmarshal(f["results"], &p.Limit); err != nil || p.Limit <= 0 || p.Limit > 2147483647 {
 			return nil, fmt.Errorf("invalid aggregate result limit")
 		}
+	case "aggregator.LongMin", "aggregator.LongMax", "aggregator.LongSum":
+		p.Kind = "long"
+	case "aggregator.DoubleMin", "aggregator.DoubleMax", "aggregator.DoubleSum", "aggregator.DoubleAverage":
+		p.Kind = "double"
 	case "aggregator.QueryRecorder":
 		p.Kind = "record"
 		var mode struct {

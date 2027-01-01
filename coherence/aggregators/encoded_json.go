@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -41,6 +41,9 @@ func validateWireJSON(p *ctl.Aggregate, raw []byte, allowed map[string]struct{},
 		return nil
 	}
 	switch p.Kind {
+	case "long", "double":
+		_, err := primitiveJSON(p.Kind, raw)
+		return err
 	case "composite", "list", "top":
 		items, err := aggregateItems(raw)
 		if err != nil {

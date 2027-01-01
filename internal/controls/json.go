@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -52,6 +52,13 @@ var requiredChildren = map[string][]string{
 	"aggregator.GroupAggregator":       {"extractor", "aggregator"},
 	"aggregator.PriorityAggregator":    {"aggregator"},
 	"aggregator.TopNAggregator":        {"extractor"},
+	"aggregator.LongMin":               {"extractor"},
+	"aggregator.LongMax":               {"extractor"},
+	"aggregator.LongSum":               {"extractor"},
+	"aggregator.DoubleMin":             {"extractor"},
+	"aggregator.DoubleMax":             {"extractor"},
+	"aggregator.DoubleSum":             {"extractor"},
+	"aggregator.DoubleAverage":         {"extractor"},
 	"aggregator.BigDecimalSum":         {"extractor"},
 	"aggregator.BigDecimalAverage":     {"extractor"},
 	"aggregator.BigDecimalMin":         {"extractor"},

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -869,6 +869,9 @@ func executeAggregate[K comparable, V, R any](ctx context.Context, bc *baseClien
 	}
 	if bc.format == "pof" {
 		return prepared.DecodePOF(bc.session.pofCodec, result.Value)
+	}
+	if bc.session.GetProtocolVersion() > 0 && len(result.Value) == 0 {
+		return prepared.DecodeJSONNull()
 	}
 	return prepared.DecodeJSON(result.Value)
 }

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Oracle and/or its affiliates.
+# Copyright (c) 2026, 2027 Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -120,6 +120,11 @@ def main():
     args.ce = args.ce or cores[0].stem[len("coherence-"):]
     with zipfile.ZipFile(cores[0]) as archive:
         double_max = hashlib.sha256(archive.read("com/tangosol/util/aggregator/DoubleMax.class")).hexdigest()
+        double_min = hashlib.sha256(archive.read("com/tangosol/util/aggregator/DoubleMin.class")).hexdigest()
+        aliases = archive.read("META-INF/type-aliases.properties").decode().splitlines()
+        names = ("LongMin", "LongMax", "LongSum", "DoubleMin", "DoubleMax", "DoubleSum", "DoubleAverage")
+        numeric_aliases = all(aliases.count(f"util.aggregator.{name}=com.tangosol.util.aggregator.{name}") == 1
+                              and aliases.count(f"aggregator.{name}=util.aggregator.{name}") == 1 for name in names)
     core_sha = hashlib.sha256(cores[0].read_bytes()).hexdigest()
     print(json.dumps(dict(fixture=pin, ce=args.ce, scope="", protocol="v" + args.protocol,
                           git=os.getenv("GITHUB_SHA"), image=os.getenv("GO_CE_IMAGE"),
@@ -262,7 +267,8 @@ def main():
                 measure(s2, members, cp, args)
             env = dict(os.environ, GO_POF_TEST_ADDRESS=f"{s2.HOST}:{port}",
                        GO_POF_TEST_PROTOCOL=args.protocol, GO_POF_TEST_PEER="1", GO_POF_TEST_CE=args.ce,
-                       GO_POF_TEST_CORE_SHA256=core_sha, GO_POF_TEST_DOUBLE_MAX=double_max)
+                       GO_POF_TEST_CORE_SHA256=core_sha, GO_POF_TEST_DOUBLE_MAX=double_max,
+                       GO_POF_TEST_DOUBLE_MIN=double_min, GO_POF_TEST_JSON_NUMERIC="1" if numeric_aliases else "0")
             # Test-only qualification of the actual v1 implementation, independent
             # of version labels and the UUID seen by the client. Always run the
             # default refusal tests as well, even on a qualified build.
@@ -284,7 +290,7 @@ def main():
                         "TestLiveNullableRows", "TestLiveJSONNumbers", "TestLiveStructuredNumbers", "TestLiveScopedMutations", "TestLiveViewBulk", "TestLiveNullableRepair", "TestLiveViewQueries", "TestLiveLocalPredicates", "TestLiveWritableViews", "TestLiveSessionRouting", "TestLiveControls", "TestLiveQueryControls", "TestLivePathControls",
                         "TestLiveKeyIdentity", "TestLiveListenerKeyIdentity", "TestLiveReducerKeys", "TestLiveReducerSelection", "TestLiveLike", "TestLivePrimitiveTypes", "TestLiveTaggedContainers",
                         "TestLiveProcessorResults", "TestLiveCQC", "TestLiveViewOutcomes", "TestLiveLocalSelections", "TestLiveViewPredicates", "TestLiveRepairKeys", "TestLiveAssociatedQueries", "TestLiveAggregateInputs", "TestLiveEventMetadata", "TestLiveEventScope",
-                        "TestLivePageFlow", "TestLiveExtractedViews", "TestLiveQueryParity", "TestLiveContinuousAggregation", "TestLiveOrderedIndexes", "TestLiveAggregators", "TestLiveNumericAggregators", "TestLiveDecimalAggregators", "TestLiveQueryOptions",
+                        "TestLivePageFlow", "TestLiveExtractedViews", "TestLiveQueryParity", "TestLiveContinuousAggregation", "TestLiveOrderedIndexes", "TestLiveAggregators", "TestLiveNumericAggregators", "TestLiveJSONNumericBoundaries", "TestLiveDecimalAggregators", "TestLiveQueryOptions",
                         "TestLiveProcessors", "TestLiveOrderedQuery", "TestLiveConditionalOperands", "TestLiveProcessorBranches", "TestLiveArgumentOwnership", "TestLiveNestedProperties", "TestLiveNearRefresh", "TestLiveNearPOF", "TestLiveValueTypes", "TestLiveVersionedValues", "TestLiveEncodedWrites",
                         "TestLiveExtendControls", "TestLiveNearPresent", "TestLiveNullableView", "TestLiveNearReaders", "TestLiveNearFill", "TestLiveNearOwnership", "TestLiveNearInvalidate"}
             required.update({"TestLiveFinalAggregates", "TestLiveProposedWrites", "TestLiveAggregateShapes", "TestLiveProposalExpiry", "TestLiveReadOnlyView", "TestLiveGuardedExpiry"})

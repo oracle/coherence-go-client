@@ -749,9 +749,14 @@ highest, err := coherence.Aggregate(ctx, cache, aggregators.TopValues(balance, 2
   `DoubleSum`, `DoubleAverage`, `DoubleMin` and `DoubleMax` return
   `*float64` and can round large integers. All seven skip null inputs.
   The supported extractor types are int, int16, int32, int64, float32
-  and float64. The stock JSON serializer has no aliases for these
-  controls. JSON sessions return `pof.ErrUnsupported` before dispatch,
-  including when the control is nested in a group or composite.
+  and float64. JSON sessions require the server aliases added by
+  [Coherence #264](https://github.com/oracle/coherence/issues/264).
+  Long results preserve every bit; Double results preserve signed zero and
+  decode Java's quoted `NaN`, `Infinity` and `-Infinity` only at known numeric
+  result positions, including nested groups and composites. Empty selections
+  return nil. Older servers report their missing-alias error without fallback.
+  See [JSON numeric aggregators](../../docs/json-numeric-aggregators.md) for
+  qualified publications and arithmetic boundaries.
 * `ComparableMin` and `ComparableMax` compare extracted values in both
   JSON and POF. For example,
   `aggregators.ComparableMin(extractors.Identity[string](), extractors.Inverse[string]())`
