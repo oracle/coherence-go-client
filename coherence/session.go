@@ -631,7 +631,7 @@ func (s *Session) ensureConnectionContext(ctx context.Context) error {
 		return nil
 	}
 
-	s.dialOptions = []grpc.DialOption{grpc.WithResolvers(&nsLookupResolverBuilder{})}
+	s.dialOptions = []grpc.DialOption{grpc.WithResolvers(&nsLookupResolverBuilder{}), grpc.WithLocalDNSResolution()}
 
 	tlsOpt, err := s.sessOpts.createTLSOption()
 	if err != nil {
@@ -659,8 +659,9 @@ func (s *Session) ensureConnectionContext(ctx context.Context) error {
 		}
 	}
 
-	//nolint:staticcheck // SA1019 - ignore for the moment
-	conn, err := grpc.DialContext(s.sessionConnectCtx, s.sessOpts.Address, s.dialOptions...)
+	// Channel construction is lazy, but NewSession still completes readiness
+	// and the Coherence handshake below before returning to its caller.
+	conn, err := grpc.NewClient(sessionTarget(s.sessOpts.Address), s.dialOptions...)
 
 	if err != nil {
 		logMessage(WARNING, "Session: [%s] could not connect. Reason: %v", s.sessionID, err)
