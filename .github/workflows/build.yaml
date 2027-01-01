@@ -50,7 +50,7 @@ jobs:
             https://repo.maven.apache.org/maven2/com/oracle/coherence/ce/coherence/26.10/coherence-26.10.jar \
             --output "$EXTEND_COHERENCE_JAR"
           echo "1c973969ab3a469d4aa9d7a4d9a1d6841fb2063ff8766252160f19df6f6fa4cf  $EXTEND_COHERENCE_JAR" | sha256sum --check
-          go test -race -v -count=1 -timeout=2m -run '^TestJavaCache$' ./coherence/internal/extend
+          go test -race -v -count=1 -timeout=4m -run '^TestJava(Cache|Connectivity)$' ./coherence/internal/extend
       - name: Capture local read latency, allocations and RPC counts
         run: go test -run '^$' -bench '^BenchmarkNearReads$' -benchtime=1000x -benchmem -count=3 ./coherence
 

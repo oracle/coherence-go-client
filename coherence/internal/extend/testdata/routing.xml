@@ -1,0 +1,57 @@
+<?xml version="1.0"?>
+<!--
+    Copyright (c) 2027 Oracle and/or its affiliates.
+    Licensed under the Universal Permissive License v 1.0 as shown at
+    https://oss.oracle.com/licenses/upl.
+-->
+<cache-config xmlns="http://xmlns.oracle.com/coherence/coherence-cache-config">
+  <defaults><serializer>pof</serializer></defaults>
+  <caching-scheme-mapping>
+    <cache-mapping><cache-name>*</cache-name><scheme-name>shared</scheme-name></cache-mapping>
+  </caching-scheme-mapping>
+  <caching-schemes>
+    <distributed-scheme>
+      <scheme-name>shared</scheme-name>
+      <service-name>ProofData</service-name>
+      <backing-map-scheme><local-scheme/></backing-map-scheme>
+      <autostart>true</autostart>
+    </distributed-scheme>
+    <proxy-scheme>
+      <service-name>tenant:SecureProxy</service-name>
+      <acceptor-config>
+        <tcp-acceptor>
+          <socket-provider>
+            <ssl>
+              <identity-manager>
+                <key-store>
+                  <url>file:server.p12</url>
+                  <password>test-only</password>
+                  <type>PKCS12</type>
+                </key-store>
+                <password>test-only</password>
+              </identity-manager>
+              <trust-manager>
+                <key-store>
+                  <url>file:trust.p12</url>
+                  <password>test-only</password>
+                  <type>PKCS12</type>
+                </key-store>
+              </trust-manager>
+              <client-auth>required</client-auth>
+            </ssl>
+          </socket-provider>
+          <local-address>
+            <address>127.0.0.1</address>
+            <port system-property="proof.port"/>
+            <port-auto-adjust>false</port-auto-adjust>
+          </local-address>
+        </tcp-acceptor>
+        <serializer>pof</serializer>
+      </acceptor-config>
+      <load-balancer>
+        <instance><class-name>sample.Routing</class-name></instance>
+      </load-balancer>
+      <autostart>true</autostart>
+    </proxy-scheme>
+  </caching-schemes>
+</cache-config>

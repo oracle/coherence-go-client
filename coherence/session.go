@@ -61,7 +61,7 @@ type Session struct {
 	sessionID         uuid.UUID
 	sessOpts          *SessionOptions
 	conn              *grpc.ClientConn
-	extend            *extend.Session
+	extend            *extend.Client
 	dialOptions       []grpc.DialOption
 	closed            atomic.Bool
 	genericSerializer Serializer[any]
@@ -102,6 +102,8 @@ type Session struct {
 type SessionOptions struct {
 	transport          Transport
 	invalidTransport   bool
+	extendProxy        string
+	extendIdentity     *extendIdentity
 	verifiedExpiry     *expiryPolicy
 	Address            string
 	Scope              string
@@ -125,8 +127,8 @@ type SessionOptions struct {
 
 // NewSession connects to a proxy and negotiates the cache protocol. The default
 // is gRPC with JSON. [WithTransport] selects a provider for the entire session.
-// The experimental [TransportExtend] profile requires explicit loopback TCP,
-// plaintext and POF. No session switches providers after a failure.
+// The experimental [TransportExtend] profile requires POF and explicit TLS options
+// or plaintext on numeric loopback. See [WithExtendProxy]. No session switches providers after a failure.
 //
 // The following examples use gRPC. The format selected by [WithFormat] applies
 // across reconnects. Only a missing v1 service or method selects v0.

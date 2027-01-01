@@ -112,7 +112,7 @@ type baseClient[K comparable, V any] struct {
 	name              string          // Name of the NamedMap or NamedCache
 	sessionOpts       *SessionOptions // Options for the sessions
 	cacheOpts         *CacheOptions   // Options for the cache or map
-	extend            *extend.Cache
+	extend            *extend.Handle
 	client            pb.NamedCacheServiceClient // original v0 client
 	format            string
 	keySerializer     Serializer[K]

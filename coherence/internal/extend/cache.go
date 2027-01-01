@@ -9,6 +9,7 @@ package extend
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -30,11 +31,15 @@ var ErrReleased = errors.New("Extend cache was released")
 // Session owns one TCP connection. This profile serializes requests across
 // channels. A failed exchange retires the connection, including late replies.
 type Session struct {
-	conn   net.Conn
-	in     *bufio.Reader
-	closed chan struct{}
-	once   sync.Once
-	gate   chan struct{}
+	profile    Profile
+	ns         bool
+	redirected bool
+	identity   []byte
+	conn       net.Conn
+	in         *bufio.Reader
+	closed     chan struct{}
+	once       sync.Once
+	gate       chan struct{}
 	// Protected by gate, including cache acquisition and release.
 	next      int64
 	serviceID int64
@@ -69,16 +74,7 @@ func Dial(ctx context.Context, addr netip.AddrPort) (*Session, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	conn, err := new(net.Dialer).DialContext(ctx, "tcp", addr.String())
-	if err != nil {
-		return nil, err
-	}
-	s := newSession(conn)
-	if err = s.open(ctx); err != nil {
-		s.Close()
-		return nil, err
-	}
-	return s, nil
+	return (Config{Address: addr.String()}).connect(ctx)
 }
 
 func newSession(c net.Conn) *Session {
@@ -88,9 +84,9 @@ func newSession(c net.Conn) *Session {
 	}
 }
 
-func (s *Session) open(ctx context.Context) error {
+func (s *Session) open(ctx context.Context, cfg Config, redirected bool) error {
 	s.next++
-	m, err := connectRequest(s.next)
+	m, err := connectRequest(s.next, cfg, s.ns, redirected)
 	if err != nil {
 		return err
 	}
@@ -99,12 +95,17 @@ func (s *Session) open(ctx context.Context) error {
 	}
 	s.next++
 	m = request(0, openChannel, messaging, s.next)
-	if err = m.field(1, "CacheServiceProtocol"); err != nil {
+	protocol, receiver := "CacheServiceProtocol", "CacheServiceProxy"
+	if s.ns {
+		protocol, receiver = "NameServiceProtocol", "NameService"
+	}
+	if err = m.field(1, protocol); err != nil {
 		return err
 	}
-	if err = m.field(2, "CacheServiceProxy"); err != nil {
+	if err = m.field(2, receiver); err != nil {
 		return err
 	}
+	m.token(3, s.identity)
 	r, err := s.exchange(ctx, m, 0, openChannelResponse, messaging, nil, false)
 	if err != nil {
 		return fmt.Errorf("open cache service: %w", err)
@@ -116,7 +117,12 @@ func (s *Session) open(ctx context.Context) error {
 func (s *Session) Close() {
 	s.once.Do(func() {
 		close(s.closed)
-		_ = s.conn.Close()
+		// Do not wait on a TLS close_notify when a writer is stalled.
+		conn := s.conn
+		if secure, ok := conn.(*tls.Conn); ok {
+			conn = secure.NetConn()
+		}
+		_ = conn.Close()
 	})
 }
 
@@ -156,6 +162,7 @@ func (s *Session) exchange(ctx context.Context, m message, ch, kind, version int
 		deadline = t
 	}
 	if err = s.conn.SetDeadline(deadline); err != nil {
+		s.Close()
 		return reply{}, err
 	}
 	// Join any running callback before a later operation can set its deadline.
@@ -183,7 +190,7 @@ func (s *Session) exchange(ctx context.Context, m message, ch, kind, version int
 		var frame []byte
 		frame, err = s.readFrame()
 		if err == nil {
-			result, err = decode(frame, ch, kind, version, s.next, key)
+			result, err = decodeResponse(frame, ch, kind, version, s.next, key, s.ns, s.redirected)
 		}
 	}
 	if err == nil {
@@ -192,8 +199,12 @@ func (s *Session) exchange(ctx context.Context, m message, ch, kind, version int
 	s.Close()
 	if ctx.Err() != nil {
 		err = ctx.Err()
+	} else if t, ok := ctx.Deadline(); ok && !time.Now().Before(t) {
+		// The socket deadline may fire before the context timer.
+		err = errors.Join(context.DeadlineExceeded, err)
 	}
-	if mutation && n > 0 {
+	// A TLS write error can report zero plaintext bytes after a partial record.
+	if _, secure := s.conn.(*tls.Conn); mutation && (n > 0 || secure) {
 		err = fmt.Errorf("%w: %w", ErrUncertain, err)
 	}
 	return reply{}, err
@@ -248,6 +259,7 @@ func (s *Session) Ensure(ctx context.Context, name string) (*Cache, error) {
 	s.next++
 	m = request(0, acceptChannel, messaging, s.next)
 	m.ints(1, pofInt32, id)
+	m.token(2, s.identity)
 	r, err = s.exchange(ctx, m, 0, acceptChannelResponse, messaging, nil, false)
 	if err != nil {
 		s.Close()
