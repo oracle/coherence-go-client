@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 from urllib.parse import unquote, urlparse
+from unittest.mock import patch
 from xml.etree import ElementTree as ET
 import zipfile
 
@@ -47,6 +48,9 @@ def configure(classes):
     item = ET.SubElement(types, ns + "user-type")
     ET.SubElement(item, ns + "type-id").text = "10011"
     ET.SubElement(item, ns + "class-name").text = RECORD
+    # Coherence's configuration lookup uses the unprefixed element names.
+    ET.register_namespace("", "http://xmlns.oracle.com/coherence/coherence-pof-config")
+    ET.register_namespace("xsi", "http://www.w3.org/2001/XMLSchema-instance")
     tree.write(config, encoding="utf-8")
     aliases.parent.mkdir(exist_ok=True)
     aliases.write_text(existing + "\n" + ALIAS + "=" + RECORD + "\n")
@@ -152,13 +156,23 @@ def main():
     cp = s2.compile_fixture(deps, classes, sources)
     configure(classes)
     (args.output / "launch-classpath.txt").write_text(cp + "\n")
-    members, origins = [], []
+    owned, origins = [], []
+    original_popen = subprocess.Popen
+    def start_process(command, *positional, **keywords):
+        process = original_popen(command, *positional, **keywords)
+        if Path(command[0]).name == "java":
+            role = next(arg.split("=", 1)[1] for arg in command if arg.startswith("-Dfixture.role="))
+            owned.append((role, process, command))
+            # Persist before waiting for READY so startup failures have PID proof too.
+            (args.output / "launched.json").write_text(json.dumps([
+                {"role": role, "pid": child.pid, "command": cmd} for role, child, cmd in owned
+            ], indent=2) + "\n")
+        return process
     failure = None
     try:
-        with s2.cluster(cp, "grpc.client.interop.JsonEvolutionMember") as active:
+        with patch.object(s2.subprocess, "Popen", start_process), s2.cluster(cp, "grpc.client.interop.JsonEvolutionMember") as active:
             storage, proxy, port = active
-            members = [storage, proxy]
-            for member in members:
+            for member in (storage, proxy):
                 proof = origin_proofs(member.request("json-evolution-origins", "JSON-EVOLUTION-ORIGINS"), cp)
                 origins.append({"role": member.role, "pid": member.process.pid, "classes": proof})
             (args.output / "origins.json").write_text(json.dumps(origins, indent=2) + "\n")
@@ -166,14 +180,14 @@ def main():
     except Exception as error:
         failure = error
     cleanup = []
-    for member in members:
-        pid, code = member.process.pid, member.process.poll()
+    for role, process, _ in owned:
+        pid, code = process.pid, process.poll()
         try:
             os.kill(pid, 0)
             absent = False
         except ProcessLookupError:
             absent = True
-        cleanup.append({"role": member.role, "pid": pid, "exit": code, "pidAbsent": absent})
+        cleanup.append({"role": role, "pid": pid, "exit": code, "pidAbsent": absent})
     (args.output / "cleanup.json").write_text(json.dumps(cleanup, indent=2) + "\n")
     if failure is not None:
         raise failure

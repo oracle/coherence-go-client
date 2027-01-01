@@ -30,6 +30,9 @@ class ConfigurationTest(unittest.TestCase):
             runner.configure(root)
             values = [node.text for node in ET.parse(path).findall(".//{*}type-id")]
             self.assertEqual(values, ["10002", "10011"])
+            self.assertIn('<pof-config xmlns="http://xmlns.oracle.com/coherence/coherence-pof-config"', path.read_text())
+            self.assertIn("<user-type-list>", path.read_text())
+            self.assertNotIn("ns0:", path.read_text())
             self.assertEqual((root / "META-INF/type-aliases.properties").read_text().strip(),
                              runner.ALIAS + "=" + runner.RECORD)
             with self.assertRaisesRegex(ValueError, "collision"):
