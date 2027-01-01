@@ -66,8 +66,10 @@ go test -race -v -count=1 -timeout=4m -run '^TestJava(Cache|Connectivity)$' ./co
 
 [Go #457](https://github.com/oracle/coherence-go-client/issues/457) adds
 `TestJavaConnectivity`. It uses JDK keytool and temporary certificates, two
-stock Java proxies on private ports, and a fixture load balancer which
-prefers the newest member. It checks direct and scoped discovery, mutual
+stock Java proxies on private ports, a proxy sharing a member port above
+32767, and a fixture load balancer which prefers the newest member. Both
+NameService and redirect must reach the same multiplexed endpoint and
+read the stored value. The test checks direct and scoped discovery, mutual
 TLS, refusal of an untrusted application identity, redirect and recovery
 after stopping the preferred proxy. The storage member stays up. A TLS
 relay also holds a real reply until a separate session observes the write

@@ -72,17 +72,19 @@ func (c Config) check(e endpoint) error {
 	return nil
 }
 
-// An extended port is the ones' complement of base port and subport.
-func proxyEndpoint(host string, port int64) (endpoint, error) {
+// Java's MultiplexedSocketProvider identifies extended ports by a nonzero
+// high word. Base ports above 32767 produce positive packed values.
+func proxyEndpoint(host string, port int32) (endpoint, error) {
 	var sub int
-	if port < 0 {
-		sub = int(^port & 0xffff)
-		port = ^port >> 16
+	if uint32(port)>>16 != 0 {
+		parts := ^uint32(port)
+		sub = int(parts & 0xffff)
+		port = int32(parts >> 16)
 		if sub == 0 {
 			return endpoint{}, errWire
 		}
 	}
-	if port < 1 || port > 65535 || len(host) == 0 || len(host) > 255 {
+	if port == 0 || len(host) == 0 || len(host) > 255 {
 		return endpoint{}, errWire
 	}
 	return endpoint{net.JoinHostPort(host, strconv.Itoa(int(port))), sub}, nil

@@ -77,6 +77,11 @@ can also be supplied as `WithExtendProxy("tenant:SecureProxy")` without
 returns `ErrExtendProxyNotFound`. An unreachable directory, wrong cluster
 or malformed reply fails the call. There is no default proxy fallback.
 
+Use a regular TCP port in `WithAddress`. NameService and proxy redirects
+can advertise a multiplexed destination, including one on a TCP port above
+32767. Go connects to the decoded base port and sends the subport header
+before starting TLS.
+
 * The client verifies TLS against the configured server name, defaulting
   to the host in `WithAddress`. Choose an explicit name for a proxy with
   a different certificate identity. Discovery, redirect and recovery keep

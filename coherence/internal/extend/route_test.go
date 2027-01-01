@@ -60,10 +60,54 @@ func TestRedirectProtocol(t *testing.T) {
 			t.Fatalf("accepted short frame %d", i)
 		}
 	}
-	for _, b := range [][]byte{append(bytes.Clone(raw), 0), append(redirectReply(t), 0x40), append(redirectReply(t, 0), 0x40), append(redirectReply(t, 66000), 0x40), append(redirectReply(t, make([]int, 33)...), 0x40)} {
+	for _, b := range [][]byte{
+		append(bytes.Clone(raw), 0),
+		append(redirectReply(t), 0x40),
+		append(redirectReply(t, 0), 0x40),
+		append(redirectReply(t, 1002, 2147483647), 0x40), // second candidate has subport zero
+		append(redirectReply(t, make([]int, 33)...), 0x40),
+	} {
 		if decodeRoutes(b) != nil {
 			t.Fatal("malformed route")
 		}
+	}
+}
+
+func TestProxyPorts(t *testing.T) {
+	// Stock CE 26.10 MultiplexedSocketProvider.getPort(base, subport).
+	// Empty destinations have a zero base or an explicit zero subport.
+	for _, tc := range []struct {
+		port int
+		want string
+	}{
+		{1, "1"}, {65535, "65535"},
+		{-65545, "1/8"}, {-2147483648, "32767/65535"},
+		{2147483639, "32768/8"}, {1018167287, "50000/8"},
+		{66000, "65534/65071"}, {65536, "65534/65535"},
+		{0, ""}, {-1, ""}, {-9, ""}, {-65537, ""}, {2147483647, ""},
+	} {
+		t.Run(strconv.Itoa(tc.port), func(t *testing.T) {
+			ns := request(7, 0, 1, 3)
+			ns.ints(3, pofArray, 2, pofString, 9)
+			ns = append(ns, "127.0.0.1"...)
+			ns.ints(pofInt32, int64(tc.port), -1)
+			reply, lookupErr := decodeResponse(ns, 7, 0, 1, 3, nil, true, false)
+			_, redirectErr := decode(append(redirectReply(t, tc.port), 0x40), 0, 0, messaging, 1, nil)
+			if tc.want == "" {
+				if !errors.Is(lookupErr, errWire) || !errors.Is(redirectErr, errWire) {
+					t.Fatalf("invalid port: lookup %v, redirect %v", lookupErr, redirectErr)
+				}
+				return
+			}
+			want := "127.0.0.1:" + tc.want
+			if lookupErr != nil || reply.route.String() != want {
+				t.Errorf("lookup: got %s, %v, want %s", reply.route, lookupErr, want)
+			}
+			var routes redirect
+			if !errors.As(redirectErr, &routes) || len(routes) != 1 || routes[0].String() != want {
+				t.Errorf("redirect: got %v, %v, want %s", []endpoint(routes), redirectErr, want)
+			}
+		})
 	}
 }
 
@@ -175,7 +219,7 @@ func TestNameServiceWire(t *testing.T) {
 			t.Fatalf("%s: %v", tc.body, e)
 		}
 	}
-	e, err := proxyEndpoint("::1", ^(int64(7574)<<16 | 8))
+	e, err := proxyEndpoint("::1", ^(7574<<16 | 8))
 	check(t, err)
 	if e.String() != "[::1]:7574/8" {
 		t.Fatalf("extended port %s", e)
