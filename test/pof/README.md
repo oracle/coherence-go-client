@@ -2031,3 +2031,27 @@ above 2^53 and retained currency. Separate topics in each direction use durable 
 before publication and verify every channel and position. The tests expect no TopicService on
 14.1.2-0-10. They exercise queues on all five lines. Scoped integration tests exchange values with
 a JSON session and verify that the POF session remains usable when the JSON session closes.
+
+## Changed-endpoint failover
+
+`interop.py --failover-only` keeps one real storage/NameService member alive
+while replacing a storage-disabled gRPC proxy twice, each time on a different
+port. The Go test uses the production `coherence:///` resolver and retains the
+same four sessions and eight NamedMap/NamedCache handles across both changes.
+It checks the discovered endpoint set, reads retained data after reconnect,
+then verifies fresh key and filter events from an independent Java storage
+writer. A listener removed before the first replacement must stay removed.
+Both JSON/POF clients and Java/POF storage are covered on v0 and v1; protocol and
+serializer selection must remain unchanged. The compatibility workflow runs
+this test for each supported server and Go version.
+
+```bash
+for protocol in 0 1; do
+  python3 -B test/pof/interop.py "$live" "$work/cp" "$protocol" --failover-only || exit 1
+done
+```
+
+The runner requires clean exits from every owned member. This is proxy
+replacement coverage, not a snapshot, event replay or mutation retry guarantee.
+It complements the same-address scripted reconnect test, which deliberately
+changes cache IDs to reject use of stale IDs.
