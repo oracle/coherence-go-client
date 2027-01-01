@@ -16,7 +16,7 @@ release is a separate action requiring release-owner approval.
 
    ```sh
    cd tools/releasecheck
-   GOWORK=off go run . -version v2.4.0 -ref HEAD -out /absolute/path/to/new-output
+   GOWORK=off go run -mod=readonly . -version v2.4.0 -ref HEAD -out /absolute/path/to/new-output
    ```
 
    The output directory must not already exist. The tool packages the committed

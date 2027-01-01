@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -29,6 +30,8 @@ import (
 )
 
 const modulePath = "github.com/oracle/coherence-go-client/v2"
+const revParse = "rev-parse"
+const moduleCache = "module-cache"
 
 func main() {
 	version := flag.String("version", "v2.4.0", "local candidate version")
@@ -48,14 +51,18 @@ func qualify(version, ref, output string) error {
 	if err := module.Check(modulePath, version); err != nil {
 		return err
 	}
-	root, err := command("", "git", "rev-parse", "--show-toplevel")
+	goBinary := filepath.Join(runtime.GOROOT(), "bin", "go")
+	if runtime.GOOS == "windows" {
+		goBinary += ".exe"
+	}
+	root, err := command("", "git", revParse, "--show-toplevel")
 	if err != nil {
 		return err
 	}
 	root = strings.TrimSpace(root)
 	// x/mod's VCS packager expects the primary checkout's .git directory.
 	// Resolve it for linked worktrees, then archive the same exact commit.
-	common, err := command(root, "git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+	common, err := command(root, "git", revParse, "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return err
 	}
@@ -64,12 +71,12 @@ func qualify(version, ref, output string) error {
 		return fmt.Errorf("module packaging requires a checkout with a .git directory")
 	}
 	archiveRoot := filepath.Dir(common)
-	commit, err := command(root, "git", "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	commit, err := command(root, "git", revParse, "--verify", "--end-of-options", ref+"^{commit}")
 	if err != nil {
 		return err
 	}
 	commit = strings.TrimSpace(commit)
-	tree, err := command(root, "git", "rev-parse", commit+"^{tree}")
+	tree, err := command(root, "git", revParse, commit+"^{tree}")
 	if err != nil {
 		return err
 	}
@@ -148,7 +155,7 @@ func qualify(version, ref, output string) error {
 	proxyURL := (&url.URL{Scheme: "file", Path: filepath.ToSlash(proxy)}).String()
 	env := environment(map[string]string{
 		"GOENV": "off", "GOWORK": "off", "GOTOOLCHAIN": "local", "GOFLAGS": "",
-		"GOMODCACHE": filepath.Join(output, "module-cache"),
+		"GOMODCACHE": filepath.Join(output, moduleCache),
 		"GOPROXY":    proxyURL + ",https://proxy.golang.org",
 		"GONOSUMDB":  modulePath, "GONOPROXY": "none", "GOPRIVATE": "", "GOSUMDB": "sum.golang.org",
 	})
@@ -158,14 +165,14 @@ func qualify(version, ref, output string) error {
 	}
 	defer log.Close()
 	for _, args := range [][]string{{"mod", "tidy"}, {"test", "-count=1", "-v", "./..."}} {
-		cmd := exec.Command("go", args...)
+		cmd := exec.Command(goBinary, args...)
 		cmd.Dir, cmd.Env = consumer, env
 		cmd.Stdout, cmd.Stderr = io.MultiWriter(os.Stdout, log), io.MultiWriter(os.Stderr, log)
 		if err = cmd.Run(); err != nil {
 			return fmt.Errorf("consumer go %v: %w", args, err)
 		}
 	}
-	cmd := exec.Command("go", "list", "-m", "-json", modulePath)
+	cmd := exec.Command(goBinary, "list", "-m", "-json", modulePath)
 	cmd.Dir, cmd.Env = consumer, env
 	selected, err := cmd.Output()
 	if err != nil {
@@ -178,11 +185,11 @@ func qualify(version, ref, output string) error {
 	if err = json.Unmarshal(selected, &installed); err != nil {
 		return err
 	}
-	expectedDir := filepath.Join(output, "module-cache", filepath.FromSlash(modulePath)+"@"+version)
+	expectedDir := filepath.Join(output, moduleCache, filepath.FromSlash(modulePath)+"@"+version)
 	if installed.Path != modulePath || installed.Version != version || installed.Dir != expectedDir || installed.Sum == "" || len(installed.Replace) != 0 {
 		return fmt.Errorf("unexpected consumer module selection: %s", selected)
 	}
-	downloaded, err := os.ReadFile(filepath.Join(output, "module-cache", "cache", "download", filepath.FromSlash(modulePath), "@v", version+".zip"))
+	downloaded, err := os.ReadFile(filepath.Join(output, moduleCache, "cache", "download", filepath.FromSlash(modulePath), "@v", version+".zip"))
 	if err != nil {
 		return err
 	}
@@ -194,7 +201,7 @@ func qualify(version, ref, output string) error {
 	if err = os.WriteFile(filepath.Join(output, "module.json"), selected, 0644); err != nil {
 		return err
 	}
-	cmd = exec.Command("go", "version")
+	cmd = exec.Command(goBinary, "version")
 	cmd.Dir, cmd.Env = consumer, env
 	compiler, err := cmd.Output()
 	if err != nil {
