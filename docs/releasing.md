@@ -5,7 +5,7 @@ release is a separate action requiring release-owner approval.
 
 ## Current publication hold
 
-All actual client releases are on hold until explicitly authorized again.
+All actual client releases are on hold until Aleks explicitly lifts the hold.
 For Go v2.4.0, the required server GA patches or CE 27.01 release must be
 available first. Mid-to-late January 2027 is a planning window, not automatic
 clearance. Preparation, review, qualification and merges may continue; do not
@@ -18,7 +18,7 @@ Record applicable positive and historical/unsupported operation controls against
 those GA artifacts and the final client using the
 [v2.4.0 compatibility matrix](releases/v2.4.0.md#operation-compatibility-matrix).
 Source backports, timestamped development snapshots, passing CI and a calendar
-date do not clear this gate. Explicit authorization lifting the hold must then
+date do not clear this gate. Explicit authorization from Aleks lifting the hold must then
 name the client version and reviewed release commit.
 
 ## Prepare the candidate
