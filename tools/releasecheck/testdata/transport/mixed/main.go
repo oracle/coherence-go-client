@@ -65,7 +65,8 @@ func main() {
 	r := registry()
 	open := func(transport coherence.Transport, address string) *coherence.Session {
 		return must(coherence.NewSession(ctx, coherence.WithAddress(address), coherence.WithPlainText(),
-			coherence.WithFormat("pof"), coherence.WithPOFRegistry(r), coherence.WithTransport(transport)))
+			coherence.WithFormat("pof"), coherence.WithPOFRegistry(r), coherence.WithTransport(transport),
+			coherence.WithSharedCacheHandles()))
 	}
 	g := open(coherence.TransportGRPC, grpcAddr)
 	defer closeSession(g)
@@ -88,6 +89,8 @@ func main() {
 	exchange(ctx, x, "grpc", "mixed")
 	presence(ctx, x)
 	presence(ctx, g)
+	ownership(ctx, x, g, r)
+	ownership(ctx, g, x, r)
 	hierarchy(ctx, x, g, r)
 	keys(ctx, x, g)
 	observe(ctx, "from-extend", x, g)
@@ -104,6 +107,46 @@ func main() {
 	closeSession(g)
 	equal(must(peer.Get(ctx, "hello")), "mixed")
 	fmt.Println("independent close in both directions verified")
+}
+
+func ownership(ctx context.Context, s, peer *coherence.Session, registry *pof.Registry) {
+	name := "ownership-" + string(s.GetTransport())
+	witness := must(coherence.GetNamedCache[string, int32](peer, name))
+	defer witness.Release()
+	m := must(coherence.GetNamedMap[string, int32](s, name))
+	c := must(coherence.GetNamedCache[string, int32](s, name))
+	require(m == c && c != witness, "map-first ownership")
+	must(m.Put(ctx, "value", 42))
+	equal(must(witness.Get(ctx, "value")), int32(42))
+	bad, err := coherence.GetNamedMap[string, pof.RawValue](s, name)
+	require(bad == nil && err != nil, "simultaneous raw and typed owners")
+	expiring, err := coherence.GetNamedCache[string, int32](s, name, coherence.WithExpiry(time.Minute))
+	require(expiring == nil && err != nil, "changed default expiry under a map")
+	c.Release()
+	_, err = m.Get(ctx, "value")
+	require(errors.Is(err, coherence.ErrReleased), "released cache left map active")
+
+	raw := must(coherence.GetNamedCache[string, pof.RawValue](s, name))
+	alias := must(coherence.GetNamedMap[string, pof.RawValue](s, name))
+	require(raw == alias, "cache-first raw ownership")
+	m.Release()
+	require(errors.Is(c.Destroy(ctx), coherence.ErrReleased), "retired alias attempted destroy")
+	v := must(alias.Get(ctx, "value"))
+	want := must(pof.NewSerializer[int32](pof.NewCodec(registry)).Serialize(42))
+	require(v != nil && bytes.Equal(v.Bytes(), want), "raw POF after local release")
+	alias.Release()
+	_, err = raw.Get(ctx, "value")
+	require(errors.Is(err, coherence.ErrReleased), "released map left cache active")
+
+	fresh := must(coherence.GetNamedCache[string, int32](s, name, coherence.WithExpiry(time.Minute)))
+	defer fresh.Release()
+	require(fresh != c && fresh == must(coherence.GetNamedCache[string, int32](s, name)), "cache expiry lost")
+	conflict, err := coherence.GetNamedMap[string, int32](s, name)
+	require(conflict == nil && err != nil, "map inherited cache-only expiry")
+	raw.Release()
+	equal(must(witness.Put(ctx, "value", 43)), int32(42))
+	equal(must(fresh.Get(ctx, "value")), int32(43))
+	fmt.Println(s.GetTransport(), "shared map, cache, raw, expiry and stale release verified")
 }
 
 func presence(ctx context.Context, s *coherence.Session) {
@@ -211,21 +254,30 @@ func observe(ctx context.Context, name string, writer, reader *coherence.Session
 }
 
 func destroy(ctx context.Context, name string, writer, reader *coherence.Session) {
+	wm := must(coherence.GetNamedMap[string, int32](writer, name))
 	w := must(coherence.GetNamedCache[string, int32](writer, name))
 	r := must(coherence.GetNamedCache[string, int32](reader, name))
+	rm := must(coherence.GetNamedMap[string, int32](reader, name))
+	require(wm == w && rm == r, "destroy handles not shared")
 	must(w.Put(ctx, "key", 42))
 	equal(must(r.Get(ctx, "key")), int32(42))
 	gone := make(chan struct{}, 1)
 	r.AddLifecycleListener(coherence.NewMapLifecycleListener[string, int32]().OnDestroyed(
 		func(coherence.MapLifecycleEvent[string, int32]) { gone <- struct{}{} }))
-	check(w.Destroy(ctx))
+	check(wm.Destroy(ctx))
 	select {
 	case <-gone:
 	case <-time.After(10 * time.Second):
 		panic("missing peer destruction: " + name)
 	}
-	_, err := r.Get(ctx, "key")
-	require(errors.Is(err, coherence.ErrDestroyed), "destroyed alias remained active")
+	for _, alias := range []coherence.NamedMap[string, int32]{wm, w, rm, r} {
+		_, err := alias.Get(ctx, "key")
+		require(errors.Is(err, coherence.ErrDestroyed), "destroyed alias remained active")
+	}
+	reopened := must(coherence.GetNamedCache[string, int32](reader, name))
+	defer reopened.Release()
+	rm.Release()
+	require(must(reopened.Get(ctx, "key")) == nil, "data survived destroy")
 	fmt.Println(name, "peer destruction verified")
 }
 

@@ -11,6 +11,36 @@ session for each provider. See [using both transports](transport-consumers.md)
 for the installed consumer checks and migration guidance.
 An unavailable endpoint or an unsupported operation never switches providers.
 
+## Sharing map and cache handles
+
+Use `coherence.WithSharedCacheHandles()` when opening a session to use
+one owner per cache name with either transport. Extend always uses this
+policy. On gRPC it is opt-in because existing programs can keep a
+`NamedMap` and a `NamedCache` with the same name, different value types
+or near-cache settings, and release them independently. Changing that
+default could invalidate a live reader when a writer calls `Release`.
+Explicitly selecting `TransportGRPC` preserves the existing default too.
+
+| Within a session | Default gRPC | Shared gRPC and native Extend |
+| --- | --- | --- |
+| Same name and compatible options | One handle per accessor | Both accessors return the same handle in either order |
+| Type binding | Independent for map and cache | Exact key and value types, including `pof.RawValue` |
+| Local release | Retires all aliases of that accessor | Retires all aliases of both accessors |
+| Server destroy | Affects the backing cache across sessions | Same |
+
+Shared handles require a nonblank name. Repeat matching near-cache
+settings on every acquisition. A map cannot use a nonzero default
+expiry. A map and a cache can therefore share a handle only at the
+zero default. Cache-only callers can omit a previously configured
+expiry or specify the same effective duration. Use `PutWithExpiry`
+for individual writes on a shared zero-default cache.
+
+In shared mode, release before changing types or options, or open a
+second session for a simultaneous raw or typed handle. A fresh handle
+can still read the data. Releasing an old alias again has no effect.
+Closing one session leaves the others usable. Use `Destroy` only when
+you intend to remove the data for everyone.
+
 ## Connect to an Extend proxy
 
 Use the TCP port of a POF Extend proxy listening on loopback. The example

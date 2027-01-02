@@ -8,10 +8,13 @@ package coherence
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
+	"time"
+
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/processors"
-	"time"
 )
 
 var _ NamedCache[string, string] = &NamedCacheClient[string, string]{}
@@ -114,60 +117,24 @@ func (nc *NamedCacheClient[K, V]) Truncate(ctx context.Context) error {
 // Note: the removal of entries caused by this operation will not be observable.
 func (nc *NamedCacheClient[K, V]) Destroy(ctx context.Context) error {
 	bc := nc.baseClient
-	s := bc.session
 	if nc.extend != nil {
 		return nc.destroyExtend(ctx)
 	}
-	if s.GetProtocolVersion() > 0 {
+	if bc.session.GetProtocolVersion() > 0 {
 		return bc.destroyV1(ctx)
 	}
-
-	// protect updates to maps
-	s.mapMutex.Lock()
-	defer s.mapMutex.Unlock()
-
-	nameMap := convertNamedCacheClient[K, V](nc)
-
-	if err := executeDestroy(ctx, bc, nameMap); err != nil {
-		return err
-	}
-
-	// remove the cache from the session.cache map
-	s.clientMutex.Lock()
-	delete(s.caches, nc.Name())
-	s.clientMutex.Unlock()
-
-	return nil
+	return bc.destroyV0(ctx, nc)
 }
 
 // Release releases the instance of [NamedCache].
 // This operation does not affect the contents of the [NamedCache], but only releases the client
 // resources. To access the [NamedCache], you must get a new instance.
 func (nc *NamedCacheClient[K, V]) Release() {
-	s := nc.session
 	if nc.extend != nil {
 		nc.releaseExtend()
 		return
 	}
-	nc.listeners.set.recovery.interrupt()
-
-	// protect updates to maps
-	s.mapMutex.Lock()
-	defer s.mapMutex.Unlock()
-	s.clientMutex.Lock()
-	if s.caches[nc.name] != nc {
-		s.clientMutex.Unlock()
-		return
-	}
-	delete(s.caches, nc.name)
-	last := s.maps[nc.name] == nil
-	s.clientMutex.Unlock()
-
-	nc.detachListeners(true)
-	executeRelease[K, V](nc.baseClient, nc.NamedCache)
-	if s.GetProtocolVersion() > 0 && last {
-		s.cacheIDMap.Remove(nc.name)
-	}
+	nc.baseClient.releaseGRPC(nc)
 }
 
 // ContainsKey returns true if this [NamedCache] contains a mapping for the specified key.
@@ -589,18 +556,26 @@ func (nc *NamedCacheClient[K, V]) String() string {
 		nc.Name(), nc.format, nc.cacheOpts.NearCacheOptions)
 }
 
-// getNamedCache gets a [NamedCache] of the generic type specified or if a cache already exists with the
-// same type parameters, it will return it otherwise it will create a new one.
-func getNamedCache[K comparable, V any](session *Session, name string, sOpts *SessionOptions, options ...func(cache *CacheOptions)) (*NamedCacheClient[K, V], error) {
+// getNamedCache owns both accessors in shared mode. Validate conflicts
+// under the same lock as registration, before opening a channel or stream.
+func getNamedCache[K comparable, V any](session *Session, name string, allowExpiry bool, options ...func(*CacheOptions)) (NamedCache[K, V], error) {
+	sOpts := session.sessOpts
 	format := sOpts.Format
+	native := session.GetTransport() == TransportExtend
+	if native {
+		if _, reserved := sOpts.extendQueue(name); reserved {
+			return nil, fmt.Errorf("%w: cache %q is reserved for an Extend queue", ErrUnsupportedOperation, name)
+		}
+	}
+	if (native || sOpts.sharedCacheHandles) && strings.TrimSpace(name) == "" {
+		return nil, errors.New("a shared cache requires a nonblank name")
+	}
 
+	session.mapMutex.Lock()
+	defer session.mapMutex.Unlock()
 	if session.IsClosed() {
 		return nil, ErrClosed
 	}
-
-	// protect updates to maps
-	session.mapMutex.Lock()
-	defer session.mapMutex.Unlock()
 
 	existingCache := session.getNamedCacheClient(name)
 	existing, typed := existingCache.(*NamedCacheClient[K, V])
@@ -617,6 +592,9 @@ func getNamedCache[K comparable, V any](session *Session, name string, sOpts *Se
 		f(cacheOptions)
 	}
 
+	if !allowExpiry && cacheOptions.DefaultExpiry != 0 {
+		return nil, errors.New("you cannot use a non-zero expiry for a NamedMap")
+	}
 	if err := checkCacheExpiry(singlePutExpiry(cacheOptions.DefaultExpiry)); err != nil {
 		return nil, err
 	}
@@ -645,8 +623,10 @@ func getNamedCache[K comparable, V any](session *Session, name string, sOpts *Se
 		if current, requested := singlePutExpiry(existing.cacheOpts.DefaultExpiry), singlePutExpiry(cacheOptions.DefaultExpiry); current != requested {
 			return nil, fmt.Errorf("NamedCache %q already has default expiry %s, requested %s", name, current, requested)
 		}
-		session.debug("using existing NamedCache %v", existing)
 		return existing, nil
+	}
+	if native {
+		return newExtendCache[K, V](session, name, cacheOptions)
 	}
 
 	newCache := &NamedCacheClient[K, V]{

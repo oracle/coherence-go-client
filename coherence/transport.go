@@ -59,6 +59,17 @@ func WithTransport(t Transport) func(*SessionOptions) {
 	}
 }
 
+// WithSharedCacheHandles makes [GetNamedMap] and [GetNamedCache] share one
+// handle per nonblank name within a session. Both accessors must use the same
+// key and value types and near-cache options. Maps require zero default expiry.
+// Releasing any alias retires all aliases and preserves the stored data.
+//
+// Extend always uses this policy. By default gRPC keeps separate map and
+// cache handles so that they can be configured and released independently.
+func WithSharedCacheHandles() func(*SessionOptions) {
+	return func(o *SessionOptions) { o.sharedCacheHandles = true }
+}
+
 // WithExtendProxy selects the exact Extend proxy service. Use WithScope
 // with an unqualified service, or supply "scope:service" here. Required for
 // WithAddress("coherence:///host:port/cluster"), optional on direct routes.
@@ -289,57 +300,15 @@ func (s *Session) openExtend(ctx context.Context) (*Session, error) {
 // The association must be deterministic and agree with the storage members.
 type KeyAssociation interface{ GetAssociatedKey() any }
 
-// Both public entry points use the same cache handle and type binding.
-func getExtendCache[K comparable, V any](s *Session, name string, allowExpiry bool, options ...func(*CacheOptions)) (NamedCache[K, V], error) {
-	if _, reserved := s.sessOpts.extendQueue(name); reserved {
-		return nil, fmt.Errorf("%w: cache %q is reserved for an Extend queue", ErrUnsupportedOperation, name)
-	}
-	if strings.TrimSpace(name) == "" {
-		return nil, errors.New("Extend requires a nonblank cache name")
-	}
-	s.mapMutex.Lock()
-	defer s.mapMutex.Unlock()
-	if s.IsClosed() {
-		return nil, ErrClosed
-	}
-	existing := s.getNamedCacheClient(name)
-	cache, ok := existing.(*NamedCacheClient[K, V])
-	var opts CacheOptions
-	if ok {
-		opts.DefaultExpiry = cache.cacheOpts.DefaultExpiry
-	}
-	for _, apply := range options {
-		apply(&opts)
-	}
-	if !allowExpiry && opts.DefaultExpiry != 0 {
-		return nil, errors.New("you cannot use a non-zero expiry for a NamedMap")
-	}
-	if err := checkCacheExpiry(singlePutExpiry(opts.DefaultExpiry)); err != nil {
-		return nil, err
-	}
-	if err := opts.configureNearCache(); err != nil {
-		return nil, err
-	}
-
-	if existing != nil {
-		if !ok {
-			return nil, getExistingError("NamedCache", name)
-		}
-		if !isNearCacheEqual[K, V](cache.nearCache, opts.NearCacheOptions) {
-			return nil, getExistingNearCacheError("NamedCache", name)
-		}
-		if singlePutExpiry(cache.cacheOpts.DefaultExpiry) != singlePutExpiry(opts.DefaultExpiry) {
-			return nil, fmt.Errorf("NamedCache %q already has default expiry %s, requested %s", name, cache.cacheOpts.DefaultExpiry, opts.DefaultExpiry)
-		}
-		return cache, nil
-	}
+// The caller holds mapMutex and has validated the shared name and options.
+func newExtendCache[K comparable, V any](s *Session, name string, opts *CacheOptions) (NamedCache[K, V], error) {
 	ctx, cancel := context.WithTimeout(context.Background(), s.GetRequestTimeout())
 	defer cancel()
 	channel, err := s.extend.Ensure(ctx, name)
 	if err != nil {
 		return nil, extendError(err)
 	}
-	bc := newBaseClient[K, V](s, name, s.sessOpts.Format, s.sessOpts, &opts)
+	bc := newBaseClient[K, V](s, name, s.sessOpts.Format, s.sessOpts, opts)
 	bc.extend = channel
 	if reflect.TypeFor[K]().Kind() == reflect.Interface || reflect.TypeFor[K]().Implements(reflect.TypeFor[KeyAssociation]()) {
 		channel.AssociatedKey = func(frame []byte) ([]byte, error) {
@@ -355,7 +324,7 @@ func getExtendCache[K comparable, V any](s *Session, name string, allowExpiry bo
 			return nil, nil
 		}
 	}
-	cache = &NamedCacheClient[K, V]{baseClient: bc}
+	cache := &NamedCacheClient[K, V]{baseClient: bc}
 	bc.extendSource = cache
 	if bc.nearCache != nil {
 		if err = bc.ensureWatch(ctx); err == nil {

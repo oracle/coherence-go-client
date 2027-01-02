@@ -102,6 +102,7 @@ type Session struct {
 type SessionOptions struct {
 	transport          Transport
 	invalidTransport   bool
+	sharedCacheHandles bool
 	extendProxy        string
 	extendIdentity     *extendIdentity
 	verifiedExpiry     *expiryPolicy
@@ -886,6 +887,8 @@ func checkCacheFormat[V any](format string) error {
 // GetNamedMap returns a [NamedMap] from a session. If there is an existing [NamedMap] defined with the same
 // type parameters and name it will be returned, otherwise a new instance will be returned.
 // An error will be returned if there already exists a [NamedMap] with the same name and different type parameters.
+// On Extend or with [WithSharedCacheHandles], a compatible [NamedCache] of
+// the same name is also reused. Its default expiry must be zero.
 //
 //	// connect to the default address localhost:1408
 //	session, err = coherence.NewSession(ctx)
@@ -898,8 +901,8 @@ func checkCacheFormat[V any](format string) error {
 //	    log.Fatal(err)
 //	}
 func GetNamedMap[K comparable, V any](session *Session, cacheName string, options ...func(session *CacheOptions)) (NamedMap[K, V], error) {
-	if session.GetTransport() == TransportExtend {
-		return getExtendCache[K, V](session, cacheName, false, options...)
+	if session.GetTransport() == TransportExtend || session.sessOpts.sharedCacheHandles {
+		return getNamedCache[K, V](session, cacheName, false, options...)
 	}
 	return getNamedMap[K, V](session, cacheName, session.sessOpts, options...)
 }
@@ -929,10 +932,7 @@ func GetNamedMap[K comparable, V any](session *Session, cacheName string, option
 //
 //	namedCache, err := coherence.GetNamedCache[int, Person](session, "cache-expiry", coherence.WithExpiry(time.Duration(5)*time.Second))
 func GetNamedCache[K comparable, V any](session *Session, cacheName string, options ...func(session *CacheOptions)) (NamedCache[K, V], error) {
-	if session.GetTransport() == TransportExtend {
-		return getExtendCache[K, V](session, cacheName, true, options...)
-	}
-	return getNamedCache[K, V](session, cacheName, session.sessOpts, options...)
+	return getNamedCache[K, V](session, cacheName, true, options...)
 }
 
 // IsClosed returns true if the Session is closed. Returns false otherwise.

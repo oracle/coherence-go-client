@@ -14,6 +14,7 @@ proxies and a caller-provided context, open the two clients as follows.
 ```go
 grpcSession, err := coherence.NewSession(ctx,
     coherence.WithAddress(grpcAddress), coherence.WithPlainText(),
+    coherence.WithSharedCacheHandles(),
     coherence.WithTransport(coherence.TransportGRPC), coherence.WithFormat("pof"))
 if err != nil {
     return err
@@ -28,6 +29,10 @@ if err != nil {
 }
 defer extendSession.Close()
 ```
+
+The example opts into [shared map and cache handles](session-transport.md#sharing-map-and-cache-handles)
+on gRPC to match Extend. Omit `WithSharedCacheHandles` if your gRPC
+application needs separately configured map and cache handles.
 
 Both use the existing Go module and exported cache API. The installed
 binaries still include Go gRPC dependencies even when an application opens
@@ -85,8 +90,11 @@ binaries. The mixed application edits a Java parcel via Extend and gRPC
 while retaining unread POF hierarchy levels and nested fields. Both POF
 providers take turns as writer and observer. After listener registration,
 the observer checks old and new values, a filtered query and an exact
-64-bit sum. Tests destroy disposable caches in both directions, release
-and reacquire handles and close sessions independently.
+64-bit sum. The default gRPC application keeps its map usable after cache
+release. With shared ownership the mixed application uses both acquisition
+orders, checks raw POF after typed release, rejects incompatible expiry,
+and exercises a stale alias after reacquisition. It destroys disposable
+caches in both directions, checks all aliases and closes sessions independently.
 [Java](../tools/releasecheck/testdata/ConsumerPeer.java) checks final storage.
 
 The matrix qualifies this cache deployment only. Separate

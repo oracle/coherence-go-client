@@ -71,6 +71,11 @@ public final class ConsumerPeer {
                 var rows = CacheFactory.getCache(name);
                 require(rows.size() == 2 && Long.valueOf(9007199254740993L).equals(rows.get("wide"))
                         && Long.valueOf(2).equals(rows.get("two")), name);
+                require(CacheFactory.getCache(name + "-temporary").isEmpty(), "destroy " + name);
+            }
+            for (String name : new String[]{"ownership-grpc", "ownership-extend"}) {
+                var rows = CacheFactory.getCache(name);
+                require(rows.size() == 1 && Integer.valueOf(43).equals(rows.get("value")), name);
             }
             var widths = CacheFactory.getCache("widths");
             require(widths.size() == 2 && "int".equals(widths.get(42)) && "long".equals(widths.get(42L)), "widths");

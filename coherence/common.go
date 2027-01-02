@@ -343,51 +343,90 @@ func executeTruncate[K comparable, V any](ctx context.Context, bc *baseClient[K,
 	return err
 }
 
-// executeDestroy executes the destroy operation against a baseClient.
-func executeDestroy[K comparable, V any](ctx context.Context, bc *baseClient[K, V], nm NamedMap[K, V]) error {
-	err := bc.ensureClientConnection()
-	if err != nil {
+// destroyV0 serializes the name-based RPC with release and reacquisition.
+func (bc *baseClient[K, V]) destroyV0(ctx context.Context, owner NamedMap[K, V]) error {
+	s := bc.session
+	s.mapMutex.Lock()
+	err := bc.destroyLegacyCache(ctx)
+	if err == nil {
+		s.removeHandle(bc.name, owner)
+		bc.detachListeners(false)
+		bc.destroyed.Store(true)
+	}
+	s.mapMutex.Unlock()
+	if err == nil {
+		bc.notifyReleased(owner)
+	}
+	return err
+}
+
+func (bc *baseClient[K, V]) destroyLegacyCache(ctx context.Context) error {
+	if err := bc.ensureClientConnection(); err != nil {
 		return err
 	}
-
-	newCtx, cancel := bc.session.ensureContext(ctx)
+	ctx, cancel := bc.session.ensureContext(ctx)
 	if cancel != nil {
 		defer cancel()
 	}
-
 	defer bc.session.fenceNear(bc.name)()
 	request := pb.DestroyRequest{Cache: bc.name, Scope: bc.sessionOpts.Scope}
-	if _, err = bc.client.Destroy(newCtx, &request); err != nil {
-		return err
-	}
-
-	bc.detachListeners(false)
-	executeRelease[K, V](bc, nm)
-
-	if manager := bc.eventManager; manager != nil {
-		manager.close()
-	}
-
-	// make the baseClient as destroyed as it can no longer be used
-	bc.destroyed.Store(true)
-
-	return nil
+	_, err := bc.client.Destroy(ctx, &request)
+	return err
 }
 
-// executeRelease releases a NamedCache or NamedMap.
-func executeRelease[K comparable, V any](bc *baseClient[K, V], nm NamedMap[K, V]) {
-	// A concurrent view either observes this flag or receives Released.
-	bc.released.Store(true)
-	if bc.session.GetProtocolVersion() == 0 {
-		bc.eventManager.dispatch(Released, func() MapLifecycleEvent[K, V] {
-			return newMapLifecycleEvent(nm, Released)
-		})
+// removeHandle runs under mapMutex and checks identity again after waiting
+// for it. A legacy gRPC sibling can still own the v1 cache ID.
+func (s *Session) removeHandle(name string, owner any) (removed, last bool) {
+	s.clientMutex.Lock()
+	defer s.clientMutex.Unlock()
+	switch owner {
+	case s.caches[name]:
+		delete(s.caches, name)
+		return true, s.maps[name] == nil
+	case s.maps[name]:
+		delete(s.maps, name)
+		return true, s.caches[name] == nil
+	default:
+		return false, false
+	}
+}
 
-		if manager := bc.eventManager; manager != nil {
-			manager.close()
+func (bc *baseClient[K, V]) releaseGRPC(owner NamedMap[K, V]) {
+	s := bc.session
+	// Unblock a pending recovery ACK before waiting for mapMutex. A stale
+	// alias must never cancel the session-wide v1 attempt of its successor.
+	s.clientMutex.RLock()
+	if s.caches[bc.name] != owner && s.maps[bc.name] != owner {
+		s.clientMutex.RUnlock()
+		return
+	}
+	bc.listeners.set.recovery.interrupt()
+	s.clientMutex.RUnlock()
+
+	s.mapMutex.Lock()
+	removed, last := s.removeHandle(bc.name, owner)
+	if removed {
+		bc.detachListeners(true)
+		if last && s.GetProtocolVersion() > 0 {
+			s.cacheIDMap.Remove(bc.name)
 		}
+	}
+	s.mapMutex.Unlock()
+	if removed {
+		bc.notifyReleased(owner)
+	}
+}
+
+// Run user code only after the registry and subscriptions are retired.
+// A callback may immediately reacquire the name, even with new types.
+func (bc *baseClient[K, V]) notifyReleased(owner NamedMap[K, V]) {
+	if bc.getProtocolVersion() == 0 {
+		bc.eventManager.close()
+		bc.eventManager.dispatch(Released, func() MapLifecycleEvent[K, V] {
+			return newMapLifecycleEvent(owner, Released)
+		})
 	} else {
-		bc.generateMapLifecycleEvent(nm, Released)
+		bc.generateMapLifecycleEvent(owner, Released)
 	}
 }
 

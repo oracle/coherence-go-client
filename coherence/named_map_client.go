@@ -459,53 +459,17 @@ func (nm *NamedMapClient[K, V]) Truncate(ctx context.Context) error {
 // Note: the removal of entries caused by this operation will not be observable.
 func (nm *NamedMapClient[K, V]) Destroy(ctx context.Context) error {
 	bc := nm.baseClient
-	s := bc.session
-	if s.GetProtocolVersion() > 0 {
+	if bc.session.GetProtocolVersion() > 0 {
 		return bc.destroyV1(ctx)
 	}
-
-	// protect updates to maps
-	s.mapMutex.Lock()
-	defer s.mapMutex.Unlock()
-
-	namedMap := convertNamedMapClient[K, V](nm)
-
-	if err := executeDestroy(ctx, bc, namedMap); err != nil {
-		return err
-	}
-
-	// remove the cache from the session.cache map
-	s.clientMutex.Lock()
-	delete(s.maps, nm.Name())
-	s.clientMutex.Unlock()
-
-	return nil
+	return bc.destroyV0(ctx, nm)
 }
 
 // Release releases the instance of [NamedMap].
 // This operation does not affect the contents of the [NamedMap], but only releases the client
 // resources. To access the [NamedMap], you must get a new instance.
 func (nm *NamedMapClient[K, V]) Release() {
-	s := nm.session
-	nm.listeners.set.recovery.interrupt()
-
-	// protect updates to maps
-	s.mapMutex.Lock()
-	defer s.mapMutex.Unlock()
-	s.clientMutex.Lock()
-	if s.maps[nm.name] != nm {
-		s.clientMutex.Unlock()
-		return
-	}
-	delete(s.maps, nm.name)
-	last := s.caches[nm.name] == nil
-	s.clientMutex.Unlock()
-
-	nm.detachListeners(true)
-	executeRelease[K, V](nm.baseClient, nm.NamedMap)
-	if s.GetProtocolVersion() > 0 && last {
-		s.cacheIDMap.Remove(nm.name)
-	}
+	nm.baseClient.releaseGRPC(nm)
 }
 
 // ContainsKey returns true if the [NamedMap] contains a mapping for the specified key.
