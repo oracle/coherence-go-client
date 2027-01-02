@@ -50,7 +50,7 @@ func TestJavaTopics(t *testing.T) {
 	}
 	observed, err := coherence.CreateSubscriber[int64](ctx, s, "from-java", subscriber.InSubscriberGroup("go"))
 	check(t, err)
-	if c := s.Capabilities(); c.NamedTopicVersion != 1 || c.TopicServiceVersion != 1 || c.NamedCacheVersion != 12 {
+	if c := s.Capabilities(); c.NamedTopicVersion != 1 || c.TopicServiceVersion != 1 || c.NamedCacheVersion != 13 {
 		t.Fatalf("unexpected negotiation: %+v", c)
 	}
 	rows, err := coherence.ReceiveWait(ctx, observed)

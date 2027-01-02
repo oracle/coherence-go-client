@@ -68,7 +68,7 @@ jobs:
               --output "$EXTEND_OTEL_DIR/$jar"
             echo "$digest  $EXTEND_OTEL_DIR/$jar" | sha256sum --check
           done < coherence/internal/extend/testdata/tracing/jars.sha256
-          go test -race -v -count=1 -timeout=4m -run '^TestJavaReadiness$' ./coherence/internal/extend
+          go test -race -v -count=1 -timeout=4m -run '^TestJava(Readiness|ContinuousOwners)$' ./coherence/internal/extend
           go test -race -v -count=1 -timeout=4m -run '^TestJava(Cache|Connectivity|Topics|Queues|Tracing)$' ./coherence/internal/extend
       - name: Capture local read latency, allocations and RPC counts
         run: go test -run '^$' -bench '^BenchmarkNearReads$' -benchtime=1000x -benchmem -count=3 ./coherence

@@ -52,7 +52,7 @@ func TestTraceProperties(t *testing.T) {
 		ctx, err := WithTrace(t.Context(), traceParent, state)
 		check(t, err)
 		for kind, index := range fields {
-			for _, version := range []int64{10, 11, 12} {
+			for _, version := range []int64{10, 11, 12, 13} {
 				op := operation{code: kind}
 				want := request(7, kind, version, 42)
 				var cookie []byte
@@ -64,7 +64,7 @@ func TestTraceProperties(t *testing.T) {
 				if m := op.request(t.Context(), 7, version, 42, cookie); !bytes.Equal(m, want) {
 					t.Fatalf("untraced %d", kind)
 				}
-				if version == 12 {
+				if version >= 12 {
 					want = append(want, expectedTrace(t, index, state)...)
 				}
 				if m := op.request(ctx, 7, version, 42, cookie); !bytes.Equal(m, want) {
@@ -205,7 +205,7 @@ func TestTraceAcrossGenerations(t *testing.T) {
 	check(t, err)
 	type generation struct{ client, peer *Session }
 	var queue []generation
-	for _, versions := range [][2]int32{{2, 12}, {1, 11}, {1, 12}, {2, 10}, {2, 12}} {
+	for _, versions := range [][2]int32{{2, 12}, {1, 11}, {1, 12}, {2, 10}, {2, 13}} {
 		s, p := newGeneration(t)
 		s.profile.Service, s.profile.NamedCache = versions[0], versions[1]
 		queue = append(queue, generation{s, p})
@@ -260,13 +260,13 @@ func TestTraceAcrossGenerations(t *testing.T) {
 		ack := message(wireBytes(t, "000e04004202034107"))
 		respond(t, p, append(ack, expectedTrace(t, 6, "")...))
 		req = request(7, 1, s.cacheVersion(), 3)
-		if s.cacheVersion() == 12 {
+		if s.cacheVersion() >= 12 {
 			req = append(req, expectedTrace(t, 1, "")...)
 		}
 		expect(req)
 		answer = request(7, 0, s.cacheVersion(), 3)
 		answer.ints(3, pofInt32, 1)
-		if s.cacheVersion() == 12 {
+		if s.cacheVersion() >= 12 {
 			answer = append(answer, expectedTrace(t, 6, "")...)
 		}
 		respond(t, p, answer)

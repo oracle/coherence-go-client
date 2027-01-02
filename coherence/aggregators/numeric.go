@@ -46,12 +46,16 @@ func (a *primitiveAggregator[E, R]) MarshalJSON() ([]byte, error) {
 	}{a.Type, *a.Extractor, false})
 }
 
+const longSumID = 38
+
+func (a *primitiveAggregator[E, R]) continuousExtend() bool { return a.id == longSumID }
+
 // LongSum sums non-null numbers using Java longValue and signed 64-bit
 // arithmetic. Integer inputs retain all 64 bits. Floating inputs lose their
 // fractional part. Sum overflow wraps. An empty selection returns nil.
 // JSON requires the aliases added by Coherence #264.
 func LongSum[E processors.Number](e extractors.ValueExtractor[any, E]) Aggregator[int64] {
-	return primitive[int64]("LongSum", 38, e)
+	return primitive[int64]("LongSum", longSumID, e)
 }
 
 // LongMin returns the minimum Java longValue, or nil if no non-null

@@ -477,14 +477,16 @@ Equivalent definitions share the registration. Closing a session does
 not remove it. An interrupted call may already have changed the service.
 The client never retries a registration or removal.
 
-Count, Min, Max, Sum, Average and Distinct can use a supported view
-predicate. The constructor freezes the serialized controls. A query
+Extend NamedCache 13 supports Count and LongSum. gRPC supports Count,
+Min, Max, Sum, Average and Distinct, plus LongSum with POF. Use a supported
+view predicate. The constructor freezes the serialized controls. A query
 returns the aggregate at the time of the request. It does not stream
 updates or keep a local copy of matching rows.
 
-Each operation uses a separate subchannel on the session connection.
-It negotiates CacheService protocol 2 inside the v1 gRPC service.
-A v0 session or a proxy selecting version 1 returns
+Each gRPC operation negotiates CacheService protocol 2 on a dedicated
+subchannel inside the v1 service. Extend checks the current cache channel
+on every operation. A gRPC v0 session, a gRPC proxy selecting version 1,
+or an Extend channel below NamedCache 13 returns
 [ErrContinuousAggregationUnsupported]. All storage members must also
 advertise support. A service rejection is returned to the caller.
 Ordinary cache calls and messaging keep their original protocols.

@@ -90,7 +90,7 @@ func (m *message) cacheTrace(ctx context.Context, kind, version int64) {
 		field = 1
 	case containsValue, getAll, putAll, clearCache:
 		field = 2
-	case aggregateKeys, aggregateFilter, invokeKeys, invoke, remove:
+	case aggregateKeys, aggregateFilter, continuous, invokeKeys, invoke, remove:
 		field = 3
 	case invokeFilter:
 		field = 4
@@ -202,7 +202,7 @@ func (d *decoder) endResponse(version, kind int64) {
 	if kind == partial {
 		index = 9
 	}
-	// CacheService 2, pre-negotiation Messaging 4, and NamedCache 12.
+	// CacheService 2, pre-negotiation Messaging 4, and NamedCache 12 or later.
 	if (version != 2 && version != 4 && version < 12) || field != index {
 		d.err = errWire
 		return

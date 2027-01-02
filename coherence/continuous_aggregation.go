@@ -13,14 +13,15 @@ import (
 
 	"github.com/oracle/coherence-go-client/v2/coherence/aggregators"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
+	"github.com/oracle/coherence-go-client/v2/coherence/internal/extend"
 	pb "github.com/oracle/coherence-go-client/v2/proto/v1"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 // ErrContinuousAggregationUnsupported means the proxy did not negotiate
-// CacheService protocol 2. Backing service errors are returned separately.
-var ErrContinuousAggregationUnsupported = errors.New("continuous aggregation requires CacheService protocol 2")
+// gRPC CacheService 2 or Extend NamedCache 13. Storage errors are separate.
+var ErrContinuousAggregationUnsupported = errors.New("continuous aggregation requires gRPC CacheService 2 or Extend NamedCache 13")
 
 // ContinuousAggregation describes a server-maintained aggregate. Registration
 // is shared by equivalent definitions on the cache. It is independent of the
@@ -32,15 +33,20 @@ type ContinuousAggregation[K comparable, V, R any] struct {
 }
 
 // NewContinuousAggregation freezes a definition locally without registering
-// it. Use a supported view predicate and a continuous aggregator. CacheService
-// protocol 2 and backing service support are both required.
+// it. Use a supported view predicate and a continuous aggregator.
+// Extend supports Count and LongSum on NamedCache 13. gRPC requires
+// CacheService 2. LongSum requires POF. Both require capable storage.
 func NewContinuousAggregation[K comparable, V, R any](source NamedMap[K, V], predicate filters.Filter, aggr aggregators.Aggregator[R]) (*ContinuousAggregation[K, V, R], error) {
-	if source == nil || !filters.IsViewPredicate(predicate) || !aggregators.SupportsContinuous(aggr) {
+	if source == nil || !filters.IsViewPredicate(predicate) {
 		return nil, errors.New("continuous aggregation requires a source, supported predicate and continuous aggregator")
 	}
 	bc := source.getBaseClient()
-	if bc.extend != nil {
+	shared := bc.format == "pof" && aggregators.SupportsContinuousExtend(aggr)
+	if bc.extend != nil && !shared {
 		return nil, ErrUnsupportedOperation
+	}
+	if !shared && !aggregators.SupportsContinuous(aggr) {
+		return nil, errors.New("unsupported continuous aggregator")
 	}
 	if bc.getProtocolVersion() == 0 {
 		return nil, ErrContinuousAggregationUnsupported
@@ -81,18 +87,40 @@ func (c *ContinuousAggregation[K, V, R]) Query(ctx context.Context) (*R, error) 
 	return decodeJSON[R](data, true)
 }
 
-// A continuous definition is cache-scoped, not a stream subscription.
-// Use a dedicated subchannel so negotiating version 2 never changes the
-// ordinary session or its listener and cache ID maps.
 func (c *ContinuousAggregation[K, V, R]) request(parent context.Context, op pb.ContinuousAggregationRequest_Operation) ([]byte, error) {
 	bc := c.bc
 	ctx, cancel := bc.session.ensureContext(parent)
 	if cancel != nil {
 		defer cancel()
 	}
-	if err := bc.ensureClientConnectionContext(ctx); err != nil {
+	if err := bc.ensureEntryConnection(ctx); err != nil {
 		return nil, err
 	}
+	if bc.extend != nil {
+		var action extend.ContinuousAction
+		switch op {
+		case pb.ContinuousAggregationRequest_Register:
+			action = extend.ContinuousRegister
+		case pb.ContinuousAggregationRequest_Remove:
+			action = extend.ContinuousRemove
+		case pb.ContinuousAggregationRequest_Query:
+			action = extend.ContinuousQuery
+		default:
+			return nil, ErrUnsupportedOperation
+		}
+		data, err := bc.extend.Continuous(ctx, c.filter, c.agent, action)
+		if errors.Is(err, extend.ErrContinuousUnsupported) {
+			return nil, errors.Join(ErrContinuousAggregationUnsupported, ErrUnsupportedOperation)
+		}
+		return data, extendError(err)
+	}
+	return c.requestGRPC(ctx, op)
+}
+
+// Negotiate version 2 on a dedicated gRPC subchannel. The ordinary cache
+// stream keeps its negotiated protocol, listener registrations and cache IDs.
+func (c *ContinuousAggregation[K, V, R]) requestGRPC(ctx context.Context, op pb.ContinuousAggregationRequest_Operation) ([]byte, error) {
+	bc := c.bc
 	m := &streamManagerV1{session: bc.session, proxyProtocol: cacheServiceProtocol, continuous: true, requests: make(map[int64]proxyRequestChannel)}
 	if err := m.openStream(ctx); err != nil {
 		return nil, err

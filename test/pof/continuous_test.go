@@ -120,6 +120,8 @@ func TestContinuousAggregationTerminal(t *testing.T) {
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	_, err = coherence.NewContinuousAggregation(m, filters.Always(), aggregators.QueryRecorder("EXPLAIN"))
 	g.Expect(err).To(gomega.HaveOccurred())
+	_, err = coherence.NewContinuousAggregation(m, filters.Always(), aggregators.LongSum(extractors.Identity[int32]()))
+	g.Expect(err).To(gomega.HaveOccurred()) // No new JSON alias requirement.
 	operand := []int32{12, 13}
 	definition, err := coherence.NewContinuousAggregation(m, filters.In(extractors.Identity[int32](), operand), aggregators.Count())
 	g.Expect(err).NotTo(gomega.HaveOccurred())

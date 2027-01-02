@@ -405,8 +405,18 @@ type Entry[K comparable, V any] struct {
 	Value V      `json:"value"`
 }
 
-// SupportsContinuous reports whether the client supports this definition
-// for a server-maintained continuous aggregation. The service must also
+// SupportsContinuousExtend reports whether a definition is in the native
+// Extend subset. These definitions also work with POF on gRPC CacheService 2.
+// The negotiated channel and the storage owners must admit the operation.
+func SupportsContinuousExtend[R any](a Aggregator[R]) bool {
+	def, ok := a.(interface{ continuousExtend() bool })
+	return ok && !controls.Missing(a) && def.continuousExtend()
+}
+
+func (*countAggregator) continuousExtend() bool { return true }
+
+// SupportsContinuous reports whether the gRPC client supports this definition
+// with both JSON and POF. POF also supports [LongSum]. The service must also
 // support and admit the filter and aggregator.
 func SupportsContinuous[R any](a Aggregator[R]) bool {
 	_, ok := a.(interface{ continuous() })

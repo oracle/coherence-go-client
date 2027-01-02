@@ -21,8 +21,9 @@ remain strings. Groups with nullable values should use nullable result bindings.
 Known result shapes are validated before application result decoders run.
 
 The existing `Sum` and `Average` factories still return decimal results.
-The explicit primitives remain one-shot aggregators; this change does not add
-continuous aggregation support. POF requests and type IDs are unchanged.
+The explicit primitives are one-shot aggregators in JSON. With POF,
+[maintained long sum](session-transport.md#maintain-an-aggregate) is also
+available on compatible gRPC and Extend services.
 
 There is no version-label gate, automatic retry, serializer fallback or
 substitution with a decimal aggregator. A server missing the JSON aliases

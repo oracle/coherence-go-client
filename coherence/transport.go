@@ -154,7 +154,8 @@ func (s *Session) GetTransport() Transport {
 // the availability of optional server features. MessagingVersion is the
 // Extend connection protocol. NamedCacheVersion is also Extend-specific.
 // Extend supports cache IsReady from NamedCache 11. Its result can change.
-// [WithExtendTrace] requires NamedCache 12 for cache operations and
+// Maintained count and long sum require NamedCache 13 and capable owners.
+// [WithExtendTrace] requires at least NamedCache 12 for cache operations and
 // CacheService 2 for service requests. These versions negotiate independently.
 type SessionCapabilities struct {
 	Transport           Transport

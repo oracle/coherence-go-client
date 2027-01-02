@@ -26,7 +26,7 @@ const (
 	serviceMin        = 1
 	serviceCurrent    = 2
 	namedCacheMin     = 10
-	namedCacheCurrent = 12
+	namedCacheCurrent = 13
 
 	openConnection        = 1
 	openChannel           = 11
@@ -499,6 +499,11 @@ func (d *decoder) responseHeader(channel, kind, version, id int64, ns bool) (int
 		}
 		if channel == 0 && kind == 0 && !ns {
 			return 0, d.redirect()
+		}
+		// A bare failure flag followed by the terminator has no failure
+		// result. Require property 3 and room for its value and terminator.
+		if d.number(32) != 3 || d.err != nil || d.Len() < 2 {
+			return 0, errWire
 		}
 		return 0, errRejected
 	}

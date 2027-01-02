@@ -36,7 +36,7 @@ type Event struct {
 	Truncated, Destroyed                     bool
 }
 
-// Event 13 uses sparse POF fields. NamedCache versions 10 through 12 include truncate (v6),
+// Event 13 uses sparse POF fields. NamedCache versions 10 through 13 include truncate (v6),
 // priming (v7) and expired (v9). A v6 priming request alone would not
 // establish the availability of the explicit priming bit on replies.
 func decodeEvent(d *decoder, version int64) (Event, error) {
