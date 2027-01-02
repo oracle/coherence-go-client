@@ -133,7 +133,7 @@ func (o *SessionOptions) validateTransport() error {
 	if o.Scope != "" && (o.extendProxy == "" || strings.Contains(o.extendProxy, ":") || strings.Contains(o.Scope, ":")) {
 		return errors.New("use WithScope with an unscoped Extend proxy")
 	}
-	if o.JSONNumbers || o.interceptors != nil || o.verifiedExpiry != nil ||
+	if o.JSONNumbers || o.interceptors != nil || o.verifiedExpiry != nil || o.guardedCache ||
 		o.ReadyTimeout != 0 || o.DisconnectTimeout != 0 {
 		return fmt.Errorf("%w: incompatible Extend session options", ErrUnsupportedOperation)
 	}

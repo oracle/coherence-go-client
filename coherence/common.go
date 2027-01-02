@@ -1221,6 +1221,9 @@ func singlePutExpiry(ttl time.Duration) time.Duration {
 
 func (s *Session) checkWriteExpiry(kind pb1.NamedCacheRequestType, ttl time.Duration) error {
 	if ttl != 0 && s.GetTransport() != TransportExtend {
+		if s.sessOpts.guardedCache && s.GetProtocolVersion() == 0 {
+			return ErrUnsupportedOperation
+		}
 		info, err := s.GetCacheServiceInfo()
 		if err != nil {
 			return err
@@ -1307,6 +1310,11 @@ func (bc *baseClient[K, V]) putAllEncoded(ctx context.Context, e []*pb.Entry, tt
 		for i, row := range e {
 			entries[i] = &pb1.BinaryKeyAndValue{Key: row.Key, Value: row.Value}
 		}
+		if ttl != 0 && bc.session.sessOpts.guardedCache {
+			ms := ttl.Milliseconds()
+			_, err := bc.executeGuarded(ctx, OperationBulkExpiry, &pb1.PutAllRequest{Entries: entries, Ttl: &ms}, false, true)
+			return err
+		}
 		return bc.session.v1StreamManagerCache.putAll(ctx, bc.name, entries, ttl)
 	}
 	_, err := bc.client.PutAll(ctx, &pb.PutAllRequest{Entry: e, Ttl: ttl.Milliseconds(), Cache: bc.name, Format: bc.format, Scope: bc.sessionOpts.Scope})
@@ -1354,6 +1362,14 @@ func executePutIfAbsent[K comparable, V any](ctx context.Context, bc *baseClient
 		return bc.valueSerializer.Deserialize(frame)
 	}
 	if bc.session.GetProtocolVersion() > 0 {
+		if ttl != 0 && bc.session.sessOpts.guardedCache {
+			ms := ttl.Milliseconds()
+			prior, e := bc.executeGuarded(newCtx, OperationConditionalExpiry, &pb1.PutRequest{Key: binKey, Value: binValue, Ttl: &ms}, true, true)
+			if e != nil {
+				return nil, e
+			}
+			return bc.valueSerializer.Deserialize(prior)
+		}
 		bytesResult, err = bc.session.v1StreamManagerCache.putIfAbsent(newCtx, bc.name, binKey, binValue, ttl)
 		if err != nil {
 			return zeroValue, err

@@ -91,6 +91,9 @@ func main() {
 	// leave the ordinary session usable on every provider and format.
 	for _, session := range []*coherence.Session{j, g, x} {
 		m := must(coherence.GetNamedCache[string, string](session, "shared"))
+		before := session.Capabilities()
+		report := must(coherence.ProbeCacheCapabilities(ctx, m, coherence.OperationOrderedPages, coherence.OperationContinuousAggregation, coherence.OperationManagedTrigger))
+		require(report[0].Effective == coherence.CapabilityUnknown && !report[0].ProtocolSupported && report[1].Effective == coherence.CapabilityUnknown && report[1].ProtocolSupported == (session == x || expected == 1) && !report[2].ClientSupported && before == session.Capabilities(), "incorrect legacy or native capability evidence")
 		q, err := coherence.NewOrderedPages(m, nil, coherence.OrderedPageOptions{Target: coherence.OrderByKey, PageSize: 1})
 		if session.GetProtocolVersion() == 1 {
 			check(err)

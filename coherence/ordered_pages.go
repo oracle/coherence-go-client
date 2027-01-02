@@ -55,7 +55,7 @@ type OrderedPages[K comparable, V any] struct {
 	selected     *bulkRows[K]
 	mu           sync.Mutex
 	busy, closed bool
-	stream       pageStream
+	stream       controlStream
 	// Only the active reader touches traversal state.
 	ordinal uint64
 	expires int64
@@ -218,7 +218,11 @@ func (q *OrderedPages[K, V]) run(parent context.Context, action pageAction) (row
 		if err != nil {
 			return nil, err
 		}
-		if err = s.open(q.bc.session, q.bc.name); err != nil {
+		version := int32(3)
+		if q.bc.session.sessOpts.guardedCache {
+			version = 4
+		}
+		if err = s.open(q.bc.session, q.bc.name, version); err != nil {
 			return nil, err
 		}
 	}

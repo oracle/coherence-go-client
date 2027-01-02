@@ -1,5 +1,5 @@
 //
-// Copyright (c) 2020, 2026, Oracle and/or its affiliates.
+// Copyright (c) 2020, 2027, Oracle and/or its affiliates.
 //
 // Licensed under the Universal Permissive License v 1.0 as shown at
 // https://oss.oracle.com/licenses/upl.
@@ -221,6 +221,12 @@ const (
 	// QueryPageRequest. Open/fetch returns one QueryPageResponse and Complete;
 	// release returns only Complete. Existing query/page requests are unchanged.
 	NamedCacheRequestType_QueryPage NamedCacheRequestType = 30
+	// CacheService 4. Pack a CacheCapabilitiesRequest for an ensured cache.
+	// Exactly one CacheCapabilitiesResponse precedes Complete.
+	NamedCacheRequestType_CacheCapabilities NamedCacheRequestType = 31
+	// CacheService 4. Pack a GuardedCacheRequest on the same stream and cache.
+	// Success uses the operation's normal response and completion sequence.
+	NamedCacheRequestType_ExecuteGuarded NamedCacheRequestType = 32
 )
 
 // Enum value maps for NamedCacheRequestType.
@@ -257,6 +263,8 @@ var (
 		28: "Truncate",
 		29: "ContinuousAggregation",
 		30: "QueryPage",
+		31: "CacheCapabilities",
+		32: "ExecuteGuarded",
 	}
 	NamedCacheRequestType_value = map[string]int32{
 		"Unknown":               0,
@@ -290,6 +298,8 @@ var (
 		"Truncate":              28,
 		"ContinuousAggregation": 29,
 		"QueryPage":             30,
+		"CacheCapabilities":     31,
+		"ExecuteGuarded":        32,
 	}
 )
 
@@ -381,6 +391,62 @@ func (ResponseType) EnumDescriptor() ([]byte, []int) {
 	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{1}
 }
 
+type CacheCapability_State int32
+
+const (
+	// No trustworthy evidence, including missing member advertisements.
+	CacheCapability_UNKNOWN CacheCapability_State = 0
+	// This serving route and all required owners implement the contract.
+	CacheCapability_SUPPORTED CacheCapability_State = 1
+	// Explicitly incompatible or unimplemented.
+	CacheCapability_UNSUPPORTED CacheCapability_State = 2
+	// Temporarily unavailable or changing ownership.
+	CacheCapability_UNAVAILABLE CacheCapability_State = 3
+)
+
+// Enum value maps for CacheCapability_State.
+var (
+	CacheCapability_State_name = map[int32]string{
+		0: "UNKNOWN",
+		1: "SUPPORTED",
+		2: "UNSUPPORTED",
+		3: "UNAVAILABLE",
+	}
+	CacheCapability_State_value = map[string]int32{
+		"UNKNOWN":     0,
+		"SUPPORTED":   1,
+		"UNSUPPORTED": 2,
+		"UNAVAILABLE": 3,
+	}
+)
+
+func (x CacheCapability_State) Enum() *CacheCapability_State {
+	p := new(CacheCapability_State)
+	*p = x
+	return p
+}
+
+func (x CacheCapability_State) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (CacheCapability_State) Descriptor() protoreflect.EnumDescriptor {
+	return file_cache_service_messages_v1_proto_enumTypes[2].Descriptor()
+}
+
+func (CacheCapability_State) Type() protoreflect.EnumType {
+	return &file_cache_service_messages_v1_proto_enumTypes[2]
+}
+
+func (x CacheCapability_State) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use CacheCapability_State.Descriptor instead.
+func (CacheCapability_State) EnumDescriptor() ([]byte, []int) {
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{2, 0}
+}
+
 type ContinuousAggregationRequest_Operation int32
 
 const (
@@ -417,11 +483,11 @@ func (x ContinuousAggregationRequest_Operation) String() string {
 }
 
 func (ContinuousAggregationRequest_Operation) Descriptor() protoreflect.EnumDescriptor {
-	return file_cache_service_messages_v1_proto_enumTypes[2].Descriptor()
+	return file_cache_service_messages_v1_proto_enumTypes[3].Descriptor()
 }
 
 func (ContinuousAggregationRequest_Operation) Type() protoreflect.EnumType {
-	return &file_cache_service_messages_v1_proto_enumTypes[2]
+	return &file_cache_service_messages_v1_proto_enumTypes[3]
 }
 
 func (x ContinuousAggregationRequest_Operation) Number() protoreflect.EnumNumber {
@@ -430,7 +496,7 @@ func (x ContinuousAggregationRequest_Operation) Number() protoreflect.EnumNumber
 
 // Deprecated: Use ContinuousAggregationRequest_Operation.Descriptor instead.
 func (ContinuousAggregationRequest_Operation) EnumDescriptor() ([]byte, []int) {
-	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{0, 0}
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{4, 0}
 }
 
 type QueryPageDefinition_OrderingTarget int32
@@ -469,11 +535,11 @@ func (x QueryPageDefinition_OrderingTarget) String() string {
 }
 
 func (QueryPageDefinition_OrderingTarget) Descriptor() protoreflect.EnumDescriptor {
-	return file_cache_service_messages_v1_proto_enumTypes[3].Descriptor()
+	return file_cache_service_messages_v1_proto_enumTypes[4].Descriptor()
 }
 
 func (QueryPageDefinition_OrderingTarget) Type() protoreflect.EnumType {
-	return &file_cache_service_messages_v1_proto_enumTypes[3]
+	return &file_cache_service_messages_v1_proto_enumTypes[4]
 }
 
 func (x QueryPageDefinition_OrderingTarget) Number() protoreflect.EnumNumber {
@@ -482,7 +548,7 @@ func (x QueryPageDefinition_OrderingTarget) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use QueryPageDefinition_OrderingTarget.Descriptor instead.
 func (QueryPageDefinition_OrderingTarget) EnumDescriptor() ([]byte, []int) {
-	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{13, 0}
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{17, 0}
 }
 
 // An enum of TransformationState values to describes how a CacheEvent has been or should be transformed.
@@ -525,11 +591,11 @@ func (x MapEventMessage_TransformationState) String() string {
 }
 
 func (MapEventMessage_TransformationState) Descriptor() protoreflect.EnumDescriptor {
-	return file_cache_service_messages_v1_proto_enumTypes[4].Descriptor()
+	return file_cache_service_messages_v1_proto_enumTypes[5].Descriptor()
 }
 
 func (MapEventMessage_TransformationState) Type() protoreflect.EnumType {
-	return &file_cache_service_messages_v1_proto_enumTypes[4]
+	return &file_cache_service_messages_v1_proto_enumTypes[5]
 }
 
 func (x MapEventMessage_TransformationState) Number() protoreflect.EnumNumber {
@@ -538,7 +604,232 @@ func (x MapEventMessage_TransformationState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use MapEventMessage_TransformationState.Descriptor instead.
 func (MapEventMessage_TransformationState) EnumDescriptor() ([]byte, []int) {
-	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{16, 0}
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{20, 0}
+}
+
+// Request 1..32 distinct, nonzero operation IDs in the desired result order.
+// 1 = ordered query pages (open, continue or replay)
+// 2 = PutAll with positive or never (-1) expiry
+// 3 = PutIfAbsent with positive or never (-1) expiry
+// 4 = continuously maintained aggregation
+// 5 = managed trigger ownership (unsupported until separately implemented)
+// A future ID unknown to the proxy returns UNKNOWN, never implied support.
+type CacheCapabilitiesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Operations    []uint32               `protobuf:"varint,1,rep,packed,name=operations,proto3" json:"operations,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CacheCapabilitiesRequest) Reset() {
+	*x = CacheCapabilitiesRequest{}
+	mi := &file_cache_service_messages_v1_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CacheCapabilitiesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CacheCapabilitiesRequest) ProtoMessage() {}
+
+func (x *CacheCapabilitiesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_cache_service_messages_v1_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CacheCapabilitiesRequest.ProtoReflect.Descriptor instead.
+func (*CacheCapabilitiesRequest) Descriptor() ([]byte, []int) {
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *CacheCapabilitiesRequest) GetOperations() []uint32 {
+	if x != nil {
+		return x.Operations
+	}
+	return nil
+}
+
+// Accept results only after matching the cache, request ID and clean Complete.
+// Missing, duplicate, out-of-order or extra results invalidate the response.
+type CacheCapabilitiesResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Results       []*CacheCapability     `protobuf:"bytes,1,rep,name=results,proto3" json:"results,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CacheCapabilitiesResponse) Reset() {
+	*x = CacheCapabilitiesResponse{}
+	mi := &file_cache_service_messages_v1_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CacheCapabilitiesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CacheCapabilitiesResponse) ProtoMessage() {}
+
+func (x *CacheCapabilitiesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_cache_service_messages_v1_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CacheCapabilitiesResponse.ProtoReflect.Descriptor instead.
+func (*CacheCapabilitiesResponse) Descriptor() ([]byte, []int) {
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *CacheCapabilitiesResponse) GetResults() []*CacheCapability {
+	if x != nil {
+		return x.Results
+	}
+	return nil
+}
+
+type CacheCapability struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Operation uint32                 `protobuf:"varint,1,opt,name=operation,proto3" json:"operation,omitempty"`
+	State     CacheCapability_State  `protobuf:"varint,2,opt,name=state,proto3,enum=coherence.cache.v1.CacheCapability_State" json:"state,omitempty"`
+	// Exactly 16 opaque bytes for SUPPORTED only. Bound to this connection,
+	// cache, operation, service and ownership generation. Discard after any
+	// change. This does not replace deployment, authorization or input checks.
+	Guard         []byte `protobuf:"bytes,3,opt,name=guard,proto3" json:"guard,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CacheCapability) Reset() {
+	*x = CacheCapability{}
+	mi := &file_cache_service_messages_v1_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CacheCapability) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CacheCapability) ProtoMessage() {}
+
+func (x *CacheCapability) ProtoReflect() protoreflect.Message {
+	mi := &file_cache_service_messages_v1_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CacheCapability.ProtoReflect.Descriptor instead.
+func (*CacheCapability) Descriptor() ([]byte, []int) {
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *CacheCapability) GetOperation() uint32 {
+	if x != nil {
+		return x.Operation
+	}
+	return 0
+}
+
+func (x *CacheCapability) GetState() CacheCapability_State {
+	if x != nil {
+		return x.State
+	}
+	return CacheCapability_UNKNOWN
+}
+
+func (x *CacheCapability) GetGuard() []byte {
+	if x != nil {
+		return x.Guard
+	}
+	return nil
+}
+
+// The proxy rechecks support and the guard before entering the handler.
+// Stale guards fail without dispatch. Never replay an uncertain mutation.
+// Use ordinary QueryPage for release, including after a capability change.
+type GuardedCacheRequest struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Operation uint32                 `protobuf:"varint,1,opt,name=operation,proto3" json:"operation,omitempty"`
+	Guard     []byte                 `protobuf:"bytes,2,opt,name=guard,proto3" json:"guard,omitempty"`
+	// Original QueryPageRequest, PutAllRequest, PutRequest or
+	// ContinuousAggregationRequest for operations 1..4, respectively.
+	Message       *anypb.Any `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GuardedCacheRequest) Reset() {
+	*x = GuardedCacheRequest{}
+	mi := &file_cache_service_messages_v1_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GuardedCacheRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GuardedCacheRequest) ProtoMessage() {}
+
+func (x *GuardedCacheRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_cache_service_messages_v1_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GuardedCacheRequest.ProtoReflect.Descriptor instead.
+func (*GuardedCacheRequest) Descriptor() ([]byte, []int) {
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *GuardedCacheRequest) GetOperation() uint32 {
+	if x != nil {
+		return x.Operation
+	}
+	return 0
+}
+
+func (x *GuardedCacheRequest) GetGuard() []byte {
+	if x != nil {
+		return x.Guard
+	}
+	return nil
+}
+
+func (x *GuardedCacheRequest) GetMessage() *anypb.Any {
+	if x != nil {
+		return x.Message
+	}
+	return nil
 }
 
 // A request to register, remove, or query a continuous aggregation.
@@ -553,7 +844,7 @@ type ContinuousAggregationRequest struct {
 
 func (x *ContinuousAggregationRequest) Reset() {
 	*x = ContinuousAggregationRequest{}
-	mi := &file_cache_service_messages_v1_proto_msgTypes[0]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -565,7 +856,7 @@ func (x *ContinuousAggregationRequest) String() string {
 func (*ContinuousAggregationRequest) ProtoMessage() {}
 
 func (x *ContinuousAggregationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cache_service_messages_v1_proto_msgTypes[0]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -578,7 +869,7 @@ func (x *ContinuousAggregationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContinuousAggregationRequest.ProtoReflect.Descriptor instead.
 func (*ContinuousAggregationRequest) Descriptor() ([]byte, []int) {
-	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{0}
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *ContinuousAggregationRequest) GetOperation() ContinuousAggregationRequest_Operation {
@@ -622,7 +913,7 @@ type NamedCacheRequest struct {
 
 func (x *NamedCacheRequest) Reset() {
 	*x = NamedCacheRequest{}
-	mi := &file_cache_service_messages_v1_proto_msgTypes[1]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -634,7 +925,7 @@ func (x *NamedCacheRequest) String() string {
 func (*NamedCacheRequest) ProtoMessage() {}
 
 func (x *NamedCacheRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cache_service_messages_v1_proto_msgTypes[1]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -647,7 +938,7 @@ func (x *NamedCacheRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NamedCacheRequest.ProtoReflect.Descriptor instead.
 func (*NamedCacheRequest) Descriptor() ([]byte, []int) {
-	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{1}
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *NamedCacheRequest) GetType() NamedCacheRequestType {
@@ -694,7 +985,7 @@ type NamedCacheResponse struct {
 
 func (x *NamedCacheResponse) Reset() {
 	*x = NamedCacheResponse{}
-	mi := &file_cache_service_messages_v1_proto_msgTypes[2]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -706,7 +997,7 @@ func (x *NamedCacheResponse) String() string {
 func (*NamedCacheResponse) ProtoMessage() {}
 
 func (x *NamedCacheResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_cache_service_messages_v1_proto_msgTypes[2]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -719,7 +1010,7 @@ func (x *NamedCacheResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NamedCacheResponse.ProtoReflect.Descriptor instead.
 func (*NamedCacheResponse) Descriptor() ([]byte, []int) {
-	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{2}
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *NamedCacheResponse) GetCacheId() int32 {
@@ -754,7 +1045,7 @@ type EnsureCacheRequest struct {
 
 func (x *EnsureCacheRequest) Reset() {
 	*x = EnsureCacheRequest{}
-	mi := &file_cache_service_messages_v1_proto_msgTypes[3]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -766,7 +1057,7 @@ func (x *EnsureCacheRequest) String() string {
 func (*EnsureCacheRequest) ProtoMessage() {}
 
 func (x *EnsureCacheRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cache_service_messages_v1_proto_msgTypes[3]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -779,7 +1070,7 @@ func (x *EnsureCacheRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnsureCacheRequest.ProtoReflect.Descriptor instead.
 func (*EnsureCacheRequest) Descriptor() ([]byte, []int) {
-	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{3}
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *EnsureCacheRequest) GetCache() string {
@@ -805,7 +1096,7 @@ type PutRequest struct {
 
 func (x *PutRequest) Reset() {
 	*x = PutRequest{}
-	mi := &file_cache_service_messages_v1_proto_msgTypes[4]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -817,7 +1108,7 @@ func (x *PutRequest) String() string {
 func (*PutRequest) ProtoMessage() {}
 
 func (x *PutRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cache_service_messages_v1_proto_msgTypes[4]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -830,7 +1121,7 @@ func (x *PutRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PutRequest.ProtoReflect.Descriptor instead.
 func (*PutRequest) Descriptor() ([]byte, []int) {
-	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{4}
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *PutRequest) GetKey() []byte {
@@ -868,7 +1159,7 @@ type PutAllRequest struct {
 
 func (x *PutAllRequest) Reset() {
 	*x = PutAllRequest{}
-	mi := &file_cache_service_messages_v1_proto_msgTypes[5]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -880,7 +1171,7 @@ func (x *PutAllRequest) String() string {
 func (*PutAllRequest) ProtoMessage() {}
 
 func (x *PutAllRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cache_service_messages_v1_proto_msgTypes[5]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -893,7 +1184,7 @@ func (x *PutAllRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PutAllRequest.ProtoReflect.Descriptor instead.
 func (*PutAllRequest) Descriptor() ([]byte, []int) {
-	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{5}
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *PutAllRequest) GetEntries() []*BinaryKeyAndValue {
@@ -928,7 +1219,7 @@ type ReplaceMappingRequest struct {
 
 func (x *ReplaceMappingRequest) Reset() {
 	*x = ReplaceMappingRequest{}
-	mi := &file_cache_service_messages_v1_proto_msgTypes[6]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -940,7 +1231,7 @@ func (x *ReplaceMappingRequest) String() string {
 func (*ReplaceMappingRequest) ProtoMessage() {}
 
 func (x *ReplaceMappingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cache_service_messages_v1_proto_msgTypes[6]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -953,7 +1244,7 @@ func (x *ReplaceMappingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReplaceMappingRequest.ProtoReflect.Descriptor instead.
 func (*ReplaceMappingRequest) Descriptor() ([]byte, []int) {
-	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{6}
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ReplaceMappingRequest) GetKey() []byte {
@@ -996,7 +1287,7 @@ type IndexRequest struct {
 
 func (x *IndexRequest) Reset() {
 	*x = IndexRequest{}
-	mi := &file_cache_service_messages_v1_proto_msgTypes[7]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1008,7 +1299,7 @@ func (x *IndexRequest) String() string {
 func (*IndexRequest) ProtoMessage() {}
 
 func (x *IndexRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cache_service_messages_v1_proto_msgTypes[7]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1021,7 +1312,7 @@ func (x *IndexRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IndexRequest.ProtoReflect.Descriptor instead.
 func (*IndexRequest) Descriptor() ([]byte, []int) {
-	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{7}
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *IndexRequest) GetAdd() bool {
@@ -1068,7 +1359,7 @@ type KeysOrFilter struct {
 
 func (x *KeysOrFilter) Reset() {
 	*x = KeysOrFilter{}
-	mi := &file_cache_service_messages_v1_proto_msgTypes[8]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1080,7 +1371,7 @@ func (x *KeysOrFilter) String() string {
 func (*KeysOrFilter) ProtoMessage() {}
 
 func (x *KeysOrFilter) ProtoReflect() protoreflect.Message {
-	mi := &file_cache_service_messages_v1_proto_msgTypes[8]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1093,7 +1384,7 @@ func (x *KeysOrFilter) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KeysOrFilter.ProtoReflect.Descriptor instead.
 func (*KeysOrFilter) Descriptor() ([]byte, []int) {
-	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{8}
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *KeysOrFilter) GetKeyOrFilter() isKeysOrFilter_KeyOrFilter {
@@ -1170,7 +1461,7 @@ type KeyOrFilter struct {
 
 func (x *KeyOrFilter) Reset() {
 	*x = KeyOrFilter{}
-	mi := &file_cache_service_messages_v1_proto_msgTypes[9]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1182,7 +1473,7 @@ func (x *KeyOrFilter) String() string {
 func (*KeyOrFilter) ProtoMessage() {}
 
 func (x *KeyOrFilter) ProtoReflect() protoreflect.Message {
-	mi := &file_cache_service_messages_v1_proto_msgTypes[9]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1195,7 +1486,7 @@ func (x *KeyOrFilter) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KeyOrFilter.ProtoReflect.Descriptor instead.
 func (*KeyOrFilter) Descriptor() ([]byte, []int) {
-	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{9}
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *KeyOrFilter) GetKeyOrFilter() isKeyOrFilter_KeyOrFilter {
@@ -1254,7 +1545,7 @@ type ExecuteRequest struct {
 
 func (x *ExecuteRequest) Reset() {
 	*x = ExecuteRequest{}
-	mi := &file_cache_service_messages_v1_proto_msgTypes[10]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1266,7 +1557,7 @@ func (x *ExecuteRequest) String() string {
 func (*ExecuteRequest) ProtoMessage() {}
 
 func (x *ExecuteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cache_service_messages_v1_proto_msgTypes[10]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1279,7 +1570,7 @@ func (x *ExecuteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecuteRequest.ProtoReflect.Descriptor instead.
 func (*ExecuteRequest) Descriptor() ([]byte, []int) {
-	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{10}
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ExecuteRequest) GetAgent() []byte {
@@ -1309,7 +1600,7 @@ type QueryRequest struct {
 
 func (x *QueryRequest) Reset() {
 	*x = QueryRequest{}
-	mi := &file_cache_service_messages_v1_proto_msgTypes[11]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1321,7 +1612,7 @@ func (x *QueryRequest) String() string {
 func (*QueryRequest) ProtoMessage() {}
 
 func (x *QueryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cache_service_messages_v1_proto_msgTypes[11]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1334,7 +1625,7 @@ func (x *QueryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryRequest.ProtoReflect.Descriptor instead.
 func (*QueryRequest) Descriptor() ([]byte, []int) {
-	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{11}
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *QueryRequest) GetFilter() []byte {
@@ -1368,7 +1659,7 @@ type QueryPageRequest struct {
 
 func (x *QueryPageRequest) Reset() {
 	*x = QueryPageRequest{}
-	mi := &file_cache_service_messages_v1_proto_msgTypes[12]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1380,7 +1671,7 @@ func (x *QueryPageRequest) String() string {
 func (*QueryPageRequest) ProtoMessage() {}
 
 func (x *QueryPageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cache_service_messages_v1_proto_msgTypes[12]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1393,7 +1684,7 @@ func (x *QueryPageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryPageRequest.ProtoReflect.Descriptor instead.
 func (*QueryPageRequest) Descriptor() ([]byte, []int) {
-	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{12}
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *QueryPageRequest) GetOperation() isQueryPageRequest_Operation {
@@ -1479,7 +1770,7 @@ type QueryPageDefinition struct {
 
 func (x *QueryPageDefinition) Reset() {
 	*x = QueryPageDefinition{}
-	mi := &file_cache_service_messages_v1_proto_msgTypes[13]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1491,7 +1782,7 @@ func (x *QueryPageDefinition) String() string {
 func (*QueryPageDefinition) ProtoMessage() {}
 
 func (x *QueryPageDefinition) ProtoReflect() protoreflect.Message {
-	mi := &file_cache_service_messages_v1_proto_msgTypes[13]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1504,7 +1795,7 @@ func (x *QueryPageDefinition) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryPageDefinition.ProtoReflect.Descriptor instead.
 func (*QueryPageDefinition) Descriptor() ([]byte, []int) {
-	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{13}
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *QueryPageDefinition) GetQueryId() []byte {
@@ -1584,7 +1875,7 @@ type QueryPageResponse struct {
 
 func (x *QueryPageResponse) Reset() {
 	*x = QueryPageResponse{}
-	mi := &file_cache_service_messages_v1_proto_msgTypes[14]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1596,7 +1887,7 @@ func (x *QueryPageResponse) String() string {
 func (*QueryPageResponse) ProtoMessage() {}
 
 func (x *QueryPageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_cache_service_messages_v1_proto_msgTypes[14]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1609,7 +1900,7 @@ func (x *QueryPageResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryPageResponse.ProtoReflect.Descriptor instead.
 func (*QueryPageResponse) Descriptor() ([]byte, []int) {
-	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{14}
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *QueryPageResponse) GetQueryId() []byte {
@@ -1697,7 +1988,7 @@ type MapListenerRequest struct {
 
 func (x *MapListenerRequest) Reset() {
 	*x = MapListenerRequest{}
-	mi := &file_cache_service_messages_v1_proto_msgTypes[15]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1709,7 +2000,7 @@ func (x *MapListenerRequest) String() string {
 func (*MapListenerRequest) ProtoMessage() {}
 
 func (x *MapListenerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cache_service_messages_v1_proto_msgTypes[15]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1722,7 +2013,7 @@ func (x *MapListenerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MapListenerRequest.ProtoReflect.Descriptor instead.
 func (*MapListenerRequest) Descriptor() ([]byte, []int) {
-	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{15}
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *MapListenerRequest) GetSubscribe() bool {
@@ -1804,7 +2095,7 @@ type MapEventMessage struct {
 
 func (x *MapEventMessage) Reset() {
 	*x = MapEventMessage{}
-	mi := &file_cache_service_messages_v1_proto_msgTypes[16]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1816,7 +2107,7 @@ func (x *MapEventMessage) String() string {
 func (*MapEventMessage) ProtoMessage() {}
 
 func (x *MapEventMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_cache_service_messages_v1_proto_msgTypes[16]
+	mi := &file_cache_service_messages_v1_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1829,7 +2120,7 @@ func (x *MapEventMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MapEventMessage.ProtoReflect.Descriptor instead.
 func (*MapEventMessage) Descriptor() ([]byte, []int) {
-	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{16}
+	return file_cache_service_messages_v1_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *MapEventMessage) GetId() int32 {
@@ -1906,7 +2197,26 @@ var File_cache_service_messages_v1_proto protoreflect.FileDescriptor
 
 const file_cache_service_messages_v1_proto_rawDesc = "" +
 	"\n" +
-	"\x1fcache_service_messages_v1.proto\x12\x12coherence.cache.v1\x1a\x18common_messages_v1.proto\x1a\x19google/protobuf/any.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1egoogle/protobuf/wrappers.proto\"\xef\x01\n" +
+	"\x1fcache_service_messages_v1.proto\x12\x12coherence.cache.v1\x1a\x18common_messages_v1.proto\x1a\x19google/protobuf/any.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1egoogle/protobuf/wrappers.proto\":\n" +
+	"\x18CacheCapabilitiesRequest\x12\x1e\n" +
+	"\n" +
+	"operations\x18\x01 \x03(\rR\n" +
+	"operations\"Z\n" +
+	"\x19CacheCapabilitiesResponse\x12=\n" +
+	"\aresults\x18\x01 \x03(\v2#.coherence.cache.v1.CacheCapabilityR\aresults\"\xcd\x01\n" +
+	"\x0fCacheCapability\x12\x1c\n" +
+	"\toperation\x18\x01 \x01(\rR\toperation\x12?\n" +
+	"\x05state\x18\x02 \x01(\x0e2).coherence.cache.v1.CacheCapability.StateR\x05state\x12\x14\n" +
+	"\x05guard\x18\x03 \x01(\fR\x05guard\"E\n" +
+	"\x05State\x12\v\n" +
+	"\aUNKNOWN\x10\x00\x12\r\n" +
+	"\tSUPPORTED\x10\x01\x12\x0f\n" +
+	"\vUNSUPPORTED\x10\x02\x12\x0f\n" +
+	"\vUNAVAILABLE\x10\x03\"y\n" +
+	"\x13GuardedCacheRequest\x12\x1c\n" +
+	"\toperation\x18\x01 \x01(\rR\toperation\x12\x14\n" +
+	"\x05guard\x18\x02 \x01(\fR\x05guard\x12.\n" +
+	"\amessage\x18\x03 \x01(\v2\x14.google.protobuf.AnyR\amessage\"\xef\x01\n" +
 	"\x1cContinuousAggregationRequest\x12X\n" +
 	"\toperation\x18\x01 \x01(\x0e2:.coherence.cache.v1.ContinuousAggregationRequest.OperationR\toperation\x12\x16\n" +
 	"\x06filter\x18\x02 \x01(\fR\x06filter\x12\x1e\n" +
@@ -2036,7 +2346,7 @@ const file_cache_service_messages_v1_proto_rawDesc = "" +
 	"\x13TransformationState\x12\x15\n" +
 	"\x11NON_TRANSFORMABLE\x10\x00\x12\x11\n" +
 	"\rTRANSFORMABLE\x10\x01\x12\x0f\n" +
-	"\vTRANSFORMED\x10\x02*\xe7\x03\n" +
+	"\vTRANSFORMED\x10\x02*\x92\x04\n" +
 	"\x15NamedCacheRequestType\x12\v\n" +
 	"\aUnknown\x10\x00\x12\x0f\n" +
 	"\vEnsureCache\x10\x01\x12\r\n" +
@@ -2074,13 +2384,15 @@ const file_cache_service_messages_v1_proto_rawDesc = "" +
 	"\x04Size\x10\x1b\x12\f\n" +
 	"\bTruncate\x10\x1c\x12\x19\n" +
 	"\x15ContinuousAggregation\x10\x1d\x12\r\n" +
-	"\tQueryPage\x10\x1e*G\n" +
+	"\tQueryPage\x10\x1e\x12\x15\n" +
+	"\x11CacheCapabilities\x10\x1f\x12\x12\n" +
+	"\x0eExecuteGuarded\x10 *G\n" +
 	"\fResponseType\x12\v\n" +
 	"\aMessage\x10\x00\x12\f\n" +
 	"\bMapEvent\x10\x01\x12\r\n" +
 	"\tDestroyed\x10\x02\x12\r\n" +
-	"\tTruncated\x10\x03B_\n" +
-	"+com.oracle.coherence.grpc.messages.cache.v1P\x01Z.github.com/oracle/coherence-go-client/proto/v1b\x06proto3"
+	"\tTruncated\x10\x03B/\n" +
+	"+com.oracle.coherence.grpc.messages.cache.v1P\x01b\x06proto3"
 
 var (
 	file_cache_service_messages_v1_proto_rawDescOnce sync.Once
@@ -2094,54 +2406,62 @@ func file_cache_service_messages_v1_proto_rawDescGZIP() []byte {
 	return file_cache_service_messages_v1_proto_rawDescData
 }
 
-var file_cache_service_messages_v1_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_cache_service_messages_v1_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
+var file_cache_service_messages_v1_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
+var file_cache_service_messages_v1_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
 var file_cache_service_messages_v1_proto_goTypes = []any{
 	(NamedCacheRequestType)(0),                  // 0: coherence.cache.v1.NamedCacheRequestType
 	(ResponseType)(0),                           // 1: coherence.cache.v1.ResponseType
-	(ContinuousAggregationRequest_Operation)(0), // 2: coherence.cache.v1.ContinuousAggregationRequest.Operation
-	(QueryPageDefinition_OrderingTarget)(0),     // 3: coherence.cache.v1.QueryPageDefinition.OrderingTarget
-	(MapEventMessage_TransformationState)(0),    // 4: coherence.cache.v1.MapEventMessage.TransformationState
-	(*ContinuousAggregationRequest)(nil),        // 5: coherence.cache.v1.ContinuousAggregationRequest
-	(*NamedCacheRequest)(nil),                   // 6: coherence.cache.v1.NamedCacheRequest
-	(*NamedCacheResponse)(nil),                  // 7: coherence.cache.v1.NamedCacheResponse
-	(*EnsureCacheRequest)(nil),                  // 8: coherence.cache.v1.EnsureCacheRequest
-	(*PutRequest)(nil),                          // 9: coherence.cache.v1.PutRequest
-	(*PutAllRequest)(nil),                       // 10: coherence.cache.v1.PutAllRequest
-	(*ReplaceMappingRequest)(nil),               // 11: coherence.cache.v1.ReplaceMappingRequest
-	(*IndexRequest)(nil),                        // 12: coherence.cache.v1.IndexRequest
-	(*KeysOrFilter)(nil),                        // 13: coherence.cache.v1.KeysOrFilter
-	(*KeyOrFilter)(nil),                         // 14: coherence.cache.v1.KeyOrFilter
-	(*ExecuteRequest)(nil),                      // 15: coherence.cache.v1.ExecuteRequest
-	(*QueryRequest)(nil),                        // 16: coherence.cache.v1.QueryRequest
-	(*QueryPageRequest)(nil),                    // 17: coherence.cache.v1.QueryPageRequest
-	(*QueryPageDefinition)(nil),                 // 18: coherence.cache.v1.QueryPageDefinition
-	(*QueryPageResponse)(nil),                   // 19: coherence.cache.v1.QueryPageResponse
-	(*MapListenerRequest)(nil),                  // 20: coherence.cache.v1.MapListenerRequest
-	(*MapEventMessage)(nil),                     // 21: coherence.cache.v1.MapEventMessage
-	(*anypb.Any)(nil),                           // 22: google.protobuf.Any
-	(*BinaryKeyAndValue)(nil),                   // 23: coherence.common.v1.BinaryKeyAndValue
-	(*CollectionOfBytesValues)(nil),             // 24: coherence.common.v1.CollectionOfBytesValues
+	(CacheCapability_State)(0),                  // 2: coherence.cache.v1.CacheCapability.State
+	(ContinuousAggregationRequest_Operation)(0), // 3: coherence.cache.v1.ContinuousAggregationRequest.Operation
+	(QueryPageDefinition_OrderingTarget)(0),     // 4: coherence.cache.v1.QueryPageDefinition.OrderingTarget
+	(MapEventMessage_TransformationState)(0),    // 5: coherence.cache.v1.MapEventMessage.TransformationState
+	(*CacheCapabilitiesRequest)(nil),            // 6: coherence.cache.v1.CacheCapabilitiesRequest
+	(*CacheCapabilitiesResponse)(nil),           // 7: coherence.cache.v1.CacheCapabilitiesResponse
+	(*CacheCapability)(nil),                     // 8: coherence.cache.v1.CacheCapability
+	(*GuardedCacheRequest)(nil),                 // 9: coherence.cache.v1.GuardedCacheRequest
+	(*ContinuousAggregationRequest)(nil),        // 10: coherence.cache.v1.ContinuousAggregationRequest
+	(*NamedCacheRequest)(nil),                   // 11: coherence.cache.v1.NamedCacheRequest
+	(*NamedCacheResponse)(nil),                  // 12: coherence.cache.v1.NamedCacheResponse
+	(*EnsureCacheRequest)(nil),                  // 13: coherence.cache.v1.EnsureCacheRequest
+	(*PutRequest)(nil),                          // 14: coherence.cache.v1.PutRequest
+	(*PutAllRequest)(nil),                       // 15: coherence.cache.v1.PutAllRequest
+	(*ReplaceMappingRequest)(nil),               // 16: coherence.cache.v1.ReplaceMappingRequest
+	(*IndexRequest)(nil),                        // 17: coherence.cache.v1.IndexRequest
+	(*KeysOrFilter)(nil),                        // 18: coherence.cache.v1.KeysOrFilter
+	(*KeyOrFilter)(nil),                         // 19: coherence.cache.v1.KeyOrFilter
+	(*ExecuteRequest)(nil),                      // 20: coherence.cache.v1.ExecuteRequest
+	(*QueryRequest)(nil),                        // 21: coherence.cache.v1.QueryRequest
+	(*QueryPageRequest)(nil),                    // 22: coherence.cache.v1.QueryPageRequest
+	(*QueryPageDefinition)(nil),                 // 23: coherence.cache.v1.QueryPageDefinition
+	(*QueryPageResponse)(nil),                   // 24: coherence.cache.v1.QueryPageResponse
+	(*MapListenerRequest)(nil),                  // 25: coherence.cache.v1.MapListenerRequest
+	(*MapEventMessage)(nil),                     // 26: coherence.cache.v1.MapEventMessage
+	(*anypb.Any)(nil),                           // 27: google.protobuf.Any
+	(*BinaryKeyAndValue)(nil),                   // 28: coherence.common.v1.BinaryKeyAndValue
+	(*CollectionOfBytesValues)(nil),             // 29: coherence.common.v1.CollectionOfBytesValues
 }
 var file_cache_service_messages_v1_proto_depIdxs = []int32{
-	2,  // 0: coherence.cache.v1.ContinuousAggregationRequest.operation:type_name -> coherence.cache.v1.ContinuousAggregationRequest.Operation
-	0,  // 1: coherence.cache.v1.NamedCacheRequest.type:type_name -> coherence.cache.v1.NamedCacheRequestType
-	22, // 2: coherence.cache.v1.NamedCacheRequest.message:type_name -> google.protobuf.Any
-	1,  // 3: coherence.cache.v1.NamedCacheResponse.type:type_name -> coherence.cache.v1.ResponseType
-	22, // 4: coherence.cache.v1.NamedCacheResponse.message:type_name -> google.protobuf.Any
-	23, // 5: coherence.cache.v1.PutAllRequest.entries:type_name -> coherence.common.v1.BinaryKeyAndValue
-	24, // 6: coherence.cache.v1.KeysOrFilter.keys:type_name -> coherence.common.v1.CollectionOfBytesValues
-	13, // 7: coherence.cache.v1.ExecuteRequest.keys:type_name -> coherence.cache.v1.KeysOrFilter
-	18, // 8: coherence.cache.v1.QueryPageRequest.open:type_name -> coherence.cache.v1.QueryPageDefinition
-	3,  // 9: coherence.cache.v1.QueryPageDefinition.target:type_name -> coherence.cache.v1.QueryPageDefinition.OrderingTarget
-	23, // 10: coherence.cache.v1.QueryPageResponse.entries:type_name -> coherence.common.v1.BinaryKeyAndValue
-	14, // 11: coherence.cache.v1.MapListenerRequest.keyOrFilter:type_name -> coherence.cache.v1.KeyOrFilter
-	4,  // 12: coherence.cache.v1.MapEventMessage.transformationState:type_name -> coherence.cache.v1.MapEventMessage.TransformationState
-	13, // [13:13] is the sub-list for method output_type
-	13, // [13:13] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	8,  // 0: coherence.cache.v1.CacheCapabilitiesResponse.results:type_name -> coherence.cache.v1.CacheCapability
+	2,  // 1: coherence.cache.v1.CacheCapability.state:type_name -> coherence.cache.v1.CacheCapability.State
+	27, // 2: coherence.cache.v1.GuardedCacheRequest.message:type_name -> google.protobuf.Any
+	3,  // 3: coherence.cache.v1.ContinuousAggregationRequest.operation:type_name -> coherence.cache.v1.ContinuousAggregationRequest.Operation
+	0,  // 4: coherence.cache.v1.NamedCacheRequest.type:type_name -> coherence.cache.v1.NamedCacheRequestType
+	27, // 5: coherence.cache.v1.NamedCacheRequest.message:type_name -> google.protobuf.Any
+	1,  // 6: coherence.cache.v1.NamedCacheResponse.type:type_name -> coherence.cache.v1.ResponseType
+	27, // 7: coherence.cache.v1.NamedCacheResponse.message:type_name -> google.protobuf.Any
+	28, // 8: coherence.cache.v1.PutAllRequest.entries:type_name -> coherence.common.v1.BinaryKeyAndValue
+	29, // 9: coherence.cache.v1.KeysOrFilter.keys:type_name -> coherence.common.v1.CollectionOfBytesValues
+	18, // 10: coherence.cache.v1.ExecuteRequest.keys:type_name -> coherence.cache.v1.KeysOrFilter
+	23, // 11: coherence.cache.v1.QueryPageRequest.open:type_name -> coherence.cache.v1.QueryPageDefinition
+	4,  // 12: coherence.cache.v1.QueryPageDefinition.target:type_name -> coherence.cache.v1.QueryPageDefinition.OrderingTarget
+	28, // 13: coherence.cache.v1.QueryPageResponse.entries:type_name -> coherence.common.v1.BinaryKeyAndValue
+	19, // 14: coherence.cache.v1.MapListenerRequest.keyOrFilter:type_name -> coherence.cache.v1.KeyOrFilter
+	5,  // 15: coherence.cache.v1.MapEventMessage.transformationState:type_name -> coherence.cache.v1.MapEventMessage.TransformationState
+	16, // [16:16] is the sub-list for method output_type
+	16, // [16:16] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_cache_service_messages_v1_proto_init() }
@@ -2150,36 +2470,36 @@ func file_cache_service_messages_v1_proto_init() {
 		return
 	}
 	file_common_messages_v1_proto_init()
-	file_cache_service_messages_v1_proto_msgTypes[1].OneofWrappers = []any{}
-	file_cache_service_messages_v1_proto_msgTypes[2].OneofWrappers = []any{}
-	file_cache_service_messages_v1_proto_msgTypes[4].OneofWrappers = []any{}
 	file_cache_service_messages_v1_proto_msgTypes[5].OneofWrappers = []any{}
-	file_cache_service_messages_v1_proto_msgTypes[7].OneofWrappers = []any{}
-	file_cache_service_messages_v1_proto_msgTypes[8].OneofWrappers = []any{
+	file_cache_service_messages_v1_proto_msgTypes[6].OneofWrappers = []any{}
+	file_cache_service_messages_v1_proto_msgTypes[8].OneofWrappers = []any{}
+	file_cache_service_messages_v1_proto_msgTypes[9].OneofWrappers = []any{}
+	file_cache_service_messages_v1_proto_msgTypes[11].OneofWrappers = []any{}
+	file_cache_service_messages_v1_proto_msgTypes[12].OneofWrappers = []any{
 		(*KeysOrFilter_Key)(nil),
 		(*KeysOrFilter_Keys)(nil),
 		(*KeysOrFilter_Filter)(nil),
 	}
-	file_cache_service_messages_v1_proto_msgTypes[9].OneofWrappers = []any{
+	file_cache_service_messages_v1_proto_msgTypes[13].OneofWrappers = []any{
 		(*KeyOrFilter_Key)(nil),
 		(*KeyOrFilter_Filter)(nil),
 	}
-	file_cache_service_messages_v1_proto_msgTypes[10].OneofWrappers = []any{}
-	file_cache_service_messages_v1_proto_msgTypes[11].OneofWrappers = []any{}
-	file_cache_service_messages_v1_proto_msgTypes[12].OneofWrappers = []any{
+	file_cache_service_messages_v1_proto_msgTypes[14].OneofWrappers = []any{}
+	file_cache_service_messages_v1_proto_msgTypes[15].OneofWrappers = []any{}
+	file_cache_service_messages_v1_proto_msgTypes[16].OneofWrappers = []any{
 		(*QueryPageRequest_Open)(nil),
 		(*QueryPageRequest_Continuation)(nil),
 		(*QueryPageRequest_ReleaseQueryId)(nil),
 	}
-	file_cache_service_messages_v1_proto_msgTypes[13].OneofWrappers = []any{}
-	file_cache_service_messages_v1_proto_msgTypes[15].OneofWrappers = []any{}
+	file_cache_service_messages_v1_proto_msgTypes[17].OneofWrappers = []any{}
+	file_cache_service_messages_v1_proto_msgTypes[19].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_cache_service_messages_v1_proto_rawDesc), len(file_cache_service_messages_v1_proto_rawDesc)),
-			NumEnums:      5,
-			NumMessages:   17,
+			NumEnums:      6,
+			NumMessages:   21,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
