@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/oracle/coherence-go-client/v2/coherence/internal/extend"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -71,7 +72,7 @@ type readGroup struct {
 // share one wire request. Cancellation removes only this caller.
 // A transport error discards the whole batch.
 // Each caller decodes its own value after successful completion. A request
-// with explicit outgoing gRPC metadata gets its own RPC. Shared calls use
+// with outgoing gRPC metadata or an Extend trace runs separately. Shared calls use
 // session credentials, with individual contexts controlling cancellation
 // and deadlines only.
 func (b *ReadBundler[K, V]) Get(parent context.Context, key K) (*V, bool, error) {
@@ -136,6 +137,7 @@ func (b *ReadBundler[K, V]) join(ctx context.Context, key string) *readGroup {
 	// Preserve request-specific metadata on its own call. In particular,
 	// never send one caller's headers on another caller's behalf.
 	_, private := metadata.FromOutgoingContext(ctx)
+	private = private || b.bc.extend != nil && extend.TraceFrom(ctx).Parent != ""
 	g := b.pending
 	if g == nil || private {
 		parent := b.life

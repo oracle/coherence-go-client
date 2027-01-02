@@ -44,14 +44,16 @@ type bundleWrite struct {
 	remove   bool
 	ttl      time.Duration
 	headers  metadata.MD
+	trace    extend.Trace
 	done     chan error
 }
 
 // NewWriteBundler starts a worker for source. The delay starts with the
 // first caller. A full batch, repeated key, change of operation or expiry,
-// or caller-specific metadata flushes it early. Close the worker when done.
+// or caller-specific metadata flushes it early. A traced Extend caller gets
+// a separate request. Close the worker when done.
 // Qualify PutAll and InvokeAll on the deployed service before use.
-// Extend bundles with a nonzero expiry require NamedCache 11 and
+// Extend bundles with a nonzero expiry require NamedCache 11 or later and
 // CacheProcessors.PutAllWithExpiry on the proxy and storage members.
 // After dispatch, cancellation returns ErrUncertainMutation with the
 // caller's cause and leaves the shared request running for other callers.
@@ -123,6 +125,9 @@ func (b *WriteBundler[K, V]) submit(parent context.Context, key K, value *V, ttl
 	}
 	headers, _ := metadata.FromOutgoingContext(ctx)
 	req := &bundleWrite{ctx: ctx, entry: entry, identity: id, remove: value == nil, ttl: ttl, headers: headers, done: make(chan error, 1)}
+	if b.bc.extend != nil {
+		req.trace = extend.TraceFrom(ctx)
+	}
 	select {
 	case <-ctx.Done():
 		return context.Cause(ctx)
@@ -187,7 +192,7 @@ func (b *WriteBundler[K, V]) run() {
 
 func (b *WriteBundler[K, V]) collect(first *bundleWrite) ([]*bundleWrite, *bundleWrite) {
 	batch := []*bundleWrite{first}
-	if b.size == 1 || first.headers != nil {
+	if b.size == 1 || first.headers != nil || first.trace.Parent != "" {
 		return batch, nil
 	}
 	timer := time.NewTimer(b.delay)
@@ -205,7 +210,7 @@ func (b *WriteBundler[K, V]) collect(first *bundleWrite) ([]*bundleWrite, *bundl
 			if r.ctx.Err() != nil {
 				continue
 			}
-			if r.headers != nil || r.remove != first.remove || r.ttl != first.ttl || seen[r.identity] {
+			if r.headers != nil || r.trace.Parent != "" || r.remove != first.remove || r.ttl != first.ttl || seen[r.identity] {
 				return batch, r
 			}
 			seen[r.identity] = true
@@ -221,6 +226,9 @@ func (b *WriteBundler[K, V]) flush(batch []*bundleWrite) (error, bool) {
 	defer cancel()
 	if first.headers != nil {
 		ctx = metadata.NewOutgoingContext(ctx, first.headers)
+	}
+	if first.trace.Parent != "" {
+		ctx = first.trace.Context(ctx)
 	}
 	if err := b.bc.ensureEntryConnection(ctx); err != nil {
 		return err, false

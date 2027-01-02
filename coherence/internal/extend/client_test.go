@@ -20,7 +20,7 @@ func newGeneration(t *testing.T) (*Session, *Session) {
 	a, b := net.Pipe()
 	s, peer := newSession(a), newSession(b)
 	s.serviceID = 2
-	s.profile = Profile{Messaging: messaging, Service: service, NamedCache: namedCacheMin}
+	s.profile = Profile{Messaging: messaging, Service: serviceMin, NamedCache: namedCacheMin}
 	t.Cleanup(s.Close)
 	t.Cleanup(peer.Close)
 	check(t, b.SetDeadline(time.Now().Add(5*time.Second)))

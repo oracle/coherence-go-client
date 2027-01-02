@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
+	"github.com/oracle/coherence-go-client/v2/coherence/internal/extend"
 	"github.com/oracle/coherence-go-client/v2/proto"
 	"slices"
 	"sync"
@@ -231,6 +232,8 @@ type MapEvent[K comparable, V any] interface {
 
 // mapEvent struct containing data members to satisfy the [MapEvent] contract.
 type mapEvent[K comparable, V any] struct {
+	trace extend.Trace
+
 	// source the source of the event
 	source NamedMap[K, V]
 

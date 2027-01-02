@@ -19,12 +19,13 @@ import (
 
 func TestJavaReadiness(t *testing.T) {
 	for _, tc := range []struct {
-		name, env string
-		version   int32
+		name, env        string
+		version, service int32
 	}{
-		{"legacy", "EXTEND_COHERENCE_V10_JAR", 10},
-		{"minimum", "EXTEND_COHERENCE_V11_JAR", 11},
-		{"current", "EXTEND_COHERENCE_JAR", 11},
+		{"legacy", "EXTEND_COHERENCE_V10_JAR", 10, 1},
+		{"minimum", "EXTEND_COHERENCE_V11_JAR", 11, 1},
+		{"tracing", "EXTEND_COHERENCE_V12_JAR", 12, 2},
+		{"current", "EXTEND_COHERENCE_JAR", 12, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			jar := os.Getenv(tc.env)
@@ -42,9 +43,11 @@ func TestJavaReadiness(t *testing.T) {
 			check(t, err)
 			defer s.Close()
 			p := s.Capabilities()
-			if p.NamedCacheVersion != tc.version || p.MessagingVersion != 3 || p.CacheServiceVersion != 1 {
+			if p.NamedCacheVersion != tc.version || p.MessagingVersion != 3 || p.CacheServiceVersion != tc.service {
 				t.Fatalf("unexpected protocol selection %+v", p)
 			}
+			ctx, err = coherence.WithExtendTrace(ctx, "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", "go=readiness")
+			check(t, err)
 			cache, err := coherence.GetNamedCache[string, int32](s, "available")
 			check(t, err)
 			noStorage, err := coherence.GetNamedMap[string, int32](s, "no-storage")

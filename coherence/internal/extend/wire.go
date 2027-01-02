@@ -23,9 +23,10 @@ import (
 // negotiates its own NamedCache factory, including watches and queues.
 const (
 	messaging         = 3
-	service           = 1
+	serviceMin        = 1
+	serviceCurrent    = 2
 	namedCacheMin     = 10
-	namedCacheCurrent = 11
+	namedCacheCurrent = 12
 
 	openConnection        = 1
 	openChannel           = 11
@@ -149,7 +150,7 @@ func connectRequest(id int64, cfg Config, ns, redirected bool) (message, error) 
 		versions = append(versions, pof.MapEntry{Key: "TopicServiceProtocol", Value: []int32{1, 1}},
 			pof.MapEntry{Key: "NamedTopicProtocol", Value: []int32{1, 1}})
 	} else {
-		versions = append(versions, pof.MapEntry{Key: "CacheServiceProtocol", Value: []int32{service, service}},
+		versions = append(versions, pof.MapEntry{Key: "CacheServiceProtocol", Value: []int32{serviceCurrent, serviceMin}},
 			pof.MapEntry{Key: "NamedCacheProtocol", Value: []int32{namedCacheCurrent, namedCacheMin}})
 	}
 	if err := m.field(3, versions); err != nil {
@@ -193,7 +194,8 @@ func (m message) frame() ([]byte, error) {
 // out-of-order and trailing properties instead of inferring success.
 type decoder struct {
 	*bytes.Reader
-	err error
+	err         error
+	implVersion int64
 }
 
 func (d *decoder) number(width uint) int64 {
@@ -259,16 +261,16 @@ func (d *decoder) uuid() {
 }
 
 type reply struct {
-	cacheVersion int32 // OpenConnection downgrade, zero if omitted
-	rows         []Pair
-	cookie       []byte
-	count        int
-	flag         bool
-	route        endpoint
-	channel      int64
-	uri          string
-	value        pof.RawValue
-	found        bool
+	serviceVersion, cacheVersion int32 // OpenConnection downgrades, zero if omitted
+	rows                         []Pair
+	cookie                       []byte
+	count                        int
+	flag                         bool
+	route                        endpoint
+	channel                      int64
+	uri                          string
+	value                        pof.RawValue
+	found                        bool
 }
 
 func (d *decoder) singleton(key []byte) (pof.RawValue, bool) {
@@ -311,15 +313,36 @@ func decodeResponse(frame []byte, channel, kind, version, id int64, key []byte, 
 	case channel == 0 && kind == 0:
 		d.connectionIDs()
 		// Java returns only protocols negotiated below our maximum.
-		// Of the offered ranges only NamedCache can be downgraded.
 		next := d.number(32)
 		if next == 6 {
-			d.expect(pofMap, 1)
-			if ns || string(d.blob(pofString)) != "NamedCacheProtocol" {
+			d.expect(pofMap)
+			n := d.number(32)
+			if ns || n < 1 || n > 2 {
 				return reply{}, errWire
 			}
-			d.expect(pofInt32, namedCacheMin)
-			result.cacheVersion = namedCacheMin
+			for range n {
+				name := string(d.blob(pofString))
+				d.expect(pofInt32)
+				v := int32(d.number(32))
+				switch name {
+				case "CacheServiceProtocol":
+					if result.serviceVersion != 0 || v < serviceMin || v >= serviceCurrent {
+						return reply{}, errWire
+					}
+					result.serviceVersion = v
+				case "NamedCacheProtocol":
+					if result.cacheVersion != 0 || v < namedCacheMin || v >= namedCacheCurrent {
+						return reply{}, errWire
+					}
+					result.cacheVersion = v
+				default:
+					return reply{}, errWire
+				}
+			}
+			next = d.number(32)
+		}
+		if next == 7 && d.implVersion == 4 {
+			d.trace()
 			next = d.number(32)
 		}
 		if redirected {
@@ -352,7 +375,7 @@ func decodeResponse(frame []byte, channel, kind, version, id int64, key []byte, 
 		default:
 			return reply{}, errWire
 		}
-	case version == service:
+	case version == serviceMin || version == serviceCurrent:
 		result.uri = string(d.blob(pofString))
 	case key != nil:
 		result.value, result.found = d.singleton(key)
@@ -371,7 +394,7 @@ func decodeResponse(frame []byte, channel, kind, version, id int64, key []byte, 
 			return reply{}, errWire
 		}
 	}
-	d.expect(-1)
+	d.endResponse(d.implVersion, kind)
 	if d.err != nil {
 		return reply{}, d.err
 	}
@@ -424,7 +447,15 @@ func (d *decoder) redirect() error {
 	if d.err != nil || d.Len() <= 1 {
 		return errRejected
 	}
-	d.expect(10, pofTrue, 11, pofCollection)
+	next := d.number(32)
+	if next == 7 && d.implVersion == 4 {
+		d.trace()
+		next = d.number(32)
+	}
+	if next != 10 {
+		return errWire
+	}
+	d.expect(pofTrue, 11, pofCollection)
 	n := d.number(32)
 	if d.err != nil || n < 1 || n > 32 {
 		return errWire
@@ -446,7 +477,8 @@ func (d *decoder) responseHeader(channel, kind, version, id int64, ns bool) (int
 	d.expect(channel, kind)
 	// Channel zero retains the peer's pre-negotiation factory. Stock CE
 	// writes v4 replies even when the negotiated messaging version is 3.
-	if v := d.number(32); v != version && !(channel == 0 && v == 4) {
+	d.implVersion = d.number(32)
+	if d.implVersion != version && !(channel == 0 && d.implVersion == 4) {
 		return 0, errWire
 	}
 	d.expect(0, pofInt64)

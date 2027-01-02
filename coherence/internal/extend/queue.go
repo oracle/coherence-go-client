@@ -113,7 +113,7 @@ func (q *Queue) call(ctx context.Context, op operation, decode func(reply) error
 	defer s.unlock()
 	ch := w.cache.id
 	s.next++
-	m := op.request(ch, s.cacheVersion(), s.next, nil)
+	m := op.request(ctx, ch, s.cacheVersion(), s.next, nil)
 	return w.send(ctx, m, op.mutation, func(b []byte) error {
 		r, err := op.decode(b, ch, 0, s.cacheVersion(), s.next)
 		if err != nil {
@@ -144,14 +144,15 @@ func (q *Queue) Destroy(ctx context.Context) error {
 	}
 	defer s.unlock()
 	s.next++
-	m := request(s.serviceID, destroyCache, service, s.next)
+	m := request(s.serviceID, destroyCache, s.serviceVersion(), s.next)
 	if err := m.field(1, w.cache.name); err != nil {
 		return err
 	}
+	m.serviceTrace(ctx, s.serviceVersion())
 	w.destroying.Store(true)
 	defer w.Close()
 	return w.send(ctx, m, true, func(b []byte) error {
-		return decodeAck(b, s.serviceID, service, s.next)
+		return decodeAck(b, s.serviceID, s.serviceVersion(), s.next)
 	})
 }
 

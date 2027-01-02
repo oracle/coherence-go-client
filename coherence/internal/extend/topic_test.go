@@ -115,19 +115,23 @@ func TestTopicServiceIsolation(t *testing.T) {
 				expectClosed(t, openProfile(t, l, "Topic", false))
 			}
 			servicePeer := openProfile(t, l, "Topic", missing == "Topic")
-			peer, proto, ensure := cache, "NamedCacheProtocol", "020101004203"
+			peer, proto, ensure := cache, "NamedCacheProtocol", "020102004203"
 			if missing == "Cache" {
 				peer, proto, ensure = servicePeer, "NamedTopicProtocol", "020501004203"
 			}
 			expectRequest(t, peer, ensure)
-			m := request(2, 0, 1, 3)
+			version := int64(2)
+			if missing == "Cache" {
+				version = 1
+			}
+			m := request(2, 0, version, 3)
 			check(t, m.field(3, "channel:7#"+proto))
 			respond(t, peer, m)
 			expectRequest(t, peer, "000d03004204014107")
 			respond(t, peer, wireBytes(t, "000e04004204034107"))
 			if missing == "Topic" {
-				expectRequest(t, peer, "07010b004205")
-				respond(t, peer, wireBytes(t, "07000b00420503412a"))
+				expectRequest(t, peer, "07010c004205")
+				respond(t, peer, wireBytes(t, "07000c00420503412a"))
 			} else {
 				expectRequest(t, peer, "020101004205")
 				respond(t, peer, wireBytes(t, "020001004205034103"))

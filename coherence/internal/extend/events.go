@@ -28,6 +28,7 @@ const (
 // Event is a NamedCache notification. Lifecycle markers never represent
 // entries. Only the TRANSFORMED state suppresses ordinary key routing.
 type Event struct {
+	Trace                                    Trace
 	ID                                       int32
 	Filters                                  []int64
 	Key, New, Old                            []byte
@@ -35,7 +36,7 @@ type Event struct {
 	Truncated, Destroyed                     bool
 }
 
-// Event 13 uses sparse POF fields. NamedCache versions 10 and 11 include truncate (v6),
+// Event 13 uses sparse POF fields. NamedCache versions 10 through 12 include truncate (v6),
 // priming (v7) and expired (v9). A v6 priming request alone would not
 // establish the availability of the explicit priming bit on replies.
 func decodeEvent(d *decoder, version int64) (Event, error) {
@@ -117,6 +118,11 @@ func decodeEvent(d *decoder, version int64) (Event, error) {
 			case 4:
 				e.Old = b
 			}
+		case 10:
+			if version < 12 {
+				return Event{}, errWire
+			}
+			e.Trace = d.trace()
 		case 5, 7, 8, 9:
 			d.expect(pofTrue)
 			switch i {
@@ -155,7 +161,15 @@ func closedChannel(d *decoder) (int64, error) {
 	}
 	d.expect(0, pofInt32)
 	ch := d.number(32)
-	d.expect(1, pofNull, -1)
+	d.expect(1, pofNull)
+	end := d.number(32)
+	if end == 2 && v == 4 {
+		d.trace()
+		end = d.number(32)
+	}
+	if end != -1 {
+		return 0, errWire
+	}
 	if d.err != nil || d.Len() != 0 || ch <= 0 {
 		return 0, errWire
 	}
@@ -266,20 +280,21 @@ func (w *Watch) Change(ctx context.Context, key, filter []byte, id int64, add, l
 	ch := w.cache.id
 	s.next++
 	var m message
-	var offset int64 = 2
+	offset, code := int64(2), int64(listenerKey)
 	if key != nil {
 		k, err := w.h.key(key)
 		if err != nil {
 			return err
 		}
-		m = request(ch, listenerKey, s.cacheVersion(), s.next)
+		m = request(ch, code, s.cacheVersion(), s.next)
 		m.ints(1)
 		m.binary(k)
 	} else {
 		if id <= 0 || prime {
 			return errWire
 		}
-		m = request(ch, listenerFilter, s.cacheVersion(), s.next)
+		code = listenerFilter
+		m = request(ch, code, s.cacheVersion(), s.next)
 		if err := m.control(1, filter); err != nil {
 			return err
 		}
@@ -295,6 +310,7 @@ func (w *Watch) Change(ctx context.Context, key, filter []byte, id int64, add, l
 	if prime {
 		m.ints(offset+3, pofTrue)
 	}
+	m.cacheTrace(ctx, code, s.cacheVersion())
 	return w.exchange(ctx, m, func(b []byte) error { return decodeAck(b, ch, s.cacheVersion(), s.next) })
 }
 
@@ -321,7 +337,7 @@ func (w *Watch) Scan(ctx context.Context, filter, extractor []byte, emit func([]
 			return ErrReleased
 		}
 		s.next++
-		m := op.request(w.cache.id, s.cacheVersion(), s.next, page.cookie)
+		m := op.request(ctx, w.cache.id, s.cacheVersion(), s.next, page.cookie)
 		err = w.exchange(ctx, m, func(frame []byte) error {
 			var decodeErr error
 			page, decodeErr = op.decode(frame, w.cache.id, partial, s.cacheVersion(), s.next)
@@ -397,12 +413,13 @@ func decodeAck(b []byte, ch, version, id int64) error {
 	if err != nil {
 		return err
 	}
-	if version == service {
+	if version == serviceMin || version == serviceCurrent {
 		// CacheService.DestroyCache confirms completion with Boolean.TRUE.
-		d.expect(pofBoolean, 1, -1)
+		d.expect(pofBoolean, 1)
 	} else {
-		d.expect(pofNull, -1)
+		d.expect(pofNull)
 	}
+	d.endResponse(version, 0)
 	if field != 3 || d.err != nil || d.Len() != 0 {
 		return errWire
 	}
@@ -454,12 +471,13 @@ func (h *Handle) Destroy(ctx context.Context) error {
 			return err
 		}
 		s.next++
-		m := request(s.serviceID, destroyCache, service, s.next)
+		m := request(s.serviceID, destroyCache, s.serviceVersion(), s.next)
 		if err := m.field(1, h.name); err != nil {
 			return err
 		}
+		m.serviceTrace(ctx, s.serviceVersion())
 		_, err := s.exchangeWith(ctx, m, 0, true, func(frame []byte) (reply, error) {
-			return reply{}, decodeAck(frame, s.serviceID, service, s.next)
+			return reply{}, decodeAck(frame, s.serviceID, s.serviceVersion(), s.next)
 		})
 		if err == nil {
 			h.Deactivate()
