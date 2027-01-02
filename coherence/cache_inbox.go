@@ -54,7 +54,7 @@ func (q *cacheInbox) push(resp *responseMessage) {
 	}
 	switch {
 	case resp.err != nil:
-		q.finish(fmt.Errorf(errorFormat, *resp.err))
+		q.finish(resp.failure(fmt.Sprintf(errorFormat, *resp.err)))
 	case resp.complete:
 		q.finish(nil)
 	case resp.namedCacheResponse == nil:

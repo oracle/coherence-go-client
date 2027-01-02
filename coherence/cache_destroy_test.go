@@ -158,6 +158,9 @@ func TestCacheDestroyFailure(t *testing.T) {
 				}
 			}
 			err := receiveListener(t, result)
+			if errors.Is(err, ErrUncertainMutation) != (failure != "pre-canceled" && failure != "rejected") {
+				t.Errorf("wrong uncertainty for %s: %v", failure, err)
+			}
 			if err == nil || (want != nil && !errors.Is(err, want)) || (want == nil && err.Error() != "rejected") {
 				t.Fatalf("destroy returned %v", err)
 			}

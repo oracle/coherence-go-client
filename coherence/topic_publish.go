@@ -81,7 +81,7 @@ func (m *streamManagerV1) publishValues(ctx context.Context, proxyID, channel in
 	if err != nil {
 		return nil, err
 	}
-	result, err := m.messagingValue(ctx, req)
+	result, err := m.messagingValue(ctx, req, &mutationDispatch{})
 	if err != nil {
 		return nil, err
 	}

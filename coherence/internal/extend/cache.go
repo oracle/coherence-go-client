@@ -25,7 +25,7 @@ import (
 
 // ErrUncertain marks a mutation that may have reached storage. The caller
 // must reconcile state before deciding whether another write is appropriate.
-var ErrUncertain = errors.New("Extend mutation outcome is unknown")
+var ErrUncertain = errors.New("mutation outcome is unknown")
 var errCacheServiceUnavailable = errors.New("Extend cache service unavailable")
 var ErrReleased = errors.New("Extend cache was released")
 
@@ -46,6 +46,15 @@ type Session struct {
 	serviceID int64
 	caches    map[string]*Cache
 	retired   map[int64]struct{}
+}
+
+// Keep both context cancellation and an application-supplied cause visible.
+func contextError(ctx context.Context) error {
+	cause := context.Cause(ctx)
+	if cause != nil && !errors.Is(cause, ctx.Err()) {
+		return errors.Join(ctx.Err(), cause)
+	}
+	return cause
 }
 
 // IsClosed includes connections retired after a failed exchange.
@@ -147,10 +156,10 @@ func (s *Session) acquire(ctx context.Context) error {
 	case <-s.closed:
 		return net.ErrClosed
 	case <-ctx.Done():
-		return ctx.Err()
+		return contextError(ctx)
 	case s.gate <- struct{}{}:
 	}
-	if err := ctx.Err(); err != nil {
+	if err := contextError(ctx); err != nil {
 		s.unlock()
 		return err
 	}
@@ -176,7 +185,7 @@ func (s *Session) exchangeWith(ctx context.Context, m message, kind int64, mutat
 	if err != nil {
 		return reply{}, err
 	}
-	if err = ctx.Err(); err != nil {
+	if err = contextError(ctx); err != nil {
 		return reply{}, err
 	}
 	deadline := time.Now().Add(10 * time.Second)
@@ -201,7 +210,7 @@ func (s *Session) exchangeWith(ctx context.Context, m message, kind int64, mutat
 		}
 	}()
 	var result reply
-	if err = ctx.Err(); err != nil {
+	if err = contextError(ctx); err != nil {
 		return reply{}, err
 	}
 	n, err := s.conn.Write(b)
@@ -220,13 +229,13 @@ func (s *Session) exchangeWith(ctx context.Context, m message, kind int64, mutat
 	}
 	s.Close()
 	if ctx.Err() != nil {
-		err = ctx.Err()
+		err = contextError(ctx)
 	} else if t, ok := ctx.Deadline(); ok && !time.Now().Before(t) {
 		// The socket deadline may fire before the context timer.
 		err = errors.Join(context.DeadlineExceeded, err)
 	}
 	// A TLS write error can report zero plaintext bytes after a partial record.
-	if _, secure := s.conn.(*tls.Conn); mutation && (n > 0 || secure) {
+	if _, secure := s.conn.(*tls.Conn); mutation && (n > 0 || secure) && !errors.Is(err, errRejected) {
 		err = fmt.Errorf("%w: %w", ErrUncertain, err)
 	}
 	return reply{}, err

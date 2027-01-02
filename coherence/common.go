@@ -1183,13 +1183,14 @@ func (bc *baseClient[K, V]) streamInvokeAll(ctx context.Context, agent []byte, k
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stream, err := bc.client.InvokeAll(ctx, &pb.InvokeAllRequest{
+	attempt := &legacyAttempt{}
+	stream, err := bc.client.InvokeAll(context.WithValue(ctx, legacyStats{}, attempt), &pb.InvokeAllRequest{
 		Cache: bc.name, Filter: filter, Keys: keys, Processor: agent, Format: bc.format, Scope: bc.sessionOpts.Scope,
 	})
-	if err != nil {
-		return err
+	if err == nil {
+		err = receiveEntries(ctx, stream.Recv, emit)
 	}
-	return receiveEntries(ctx, stream.Recv, emit)
+	return attempt.finish(ctx, err)
 }
 
 // Both v0 requests carry a single signed millisecond value. Never

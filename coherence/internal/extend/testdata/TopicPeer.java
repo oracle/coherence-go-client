@@ -31,7 +31,7 @@ public final class TopicPeer {
             output.ensureSubscriberGroup("java");
             System.out.println("READY");
             var commands = new BufferedReader(new InputStreamReader(System.in));
-            if (!"topics".equals(commands.readLine()) || input.getRemainingMessages("go") != 0
+            if (!"read".equals(commands.readLine()) || input.getRemainingMessages("go") != 0
                     || output.getRemainingMessages("java") != 2) {
                 throw new AssertionError("Unexpected durable positions");
             }
@@ -46,6 +46,11 @@ public final class TopicPeer {
             }
             if (output.getRemainingMessages("java") != 0) {
                 throw new AssertionError("Java commit did not advance the group");
+            }
+            System.out.println("OK");
+            if (!"topics".equals(commands.readLine()) || input.getRemainingMessages("go") != 0
+                    || output.getRemainingMessages("java") != 0) {
+                throw new AssertionError("Durable positions changed during disconnects");
             }
             System.out.println("VERIFIED");
         } finally {

@@ -289,6 +289,12 @@ func sendQueryError[R any](ctx context.Context, out chan R, err error, failure f
 	case <-out:
 	default:
 	}
+	// A canceled invocation may already have changed storage. Preserve
+	// its dispatch evidence when replacing the last buffered row.
+	if errors.Is(err, ErrUncertainMutation) {
+		out <- failure(withRPCCause(ctx, err))
+		return
+	}
 	out <- failure(context.Cause(ctx))
 }
 

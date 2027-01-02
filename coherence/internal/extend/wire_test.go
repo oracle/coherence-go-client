@@ -122,6 +122,9 @@ func TestRejectMismatchedReply(t *testing.T) {
 			}
 		})
 	}
+	if _, err := decode(wireBytes(t, "07000a00420101610364"), 7, 0, namedCacheMin, 1, key); !errors.Is(err, errWire) {
+		t.Fatalf("incomplete failure: %v", err)
+	}
 	if _, err := decode(wireBytes(t, "07000a0042010161036440"), 7, 0, namedCacheMin, 1, key); !errors.Is(err, errRejected) {
 		t.Fatalf("failure was not propagated: %v", err)
 	}

@@ -408,7 +408,8 @@ func (m *streamManagerV1) initProxyRequest(req *pb1.ProxyRequest, message *anypb
 // again would copy potentially large keys and values.
 type cacheRequest struct {
 	pb1.ProxyRequest
-	cacheID int32
+	mutation *mutationDispatch
+	cacheID  int32
 }
 
 func (m *streamManagerV1) newCacheRequest(cacheID *int32, reqType pb1.NamedCacheRequestType, message *anypb.Any) (*cacheRequest, error) {
@@ -417,7 +418,7 @@ func (m *streamManagerV1) newCacheRequest(cacheID *int32, reqType pb1.NamedCache
 	if err != nil {
 		return nil, err
 	}
-	call := &cacheRequest{cacheID: req.GetCacheId()}
+	call := &cacheRequest{cacheID: req.GetCacheId(), mutation: cacheMutation(reqType)}
 	m.initProxyRequest(&call.ProxyRequest, envelope)
 	return call, nil
 }

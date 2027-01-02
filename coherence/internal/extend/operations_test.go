@@ -109,7 +109,7 @@ func TestPartialTraversal(t *testing.T) {
 		code    int64
 		failure bool
 	}{
-		{"success", query, false}, {"failure", query, true}, {"duplicate", query, true}, {"cycle", query, true}, {"loss", invokeFilter, true}, {"processor", invokeFilter, false}, {"replacement", query, true}, {"release", query, true}, {"cancel", query, true},
+		{"success", query, false}, {"failure", query, true}, {"duplicate", query, true}, {"cycle", query, true}, {"loss", invokeFilter, true}, {"processor", invokeFilter, false}, {"replacement", query, true}, {"release", query, true}, {"cancel", query, true}, {"cancel-processor", invokeFilter, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, s, peer := operationPeer(t)
@@ -128,7 +128,7 @@ func TestPartialTraversal(t *testing.T) {
 						h.released.Store(true)
 					case "replacement":
 						s.Close()
-					case "cancel":
+					case "cancel", "cancel-processor":
 						cancel()
 					}
 					return nil
@@ -143,7 +143,7 @@ func TestPartialTraversal(t *testing.T) {
 			}
 			respond(t, peer, fragment(t, tc.code, 1, "a", cookie))
 			switch tc.name {
-			case "cancel", "release", "replacement":
+			case "cancel", "cancel-processor", "release", "replacement":
 			default:
 				second, e := peer.readFrame()
 				check(t, e)
@@ -171,13 +171,16 @@ func TestPartialTraversal(t *testing.T) {
 				}
 			}
 			err = <-done
+			if tc.name == "cancel-processor" && !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
 			if (err != nil) != tc.failure || len(received) == 0 || received[0] != string(stringKey(t, "a")) {
 				t.Fatalf("received %d, %v", len(received), err)
 			}
 			if tc.failure && len(received) != 1 || !tc.failure && (len(received) != 2 || received[1] != string(stringKey(t, "b"))) {
 				t.Fatalf("invalid partial result %v", received)
 			}
-			if errors.Is(err, ErrUncertain) != (tc.name == "loss") {
+			if errors.Is(err, ErrUncertain) != (tc.name == "loss" || tc.name == "cancel-processor") {
 				t.Fatalf("wrong certainty: %v", err)
 			}
 			if tc.name == "replacement" && h.client.generation != 1 {

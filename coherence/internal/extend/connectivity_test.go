@@ -117,6 +117,20 @@ func startRoute(t *testing.T, ctx context.Context, dir, jar, cluster string, ns,
 	expect("READY")
 	return func(command string) {
 		t.Helper()
+		if command == "abrupt" {
+			// Only the dedicated non-storage proxy owned by this test.
+			if storage || stopped {
+				t.Fatal("invalid proxy loss target")
+			}
+			check(t, cmd.Process.Kill())
+			stopped = true
+			_ = in.Close()
+			if err := cmd.Wait(); err == nil || cmd.ProcessState == nil || cmd.ProcessState.Success() {
+				t.Fatal("expected abrupt proxy exit")
+			}
+			t.Logf("abrupt proxy loss %d pid %d: %v", proxy, cmd.Process.Pid, cmd.ProcessState)
+			return
+		}
 		if command == "stop" {
 			stop()
 			return
@@ -251,31 +265,53 @@ func TestJavaConnectivity(t *testing.T) {
 	shared("stop")
 	first("1")
 
-	b := port(t, ns)
-	second := startRoute(t, ctx, dir, jar, cluster, ns, b, 0, false)
-	first("2")
-	second("2")
-	via := open(address(a))
-	assertRoute(via, b, 1)
-	discovered := open(discovery)
-	assertRoute(discovered, b, 1)
-	retained, err := coherence.GetNamedCache[string, int32](discovered, "routes")
-	check(t, err)
-	read(retained)
-	afterLoss := observeRecovery(t, ctx, discovered, s)
-	cfg.ServerName = "mutated.invalid"
-	cfg.Certificates[0].Certificate[0][0] ^= 1
-	second("stop")
-	first("1")
-	if _, _, e := retained.Lookup(ctx, "key"); e == nil || errors.Is(e, coherence.ErrUncertainMutation) || discovered.IsClosed() || discovered.Capabilities().SingleEntry {
-		t.Fatalf("connection loss: %v", e)
+	for _, mode := range []string{"stop", "abrupt"} {
+		b := port(t, ns)
+		second := startRoute(t, ctx, dir, jar, cluster, ns, b, 0, false)
+		first("2")
+		second("2")
+		via := open(address(a))
+		assertRoute(via, b, 1)
+		discovered := open(discovery)
+		assertRoute(discovered, b, 1)
+		retained, err := coherence.GetNamedCache[string, int32](discovered, "routes")
+		check(t, err)
+		read(retained)
+		afterLoss := observeRecovery(t, ctx, discovered, s)
+		transitions := make(chan coherence.SessionLifecycleEventType, 4)
+		discovered.AddSessionLifecycleListener(coherence.NewSessionLifecycleListener().OnAny(func(e coherence.SessionLifecycleEvent) { transitions <- e.Type() }))
+		expect := func(kind coherence.SessionLifecycleEventType) {
+			t.Helper()
+			select {
+			case event := <-transitions:
+				if event != kind {
+					t.Fatalf("expected %s got %s", kind, event)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("missing %s", kind)
+			}
+		}
+		if mode == "abrupt" {
+			cfg.ServerName = "mutated.invalid"
+			cfg.Certificates[0].Certificate[0][0] ^= 1
+		}
+		second(mode)
+		first("1")
+		if _, _, e := retained.Lookup(ctx, "key"); e == nil || errors.Is(e, coherence.ErrUncertainMutation) || discovered.IsClosed() || discovered.Capabilities().SingleEntry {
+			t.Fatalf("connection loss: %v", e)
+		}
+		expect(coherence.Disconnected)
+		read(retained)
+		expect(coherence.Reconnected)
+		assertRoute(discovered, a, 2)
+		afterLoss()
+		assertRoute(s, a, 1)
+		read(cache)
+		first("verify")
+		via.Close()
+		discovered.Close()
+		t.Logf("recovered after %s on a changed endpoint", mode)
 	}
-	read(retained)
-	assertRoute(discovered, a, 2)
-	afterLoss()
-	assertRoute(s, a, 1)
-	read(cache)
-	first("verify")
 }
 
 // A one-connection relay forwards opaque TLS records and holds the response
@@ -297,8 +333,9 @@ func lostConfirmation(t *testing.T, ctx context.Context, target string, open fun
 		t.Fatalf("predispatch cancellation: %v", e)
 	}
 	hold.Store(true)
-	pending, cancel := context.WithCancel(ctx)
-	defer cancel()
+	pending, cancel := context.WithCancelCause(ctx)
+	cause := errors.New("cancel after independent readback")
+	defer cancel(nil)
 	result := make(chan error, 1)
 	go func() { _, e := cache.Put(pending, "uncertain", 23); result <- e }()
 	select {
@@ -315,10 +352,10 @@ func lostConfirmation(t *testing.T, ctx context.Context, target string, open fun
 	if !ok || value == nil || *value != 23 {
 		t.Fatal("unconfirmed write not visible to independent observer")
 	}
-	cancel()
+	cancel(cause)
 	select {
 	case e := <-result:
-		if !errors.Is(e, coherence.ErrUncertainMutation) || !errors.Is(e, context.Canceled) {
+		if !errors.Is(e, coherence.ErrUncertainMutation) || !errors.Is(e, cause) || !errors.Is(e, context.Canceled) {
 			t.Fatalf("lost confirmation: %v", e)
 		}
 	case <-time.After(3 * time.Second):

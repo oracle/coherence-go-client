@@ -185,7 +185,7 @@ func GetNamedTopic[V any](ctx context.Context, session *Session, topicName strin
 	if err != nil {
 		return nil, err
 	}
-	r, err := m.messagingCall(ctx, req, replyID)
+	r, err := m.messagingCall(ctx, req, replyID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -832,7 +832,7 @@ func (m *streamManagerV1) ensurePublisher(ctx context.Context, topicName string,
 		return nil, err
 	}
 
-	result, err := m.messagingValue(ctx, req)
+	result, err := m.messagingValue(ctx, req, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -857,7 +857,7 @@ func (m *streamManagerV1) ensureSubscriber(ctx context.Context, topicName string
 		return nil, err
 	}
 
-	result, err := m.messagingValue(ctx, req)
+	result, err := m.messagingValue(ctx, req, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -884,7 +884,7 @@ func (m *streamManagerV1) receiveTopic(ctx context.Context, proxyID int32, maxMe
 		return nil, err
 	}
 
-	result, err := m.messagingValue(ctx, req)
+	result, err := m.messagingValue(ctx, req, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -920,7 +920,7 @@ func (m *streamManagerV1) commit(ctx context.Context, proxyID int32, channel int
 		return nil, err
 	}
 
-	result, err := m.messagingValue(ctx, req)
+	result, err := m.messagingValue(ctx, req, &mutationDispatch{})
 	if err != nil {
 		return nil, err
 	}
@@ -981,7 +981,7 @@ func (m *streamManagerV1) ensureSubscriberGroup(ctx context.Context, topicName s
 		return err
 	}
 
-	_, err = m.messagingCall(ctx, req, replyAck)
+	_, err = m.messagingCall(ctx, req, replyAck, &mutationDispatch{})
 	return err
 }
 
@@ -992,7 +992,7 @@ func (m *streamManagerV1) destroySubscriberGroup(ctx context.Context, proxyID in
 		return err
 	}
 
-	_, err = m.messagingCall(ctx, req, replyAck)
+	_, err = m.messagingCall(ctx, req, replyAck, &mutationDispatch{})
 	return err
 }
 
@@ -1003,7 +1003,7 @@ func (m *streamManagerV1) destroyPublisherOrSubscriber(ctx context.Context, prox
 		return err
 	}
 
-	_, err = m.messagingCall(ctx, req, replyAck)
+	_, err = m.messagingCall(ctx, req, replyAck, &mutationDispatch{})
 	return err
 }
 
@@ -1012,7 +1012,7 @@ func (m *streamManagerV1) ensureTopicChannels(ctx context.Context, topicName str
 	if err != nil {
 		return err
 	}
-	_, err = m.messagingCall(ctx, req, replyEnvelope)
+	_, err = m.messagingCall(ctx, req, replyEnvelope, &mutationDispatch{})
 	return err
 }
 
@@ -1136,7 +1136,7 @@ func (m *streamManagerV1) destroyTopic(ctx context.Context, name string) error {
 		return err
 	}
 	m.session.debugConnection("id: %v submit topic request: DestroyTopic %v", req.Id, req)
-	_, err = m.messagingCall(ctx, req, replyAck)
+	_, err = m.messagingCall(ctx, req, replyAck, &mutationDispatch{})
 	return err
 }
 

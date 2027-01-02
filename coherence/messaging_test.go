@@ -56,12 +56,12 @@ func TestMessagingTopicErrors(t *testing.T) {
 	}
 	for i, err := range []error{e1, e2, e3, e4, e5, m.destroyPublisherOrSubscriber(ctx, 11, topics.TopicServiceRequestType_DestroyPublisher),
 		m.destroySubscriberGroup(ctx, 10, "group"), m.ensureSubscriberGroup(ctx, "orders", "group", nil)} {
-		if err == nil || err.Error() != reason {
+		if err == nil || err.Error() != reason || errors.Is(err, ErrUncertainMutation) {
 			t.Fatalf("operation %d: %v", i, err)
 		}
 	}
 	wire.send = func(*pb.ProxyRequest) error { return io.ErrClosedPipe }
-	if _, err := m.publishValues(ctx, 11, 0, [][]byte{{1}}); !errors.Is(err, io.ErrClosedPipe) {
+	if _, err := m.publishValues(ctx, 11, 0, [][]byte{{1}}); !errors.Is(err, io.ErrClosedPipe) || !errors.Is(err, ErrUncertainMutation) {
 		t.Fatal(err)
 	}
 	if len(m.requests) != 0 || m.messagingBytes != 0 {
@@ -130,8 +130,8 @@ func TestMessagingCancelBlockedWriter(t *testing.T) {
 		first := run(ctx)
 		old := <-sent
 		cancel()
-		if err := <-first; !errors.Is(err, context.Canceled) {
-			t.Fatal(err)
+		if err := <-first; !errors.Is(err, context.Canceled) || !errors.Is(err, ErrUncertainMutation) {
+			t.Error(err)
 		}
 		stream.complete(old)
 		if err := <-run(ctx); !errors.Is(err, context.Canceled) {
@@ -148,7 +148,7 @@ func TestMessagingCancelBlockedWriter(t *testing.T) {
 		}
 		cancel2()
 		for _, ch := range pending {
-			if err := <-ch; !errors.Is(err, context.Canceled) {
+			if err := <-ch; !errors.Is(err, context.Canceled) || errors.Is(err, ErrUncertainMutation) {
 				t.Fatal(err)
 			}
 		}
@@ -314,13 +314,13 @@ func testMessagingServiceLifetime(t *testing.T, format string) {
 	if err = q.OfferTail(first, 1); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if _, err = q.PollHead(first); !errors.Is(err, context.Canceled) {
+	if _, err = q.PollHead(first); !errors.Is(err, context.Canceled) || errors.Is(err, ErrUncertainMutation) {
 		t.Fatal(err)
 	}
 	if err = q.Clear(first); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if err = q.Clear(ctx); status.Code(err) != codes.Unavailable {
+	if err = q.Clear(ctx); status.Code(err) != codes.Unavailable || !errors.Is(err, ErrUncertainMutation) {
 		t.Fatal(err)
 	}
 	fresh, err := open(ctx)
@@ -337,8 +337,8 @@ func testMessagingServiceLifetime(t *testing.T, format string) {
 		t.Fatal(ctx.Err())
 	}
 	s.Close()
-	if err = <-waiting; err == nil {
-		t.Fatal("shutdown lost pending request error")
+	if err = <-waiting; !errors.Is(err, ErrUncertainMutation) {
+		t.Fatalf("shutdown lost pending poll outcome: %v", err)
 	}
 	if _, err = open(ctx); !errors.Is(err, ErrClosed) {
 		t.Fatal(err)

@@ -82,7 +82,9 @@ type Session struct {
 	topicIDMap            safeMap[string, int32]
 	subscriberIDMap       safeMap[int64, int32]
 	publisherIDMap        safeMap[int64, int32]
+	fronts                sessionFronts
 	lifecycleMutex        sync.RWMutex
+	pendingTransitions    uint64
 	lifecycleListeners    []*SessionLifecycleListener
 	sessionConnectCtx     context.Context
 	connectGate           requestGate          // serialize initial connection attempts
@@ -565,6 +567,7 @@ func (s *Session) Close() {
 		}
 		s.clientMutex.Unlock()
 		s.mapMutex.Unlock()
+		s.withdrawFronts(false)
 
 		// Closing the connection cancels all of its streams. CloseSend
 		// must not run concurrently with a sender or a new handshake.
@@ -705,6 +708,10 @@ func (s *Session) ensureConnectionContext(ctx context.Context) error {
 		}
 	}
 
+	// Observe v0 dispatch inside user interceptors. Do not accept retry
+	// policies from the resolver for potentially mutating operations.
+	s.dialOptions = append(s.dialOptions, grpc.WithStatsHandler(legacyStats{}), grpc.WithChainUnaryInterceptor(legacyMutation), grpc.WithDisableRetry())
+
 	// Channel construction is lazy, but NewSession still completes readiness
 	// and the Coherence handshake below before returning to its caller.
 	conn, err := grpc.NewClient(sessionTarget(s.sessOpts.Address), s.dialOptions...)
@@ -783,9 +790,7 @@ func (s *Session) watchConnection() {
 		default:
 			if disconnectedAt.IsZero() {
 				disconnectedAt = time.Now()
-				for _, r := range s.recoveries() {
-					r.disconnect()
-				}
+				s.withdrawFronts(false)
 				logMessage(WARNING, "Session [%s] disconnected from address %s", s.sessionID, s.sessOpts.Address)
 				s.dispatch(Disconnected, func() SessionLifecycleEvent { return newSessionLifecycleEvent(s, Disconnected) })
 			} else if time.Since(disconnectedAt) >= s.GetDisconnectTimeout() {

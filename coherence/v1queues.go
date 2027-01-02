@@ -21,7 +21,7 @@ func (m *streamManagerV1) genericQueueRequest(ctx context.Context, kind pb1.Name
 	if err != nil {
 		return err
 	}
-	_, err = m.messagingCall(ctx, req, replyAck)
+	_, err = m.messagingCall(ctx, req, replyAck, &mutationDispatch{})
 	return err
 }
 
@@ -30,7 +30,14 @@ func (m *streamManagerV1) queueValue(ctx context.Context, kind pb1.NamedQueueReq
 	if err != nil {
 		return nil, err
 	}
-	return m.messagingValue(ctx, req)
+	var mutation *mutationDispatch
+	switch kind {
+	case pb1.NamedQueueRequestType_PollHead, pb1.NamedQueueRequestType_PollTail,
+		pb1.NamedQueueRequestType_OfferHead, pb1.NamedQueueRequestType_OfferTail,
+		pb1.NamedQueueRequestType_ExtendedOfferHead, pb1.NamedQueueRequestType_ExtendedOfferTail:
+		mutation = &mutationDispatch{}
+	}
+	return m.messagingValue(ctx, req, mutation)
 }
 
 func (m *streamManagerV1) sizeQueue(ctx context.Context, id int32) (int32, error) {

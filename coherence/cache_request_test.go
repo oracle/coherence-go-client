@@ -38,7 +38,7 @@ func TestCacheCanceledBeforeDispatch(t *testing.T) {
 			for _, ctx := range []context.Context{canceled, expired} {
 				check := func(err error) {
 					t.Helper()
-					if !errors.Is(err, context.Cause(ctx)) {
+					if !errors.Is(err, context.Cause(ctx)) || errors.Is(err, ErrUncertainMutation) {
 						t.Fatalf("got %v, want %v", err, context.Cause(ctx))
 					}
 				}
@@ -103,7 +103,7 @@ func TestCacheCancellationAndLateReplies(t *testing.T) {
 	second := runListenerOp(func() error { return sibling.Truncate(t.Context()) })
 	other := receiveListener(t, calls)
 	stop(errors.New("abandon clear"))
-	if err := receiveListener(t, first); !errors.Is(err, context.Cause(ctx)) {
+	if err := receiveListener(t, first); !errors.Is(err, context.Cause(ctx)) || !errors.Is(err, ErrUncertainMutation) {
 		t.Fatal(err)
 	}
 	held.send(t, "intermediate", "ack", "reject")
@@ -143,7 +143,7 @@ func TestCacheWriterCancellation(t *testing.T) {
 		synctest.Wait()
 		select {
 		case err := <-active:
-			if !errors.Is(err, context.Cause(ctx)) {
+			if !errors.Is(err, context.Cause(ctx)) || !errors.Is(err, ErrUncertainMutation) {
 				t.Fatal(err)
 			}
 		default:
@@ -153,7 +153,7 @@ func TestCacheWriterCancellation(t *testing.T) {
 		synctest.Wait()
 		select {
 		case err := <-queued:
-			if !errors.Is(err, context.DeadlineExceeded) {
+			if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUncertainMutation) {
 				t.Fatal(err)
 			}
 		default:
@@ -213,6 +213,9 @@ func TestCacheTerminalResponse(t *testing.T) {
 			}
 			m.processResponse(id, &responseMessage{complete: true})
 			err := receiveListener(t, call)
+			if errors.Is(err, ErrUncertainMutation) != (test.mode != "reject" && test.mode != "complete") {
+				t.Errorf("wrong uncertainty for %s: %v", test.mode, err)
+			}
 			if test.want == "" {
 				if err != nil || result == nil || *result != "old" {
 					t.Fatal(result, err)
@@ -270,7 +273,7 @@ func TestCacheSendFailure(t *testing.T) {
 	m.eventStream.grpcStream = &messagingWire{send: func(req *pb.ProxyRequest) error {
 		return failure
 	}}
-	if err := source.Clear(t.Context()); !errors.Is(err, failure) {
+	if err := source.Clear(t.Context()); !errors.Is(err, failure) || !errors.Is(err, ErrUncertainMutation) {
 		t.Fatal(err)
 	}
 	checkNoPendingRequests(t, source.session)

@@ -171,7 +171,7 @@ func (m *streamManagerV1) dispatchMessaging(id int64, r *messagingRequest, resp 
 	var err error
 	switch {
 	case resp.err != nil:
-		err = errors.New(*resp.err)
+		err = resp.failure(*resp.err)
 	case resp.complete:
 		if r.kind != replyAck && !r.received {
 			err = errors.New("missing messaging response before Complete")
@@ -210,7 +210,7 @@ func (m *streamManagerV1) dispatchMessaging(id int64, r *messagingRequest, resp 
 
 // messagingCall never resubmits. Once Send starts, cancellation can only
 // retire the local waiter. The mutation may have been applied remotely.
-func (m *streamManagerV1) messagingCall(ctx context.Context, req *pb.ProxyRequest, kind messagingReply) (*messagingRequest, error) {
+func (m *streamManagerV1) messagingCall(ctx context.Context, req *pb.ProxyRequest, kind messagingReply, mutation *mutationDispatch) (result *messagingRequest, err error) {
 	ctx, cancel := m.session.messagingContext(ctx)
 	defer cancel()
 	if err := context.Cause(ctx); err != nil {
@@ -257,12 +257,13 @@ func (m *streamManagerV1) messagingCall(ctx context.Context, req *pb.ProxyReques
 	case <-stream.done:
 		return nil, m.messagingFailure()
 	}
+	defer func() { err = mutation.finish(err) }()
 	sent := make(chan error, 1)
 	// Transfer the byte reservation to the active sender.
 	size := n
 	n = 0
 	go func() {
-		err := m.sendMessaging(ctx, req)
+		err := m.sendMessaging(ctx, req, mutation)
 		m.mutex.Lock()
 		m.messagingBytes -= size
 		m.mutex.Unlock()
@@ -295,7 +296,7 @@ func (m *streamManagerV1) messagingCall(ctx context.Context, req *pb.ProxyReques
 	}
 }
 
-func (m *streamManagerV1) sendMessaging(ctx context.Context, req *pb.ProxyRequest) error {
+func (m *streamManagerV1) sendMessaging(ctx context.Context, req *pb.ProxyRequest, mutation *mutationDispatch) error {
 	if m.session.IsClosed() {
 		return ErrClosed
 	}
@@ -307,11 +308,14 @@ func (m *streamManagerV1) sendMessaging(ctx context.Context, req *pb.ProxyReques
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
+	if !mutation.begin() {
+		return ErrMessagingDisconnected
+	}
 	return m.eventStream.grpcStream.Send(req)
 }
 
-func (m *streamManagerV1) messagingValue(ctx context.Context, req *pb.ProxyRequest) (*anypb.Any, error) {
-	r, err := m.messagingCall(ctx, req, replyPayload)
+func (m *streamManagerV1) messagingValue(ctx context.Context, req *pb.ProxyRequest, mutation *mutationDispatch) (*anypb.Any, error) {
+	r, err := m.messagingCall(ctx, req, replyPayload, mutation)
 	if err != nil {
 		return nil, err
 	}

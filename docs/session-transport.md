@@ -350,22 +350,54 @@ snapshot. The client can miss changes during disconnection.
 
 ## Recover after a connection failure
 
-A failed foreground exchange returns an error and retires that connection. The session
-and unreleased cache handles remain usable. A later operation repeats the
-configured route selection and protocol negotiation, then ensures the cache
-on the new connection. Event streams recover independently in the background.
-`ExtendEndpoint` reports the selected foreground socket endpoint
-and `ExtendGeneration` increments on each successful connection. During a
-detected gap both fields and the negotiated capabilities are empty.
-An idle socket can fail before an operation detects the loss.
+### Connection and cache events
 
-Cancellation before dispatch sends no mutation. When
-`errors.Is(err, coherence.ErrUncertainMutation)` is true, the write may have
-reached storage. This includes a partial send or lost confirmation after
-cancellation or timeout. Go never replays that operation. Reconcile the
-stored value before deciding whether to write again. A connection loss
-does not establish that the cache was destroyed. Explicit session close
-interrupts blocked calls and prevents further recovery.
+`NewSession` opens the initial connection. Adding a listener later does
+not replay a `Connected` event. Observe subsequent events with
+`session.AddSessionLifecycleListener`. Closing the session is terminal.
+
+| Signal | gRPC | Extend |
+| --- | --- | --- |
+| `Disconnected` | The shared gRPC channel left the ready state. The client withdraws affected near caches and views before notifying callers. | A foreground cache exchange detected loss of its socket. An idle socket can fail before the next operation detects it. |
+| `Reconnected` | The channel returned to ready and the cache listener recovery barrier opened. | A subsequent call opened and negotiated a replacement foreground connection. The cache may still need a new channel. |
+| `ViewReset` | Discard the previous image. A stream can fail while the channel stays connected. | Discard the previous image. Each view has a dedicated connection. |
+
+Extend reports foreground transitions in order on a separate goroutine.
+A callback may observe a newer connection. Check `ExtendGeneration` and
+`ExtendEndpoint` for the current connection. Both clear on detected loss.
+The next foreground operation repeats route selection and negotiation,
+then ensures the cache on the replacement. Event connections recover
+independently and can remain usable across a foreground failure.
+
+A session event cannot establish storage readiness, subscriber ownership
+or a complete view. Check `IsReady` on the cache. A near cache needs
+acknowledged subscriptions before accepting fills. A view must rebuild
+after a gap. Wait for `WaitReady` or a new `ViewSynchronized` notice.
+A shared gRPC outage withdraws affected fronts before the first reset
+callback. A gap confined to a single view leaves other live streams alone.
+
+Transport loss alone does not confirm a cache destroy. A matching reply
+settles a destroy request independently of lifecycle notifications.
+Some older gRPC proxies can report `Destroyed` during a graceful shutdown.
+See [the server fix](https://github.com/oracle/coherence/issues/236).
+The client honors that notification. Upgrade affected proxies before
+depending on retained handles across graceful shutdowns.
+
+### When a mutation loses confirmation
+
+Cancellation before dispatch sends no mutation. After possible dispatch,
+test `errors.Is(err, coherence.ErrUncertainMutation)` on either transport.
+The original failure or cancellation cause remains available through
+`errors.Is`. A partial send, a deadline while awaiting the reply, or
+loss of the service stream can leave the operation applied. Go does
+not replay the operation or switch transports. Check storage through
+an independent reader before deciding whether to submit a new write.
+
+The marker covers cache writes and processors, destructive polls, offers,
+publishes and explicit commits. A matching server rejection is returned
+as an error. Neither a rejection nor a missing uncertainty marker promises
+rollback of a batch. A failed result conversion can also follow a successful
+operation. Reconcile individual entries or positions as appropriate.
 
 ## Native Extend queues
 

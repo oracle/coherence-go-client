@@ -66,12 +66,13 @@ func (m *streamManagerV1) streamEntries(ctx context.Context, req *cacheRequest, 
 	})
 }
 
-func (m *streamManagerV1) streamResponses(ctx context.Context, req *cacheRequest, kind pb1.NamedCacheRequestType, emit func(*pb1.NamedCacheResponse) error) error {
+func (m *streamManagerV1) streamResponses(ctx context.Context, req *cacheRequest, kind pb1.NamedCacheRequestType, emit func(*pb1.NamedCacheResponse) error) (err error) {
 	route, err := m.submitRequest(ctx, req, kind)
 	if err != nil {
 		return err
 	}
 	defer m.cleanupRequest(req.Id)
+	defer func() { err = req.mutation.finish(err) }()
 	for {
 		row, err := route.next(ctx, kind)
 		if err != nil || row == nil {

@@ -104,7 +104,7 @@ func (m *streamManagerV1) topicResult(ctx context.Context, id int32, op topics.T
 	if err != nil {
 		return err
 	}
-	result, err := m.messagingValue(ctx, req)
+	result, err := m.messagingValue(ctx, req, nil)
 	if err != nil {
 		return err
 	}

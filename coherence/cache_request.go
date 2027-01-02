@@ -64,7 +64,7 @@ func (m *streamManagerV1) submitRequest(ctx context.Context, req *cacheRequest, 
 			return
 		default:
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || !req.mutation.begin() {
 			return
 		}
 		// Send may see EOF before Recv supplies the actual status.
@@ -105,7 +105,7 @@ func (m *streamManagerV1) cacheResponse(ctx context.Context, req *cacheRequest, 
 	switch kind {
 	case pb.NamedCacheRequestType_Clear, pb.NamedCacheRequestType_Truncate, pb.NamedCacheRequestType_Index, pb.NamedCacheRequestType_PutAll:
 		if result != nil {
-			return nil, fmt.Errorf("unexpected %s response", kind)
+			return nil, req.mutation.finish(fmt.Errorf("unexpected %s response", kind))
 		}
 	case pb.NamedCacheRequestType_EnsureCache:
 		if result.GetCacheId() <= 0 {
@@ -116,7 +116,7 @@ func (m *streamManagerV1) cacheResponse(ctx context.Context, req *cacheRequest, 
 		}
 	default:
 		if result.GetMessage() == nil {
-			return nil, fmt.Errorf("missing %s response", kind)
+			return nil, req.mutation.finish(fmt.Errorf("missing %s response", kind))
 		}
 	}
 	return result, nil

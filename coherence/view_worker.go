@@ -36,11 +36,9 @@ func (c *ContinuousQueryCache[K, V]) run(initial context.Context) {
 	lifecycle := NewMapLifecycleListener[K, V]().
 		OnReleased(func(MapLifecycleEvent[K, V]) { c.terminate(ViewClosed, ErrReleased) }).
 		OnDestroyed(func(MapLifecycleEvent[K, V]) { c.terminate(ViewClosed, ErrDestroyed) })
-	closed := NewSessionLifecycleListener().OnClosed(func(SessionLifecycleEvent) { c.terminate(ViewClosed, ErrClosed) })
+	defer c.bc.session.trackView(c)()
 	c.source.AddLifecycleListener(lifecycle)
 	defer c.source.RemoveLifecycleListener(lifecycle)
-	c.bc.session.AddSessionLifecycleListener(closed)
-	defer c.bc.session.RemoveSessionLifecycleListener(closed)
 	if c.bc.session.IsClosed() {
 		c.terminate(ViewClosed, ErrClosed)
 		return

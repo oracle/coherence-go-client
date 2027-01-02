@@ -331,7 +331,7 @@ func (w *Watch) Scan(ctx context.Context, filter, extractor []byte, emit func([]
 			return err
 		}
 		for _, row := range page.rows {
-			if err = ctx.Err(); err != nil {
+			if err = contextError(ctx); err != nil {
 				return err
 			}
 			if err = emit(row.Key, row.Value); err != nil {
@@ -357,7 +357,7 @@ func (w *Watch) send(ctx context.Context, m message, mutation bool, decode func(
 	if err != nil {
 		return err
 	}
-	if err = ctx.Err(); err != nil {
+	if err = contextError(ctx); err != nil {
 		return err
 	}
 	// A late ACK cannot restore a canceled ownership change. Retire the
@@ -376,15 +376,15 @@ func (w *Watch) send(ctx context.Context, m message, mutation bool, decode func(
 		case <-w.done:
 			err = w.err
 		case <-ctx.Done():
-			err = context.Cause(ctx)
+			err = contextError(ctx)
 		}
 	}
 	if err != nil || ctx.Err() != nil {
 		s.Close()
 		if ctx.Err() != nil {
-			err = context.Cause(ctx)
+			err = contextError(ctx)
 		}
-		if mutation {
+		if mutation && !errors.Is(err, errRejected) {
 			return errors.Join(ErrUncertain, err)
 		}
 	}
