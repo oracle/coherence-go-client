@@ -136,8 +136,19 @@ func exercise(t *testing.T, address, format, name string) {
 		t.Fatal("never expiry")
 	}
 	challenge(t, opts, cache, name)
+	// The initiating ACK invalidates outstanding probes immediately. The
+	// later notification also invalidates probes. Drain both before testing
+	// the independent release and same-name replacement below.
+	truncated := make(chan struct{}, 1)
+	m.AddLifecycleListener(c.NewMapLifecycleListener[string, string]().OnTruncated(
+		func(c.MapLifecycleEvent[string, string]) { truncated <- struct{}{} }))
 	if err := m.Truncate(ctx); err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case <-truncated:
+	case <-time.After(10 * time.Second):
+		t.Fatal("missing truncate notification")
 	}
 	m.Release()
 	if r, e := c.ProbeCacheCapabilities(ctx, m, 1); !errors.Is(e, c.ErrReleased) || r != nil {
@@ -146,6 +157,25 @@ func exercise(t *testing.T, address, format, name string) {
 	fresh := must(c.GetNamedCache[string, string](s, name))
 	if must(c.ProbeCacheCapabilities(ctx, fresh, 1))[0].Effective != c.CapabilitySupported || must(fresh.Size(ctx)) != 0 || s.Capabilities().CacheServiceVersion != 1 {
 		t.Fatal("ordinary stream or fresh handle")
+	}
+	gone := make(chan struct{}, 1)
+	fresh.AddLifecycleListener(c.NewMapLifecycleListener[string, string]().OnDestroyed(
+		func(c.MapLifecycleEvent[string, string]) { gone <- struct{}{} }))
+	must(fresh.Put(ctx, "prior", "mapping"))
+	if err := cache.Destroy(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-gone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("missing peer destruction")
+	}
+	if r, e := c.ProbeCacheCapabilities(ctx, fresh, 1); !errors.Is(e, c.ErrDestroyed) || r != nil {
+		t.Fatal("destroyed", r, e)
+	}
+	replacement := must(c.GetNamedCache[string, string](s, name))
+	if must(c.ProbeCacheCapabilities(ctx, replacement, 2))[0].Effective != c.CapabilitySupported || must(replacement.Size(ctx)) != 0 {
+		t.Fatal("cache reincarnation")
 	}
 	t.Log("verified v4 reports, absent owners, deployment gates, pages and replay, maintained count, TTL and never, rejected cross-stream guard, lost reply, reincarnation")
 }
