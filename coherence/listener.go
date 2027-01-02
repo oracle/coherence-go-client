@@ -89,7 +89,7 @@ func (w *subscription) restoreFlags() {
 }
 
 func (w *subscription) change(ctx context.Context, m *streamManagerV1, name string, subscribe bool) error {
-	op, err := m.sendListener(ctx, name, subscribe, ensureKeyOrFilterGrpcV1(w.key, w.filter), w.installed.lite, w.installed.synchronous, w.installed.priming, w.filterID)
+	op, err := m.sendListener(ctx, name, subscribe, ensureKeyOrFilterGrpcV1(w.key, w.filter), w.installed.lite, w.installed.synchronous, false, w.filterID)
 	if err != nil {
 		return err
 	}
@@ -205,7 +205,7 @@ func (bc *baseClient[K, V]) changeOne(ctx context.Context, listener MapListener[
 	requestCtx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	flags := listenerFlags{synchronous: listener.IsSynchronous(), priming: listener.IsPriming()}
-	// Prime with values. A later repeat can then use a lite request.
+	// The ordinary route must retain full values for priming owners.
 	flags.lite = action == addLite && !flags.priming
 	group, err := bc.prepareListener(listener, key, frame, filter, action, flags.priming, stop)
 	if err != nil || group == nil {
@@ -231,30 +231,38 @@ func (bc *baseClient[K, V]) changeOne(ctx context.Context, listener MapListener[
 	} else if wire == nil || !subscribe && len(wire.owners) == 1 {
 		err = send(installed)
 	} else if subscribe {
-		// A full repeat may register a second physical priming listener.
-		// Upgrade payloads separately, preserving the original listener kind.
+		// Never prime the long-lived registration. On stock proxies that
+		// would suppress the old value of subsequent ordinary updates.
 		syncUpgrade := flags.synchronous && !installed.synchronous && bc.getProtocolVersion() > 0
-		if (installed.lite && !flags.lite) || (syncUpgrade && !flags.priming) {
-			upgrade := listenerFlags{synchronous: installed.synchronous || flags.synchronous, lite: installed.priming}
+		if (installed.lite && !flags.lite) || syncUpgrade {
+			upgrade := listenerFlags{synchronous: installed.synchronous || flags.synchronous}
 			err = send(upgrade)
 			if err == nil {
 				wire.installed.lite = false
 				wire.installed.synchronous = upgrade.synchronous
 			}
 		}
-		if err == nil && flags.priming {
-			r.set.refreshing.Store(wire)
-			defer r.set.refreshing.Store(nil)
-			err = send(listenerFlags{priming: true, lite: true, synchronous: flags.synchronous || wire.installed.synchronous})
+	}
+	if bc.extend == nil && subscribe && err == nil && flags.priming {
+		r.set.refreshing.Store(wire)
+		defer r.set.refreshing.Store(nil)
+		err = bc.primeGRPC(requestCtx, group.key, flags.synchronous)
+		if err == nil && !r.set.recovery.available() {
+			err = ErrListenerUnavailable
 		}
+		if err != nil && wire == nil {
+			// The primary registration succeeded, but has no committed
+			// owner. Rebuild from committed routes only.
+			r.set.recovery.disconnect()
+		}
+		op = nil // private stream closure retires a canceled prime
 	}
 	empty, err := bc.finishListener(requestCtx, group, listener, key, filter, subscribe, flags, err)
 	if bc.extend != nil && err != nil && requestCtx.Err() != nil && bc.extendWatch != nil {
 		r.set.recovery.disconnect()
 	}
 	if op != nil && err != nil && requestCtx.Err() != nil && subscribe && wire != nil {
-		// A late acknowledgement on a shared key cannot be correlated with
-		// its untagged priming event. Recover only the surviving owners.
+		// A canceled upgrade may have changed the installed flags.
 		r.set.recovery.disconnect()
 	}
 	if op != nil && err != nil && requestCtx.Err() != nil && ((empty && wire == nil) || !subscribe) {
@@ -711,9 +719,9 @@ func (op *pendingAck) wait(ctx context.Context) error {
 
 func (bc *baseClient[K, V]) sendListener(ctx context.Context, group *listenerGroup[K, V], flags listenerFlags, subscribe bool) (*pendingAck, error) {
 	if bc.getProtocolVersion() == 0 {
-		return bc.eventManager.sendListener(group, subscribe, flags.lite, flags.priming)
+		return bc.eventManager.sendListener(group, subscribe, flags.lite, false)
 	}
-	return bc.session.v1StreamManagerCache.sendListener(ctx, bc.name, subscribe, ensureKeyOrFilterGrpcV1(group.key, group.filter), flags.lite, flags.synchronous, flags.priming, group.filterID)
+	return bc.session.v1StreamManagerCache.sendListener(ctx, bc.name, subscribe, ensureKeyOrFilterGrpcV1(group.key, group.filter), flags.lite, flags.synchronous, false, group.filterID)
 }
 
 // The constructor holds session.mapMutex until this cleanup finishes.
@@ -729,14 +737,14 @@ func (bc *baseClient[K, V]) rollbackListenerSetup() {
 // listener wait for a blocked v1 writer. The change token covers both ACKs.
 func (bc *baseClient[K, V]) listenerUndo(group *listenerGroup[K, V], flags listenerFlags, subscribe bool) (func(context.Context) error, error) {
 	if bc.getProtocolVersion() == 0 {
-		op, err := bc.eventManager.sendListener(group, subscribe, flags.lite, flags.priming)
+		op, err := bc.eventManager.sendListener(group, subscribe, flags.lite, false)
 		if err != nil {
 			return nil, err
 		}
 		return op.wait, nil
 	}
 	m := bc.session.v1StreamManagerCache
-	req, err := m.newMapListenerRequest(bc.name, subscribe, ensureKeyOrFilterGrpcV1(group.key, group.filter), group.filterID, flags.lite, flags.synchronous, flags.priming, nil)
+	req, err := m.newMapListenerRequest(bc.name, subscribe, ensureKeyOrFilterGrpcV1(group.key, group.filter), group.filterID, flags.lite, flags.synchronous, false, nil)
 	if err != nil {
 		return nil, err
 	}

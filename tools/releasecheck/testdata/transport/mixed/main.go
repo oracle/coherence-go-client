@@ -296,15 +296,31 @@ func observe(ctx context.Context, name string, writer, reader *coherence.Session
 	updates := make(chan coherence.MapEvent[string, int64], 2)
 	listener := coherence.NewMapListener[string, int64]().OnUpdated(func(e coherence.MapEvent[string, int64]) { updates <- e })
 	check(r.AddKeyListener(ctx, listener, "wide"))
-	equal(must(w.Put(ctx, "wide", wide)), int64(41))
-	select {
-	case e := <-updates:
-		equal(must(e.Key()), "wide")
-		equal(must(e.OldValue()), int64(41))
-		equal(must(e.NewValue()), wide)
-	case <-time.After(10 * time.Second):
-		panic("missing peer update: " + name)
+	primes := make(chan coherence.MapEvent[string, int64], 4)
+	priming := coherence.NewMapListener[string, int64]().OnAny(func(e coherence.MapEvent[string, int64]) { primes <- e })
+	priming.SetPriming()
+	check(r.AddKeyListener(ctx, priming, "wide"))
+	expect := func(events <-chan coherence.MapEvent[string, int64], prime bool, value int64) {
+		select {
+		case e := <-events:
+			equal(must(e.Key()), "wide")
+			require(must(e.IsPriming()) == prime, "unexpected prime")
+			old := must(e.OldValue())
+			require(e.Type() == coherence.EntryUpdated, "expected an update")
+			if !prime {
+				equal(old, int64(41))
+			}
+			equal(must(e.NewValue()), value)
+		case <-time.After(10 * time.Second):
+			panic("missing peer update: " + name)
+		}
 	}
+	expect(primes, true, 41)
+	equal(must(w.Put(ctx, "wide", wide)), int64(41))
+	expect(updates, false, wide)
+	expect(primes, false, wide)
+	check(r.RemoveKeyListener(ctx, priming, "wide"))
+	fmt.Println(name, "isolated prime and full old/new for both owners verified")
 	check(r.RemoveKeyListener(ctx, listener, "wide"))
 	equal(must(r.Get(ctx, "wide")), wide)
 	id := extractors.Identity[int64]()

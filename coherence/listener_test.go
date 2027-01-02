@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -86,7 +86,7 @@ func (s *listenerServer) Events(stream pb.NamedCacheService_EventsServer) error 
 				}
 			default:
 				event := scriptEvent(req.FilterId, reply)
-				resp.ResponseType = &pb.MapListenerResponse_Event{Event: &pb.MapEventResponse{Id: event.Id, Key: event.Key, NewValue: event.NewValue, FilterIds: event.FilterIds}}
+				resp.ResponseType = &pb.MapListenerResponse_Event{Event: &pb.MapEventResponse{Id: event.Id, Key: event.Key, NewValue: event.NewValue, FilterIds: event.FilterIds, Priming: event.Priming, Synthetic: event.Synthetic}}
 			}
 			return stream.Send(resp)
 		}
@@ -105,6 +105,14 @@ func scriptEvent(id int64, value string) *pb1.MapEventMessage {
 	}
 	data, _ := NewSerializer[string](defaultFormat).Serialize(value)
 	event := &pb1.MapEventMessage{Id: 1, Key: key, NewValue: data}
+	if value == "prime" || value == "wrong-prime" {
+		event.Id = 2
+		event.Priming = true
+		event.Synthetic = true
+		if value == "wrong-prime" {
+			event.Key, _ = NewSerializer[int](defaultFormat).Serialize(8)
+		}
+	}
 	if id != 0 {
 		event.FilterIds = []int64{id}
 	}

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -13,6 +13,15 @@ import (
 
 	f "github.com/oracle/coherence-go-client/v2/coherence/filters"
 )
+
+func answerPrime(t *testing.T, calls <-chan listenerCall) {
+	t.Helper()
+	next := receiveListener(t, calls)
+	if !next.priming || !next.subscribe || next.lite || next.filterID != 0 {
+		t.Fatalf("not a private key prime: %+v", next)
+	}
+	next.send(t, "prime", "ack")
+}
 
 func TestActiveListenerFlags(t *testing.T) {
 	for _, protocol := range []string{"v0", "v1"} {
@@ -44,10 +53,13 @@ func TestActiveListenerFlags(t *testing.T) {
 				special.SetPriming()
 				done := runListenerOp(func() error { return m.AddKeyListener(ctx, a, 0) })
 				initial := receiveListener(t, calls)
-				if initial.priming != first {
+				if initial.priming {
 					t.Fatal("wrong installed priming flag")
 				}
 				initial.send(t, "ack")
+				if first {
+					answerPrime(t, calls)
+				}
 				requireListenerSuccess(t, done)
 				done = runListenerOp(func() error { return second.AddKeyListener(ctx, b, 0) })
 				if !first {
@@ -62,7 +74,7 @@ func TestActiveListenerFlags(t *testing.T) {
 					if !next.priming || !next.subscribe {
 						t.Fatal("no fresh prime")
 					}
-					next.send(t, "ack")
+					next.send(t, "ack", "prime")
 				}
 				requireListenerSuccess(t, done)
 				if err = m.RemoveKeyListener(ctx, a, 0); err != nil {
@@ -71,10 +83,13 @@ func TestActiveListenerFlags(t *testing.T) {
 				r := m.getBaseClient().listeners.set.recovery
 				loseListeners(t, r)
 				replay := receiveListener(t, calls)
-				if !replay.subscribe || replay.priming == first || replay.synchronous != (!first && protocol == "v1") {
+				if !replay.subscribe || replay.priming || replay.synchronous != (!first && protocol == "v1") {
 					t.Fatal("recovered flags do not reflect surviving owner")
 				}
 				replay.send(t, "ack")
+				if !first {
+					answerPrime(t, calls)
+				}
 				settled(t, r)
 				done = runListenerOp(func() error { return second.RemoveKeyListener(ctx, b, 0) })
 				last := receiveListener(t, calls)
@@ -110,10 +125,14 @@ func TestPrimingSelection(t *testing.T) {
 			selection := f.InKeySet(nil, 0, 1)
 			done := runListenerOp(func() error { return m.AddFilterListener(ctx, listener, selection) })
 			a := receiveListener(t, calls)
-			if !a.priming || a.filterID != 0 {
+			if a.priming || a.filterID != 0 {
 				t.Fatal("expected a key subscription")
 			}
 			a.send(t, "ack")
+			answerPrime(t, calls)
+			if got := receiveListener(t, events); got != "prime" {
+				t.Fatal(got)
+			}
 			receiveListener(t, calls).send(t, "reject")
 			if receiveListener(t, done) == nil || len(GetKeyListenerGroupMap(m)) != 1 {
 				t.Fatal("rejected key retained or acknowledged key lost")
@@ -121,23 +140,14 @@ func TestPrimingSelection(t *testing.T) {
 			// A repeated registration must stage the fresh value until its ACK.
 			done = runListenerOp(func() error { return m.AddKeyListener(ctx, listener, 0) })
 			repeat := receiveListener(t, calls)
-			event := func(value string) *mapEvent[int, string] {
-				message := scriptEvent(0, value)
-				message.Id = 2 | 8 | 64
-				message.Priming = true
-				message.Synthetic = true
-				return newMapEventV1(m, message)
-			}
 			bc := m.getBaseClient()
-			bc.dispatchMapEvent(event("discard"), nil)
-			repeat.send(t, "reject")
+			repeat.send(t, "prime", "reject")
 			if receiveListener(t, done) == nil {
 				t.Fatal("expected rejection")
 			}
 			done = runListenerOp(func() error { return m.AddKeyListener(ctx, listener, 0) })
 			repeat = receiveListener(t, calls)
-			bc.dispatchMapEvent(event("prime"), nil)
-			repeat.send(t, "ack")
+			repeat.send(t, "ack", "prime")
 			requireListenerSuccess(t, done)
 			if got := receiveListener(t, events); got != "prime" {
 				t.Fatal(got)
@@ -145,9 +155,14 @@ func TestPrimingSelection(t *testing.T) {
 			if err = m.RemoveFilterListener(ctx, listener, selection); err != nil {
 				t.Fatal(err)
 			}
-			repeat.send(t, "direct")
+			a.send(t, "direct")
 			if got := receiveListener(t, events); got != "direct" {
 				t.Fatal(got)
+			}
+			done = runListenerOp(func() error { return m.AddKeyListener(ctx, listener, 0) })
+			receiveListener(t, calls).send(t, "wrong-prime", "ack")
+			if receiveListener(t, done) == nil {
+				t.Fatal("accepted a prime for a different key")
 			}
 			// A late ACK for a canceled repeat cannot install a new owner.
 			pending, cancel := context.WithCancel(ctx)
@@ -160,11 +175,17 @@ func TestPrimingSelection(t *testing.T) {
 				t.Fatal("repeat not canceled")
 			}
 			_ = late.reply("ack")
+			a.send(t, "survivor")
+			if got := receiveListener(t, events); got != "survivor" {
+				t.Fatal(got)
+			}
+			loseListeners(t, bc.listeners.set.recovery)
 			replay := receiveListener(t, calls)
-			if !replay.priming {
+			if replay.priming || !replay.subscribe {
 				t.Fatal("lost original subscription")
 			}
 			replay.send(t, "ack")
+			answerPrime(t, calls)
 			settled(t, bc.listeners.set.recovery)
 			if len(GetKeyListenerGroupListeners(m, 0)) != 1 {
 				t.Fatal("late subscriber retained")
@@ -188,6 +209,7 @@ func TestPrimingTeardown(t *testing.T) {
 			done := runListenerOp(func() error { return m.AddKeyListener(ctx, first, 0) })
 			initial := receiveListener(t, calls)
 			initial.send(t, "ack")
+			answerPrime(t, calls)
 			requireListenerSuccess(t, done)
 			if err = m.AddKeyListenerLite(ctx, second, 0); err != nil {
 				t.Fatal(err)
@@ -197,7 +219,7 @@ func TestPrimingTeardown(t *testing.T) {
 			}
 			done = runListenerOp(func() error { return m.RemoveKeyListener(ctx, second, 0) })
 			last := receiveListener(t, calls)
-			if last.subscribe || !last.priming || last.synchronous != initial.synchronous || last.lite {
+			if last.subscribe || last.priming || last.synchronous != initial.synchronous || last.lite {
 				t.Fatal("teardown did not match installed subscription")
 			}
 			last.send(t, "ack")

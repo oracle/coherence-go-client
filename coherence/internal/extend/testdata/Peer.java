@@ -67,6 +67,23 @@ public final class Peer {
             throw new AssertionError("Incomplete page fixture");
         }
         pages.putAll(rows);
+
+        // A separate set of large keys forces even a keys-only traversal
+        // across multiple responses.
+        NamedCache<String, Integer> largeKeys = CacheFactory.getCache("large-keys");
+        var keys = new java.util.HashMap<String, Integer>();
+        String suffix = "-" + "y".repeat(4096);
+        partitions.clear();
+        for (int i = 100; i < 50000 && partitions.size() < 257; i++) {
+            String key = i + suffix;
+            if (partitions.add(strategy.getKeyPartition(key))) {
+                keys.put(key, i);
+            }
+        }
+        if (partitions.size() != 257) {
+            throw new AssertionError("Incomplete large-key fixture");
+        }
+        largeKeys.putAll(keys);
     }
 
     public static void main(String[] args) throws Exception {

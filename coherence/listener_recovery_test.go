@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -70,11 +70,15 @@ func TestListenerRecovery(t *testing.T) {
 			first.SetPriming()
 			done := runListenerOp(func() error { return m.AddKeyListener(ctx, first, 0) })
 			initial := receiveListener(t, calls)
-			if !initial.priming {
-				t.Fatal("missing priming request")
+			if initial.priming {
+				t.Fatal("priming on shared stream")
 			}
 			initial.send(t, "ack")
+			answerPrime(t, calls)
 			requireListenerSuccess(t, done)
+			if got := receiveListener(t, k1); got != "prime" {
+				t.Fatal(got)
+			}
 			for _, l := range []MapListener[int, string]{second, third} {
 				if err = m.AddKeyListener(ctx, l, 0); err != nil {
 					t.Fatal(err)
@@ -118,7 +122,7 @@ func TestListenerRecovery(t *testing.T) {
 				if !a.subscribe || a.filterID != 0 || a.lite || !b.subscribe || !b.lite || b.filterID != sub.filterID {
 					t.Fatalf("unexpected groups: %+v %+v", a, b)
 				}
-				if !a.priming || (protocol == "v1" && !a.synchronous) {
+				if a.priming || (protocol == "v1" && !a.synchronous) {
 					t.Fatal("lost listener flags")
 				}
 				// Only the final ACK may release provisional deliveries.
@@ -128,10 +132,18 @@ func TestListenerRecovery(t *testing.T) {
 				final.send(t, "unrelated")
 				b.send(t, "received")
 				final.send(t, "ack")
+				prime := receiveListener(t, calls)
+				if !prime.priming || r.available() || len(k1) != 0 {
+					t.Fatal("published before restored prime")
+				}
+				prime.send(t, "prime", "ack")
 				for _, ch := range []<-chan string{k1, k2, f1, f2} {
 					if got := receiveListener(t, ch); got != "received" {
 						t.Fatal(got)
 					}
+				}
+				if got := receiveListener(t, k1); got != "prime" {
+					t.Fatal(got)
 				}
 				settled(t, r)
 				if len(removed) != 0 {
@@ -365,5 +377,52 @@ func TestListenerReleaseAndReuse(t *testing.T) {
 	active.send(t, "current")
 	if receiveListener(t, got) != "current" || len(ch) != 0 {
 		t.Fatal("stale route delivered")
+	}
+}
+
+// A subscription ACK and its first notification can be adjacent responses.
+// Stream IDs may restart on a fresh v1 stream. A tardy close for the old
+// stream must not cancel it or route another callback to the old owner.
+func TestListenerReboundFirstEvent(t *testing.T) {
+	for _, protocol := range []string{"v0", "v1"} {
+		t.Run(protocol, func(t *testing.T) {
+			s, calls := newListenerSession(t, protocol, false)
+			m, err := GetNamedMap[int, string](s, "rebind")
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner, events := recordingListener()
+			done := runListenerOp(func() error { return m.AddListener(t.Context(), owner) })
+			initial := receiveListener(t, calls)
+			initial.send(t, "ack", "first")
+			requireListenerSuccess(t, done)
+			if got := receiveListener(t, events); got != "first" {
+				t.Fatal(got)
+			}
+			recovery := m.getBaseClient().listeners.set.recovery
+			recovery.mu.Lock()
+			oldClose, oldStream := recovery.cancel, recovery.stream
+			recovery.mu.Unlock()
+			loseListeners(t, recovery)
+			next := receiveListener(t, calls)
+			if next.cacheID != initial.cacheID || next.filterID != initial.filterID || !next.subscribe {
+				t.Fatal("expected reused route on replacement stream")
+			}
+			next.send(t, "ack", "second")
+			settled(t, recovery)
+			oldClose()
+			recovery.mu.Lock()
+			fresh := recovery.stream != oldStream && recovery.availableLocked()
+			recovery.mu.Unlock()
+			if !fresh {
+				t.Fatal("stale close affected replacement")
+			}
+			next.send(t, "third")
+			for _, want := range []string{"second", "third"} {
+				if got := receiveListener(t, events); got != want {
+					t.Fatalf("got %s want %s", got, want)
+				}
+			}
+		})
 	}
 }

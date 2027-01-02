@@ -169,6 +169,25 @@ both results for duplicate, missing and mismatched entries. Additional
 tests use in-memory connections to interrupt traversal, reject malformed
 or repeated continuations and check ambiguous processor outcomes.
 
+## Membership scans
+
+For key-only Query (41), send true at property 2 on every request before
+the optional transfer cookie at 3. PartialResponse (1000) returns format 1
+at 2 and a collection of Binary keys at 4. Entry queries use format 2 and
+a map at 5. Strip just the integer routing decoration. Check the complete
+serialized key identity across fragments, even for keys sharing a partition.
+Keep one channel, one deadline and the original row, byte and cookie limits.
+
+`TestJavaCache/Membership` counts complete partial-response bodies on the
+loopback proxy, excluding length prefixes and unrelated traffic. On stock
+CE 26.10, 257 entries with 4 KiB values took 1,057,175 bytes. The initial
+and rebuilt key views each took 1,563 bytes in the same run. The test
+allows for different framing lengths and also forces continuation with
+257 large keys. It interrupts the listener and view connections while
+leaving the foreground connection open, checks the reset and empty front,
+then changes data through a peer before allowing the new scan. The new
+image reflects that change without assuming replay or snapshot isolation.
+
 ## Installed consumer coverage
 
 [Go #462](https://github.com/oracle/coherence-go-client/issues/462)

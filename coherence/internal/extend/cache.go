@@ -15,6 +15,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,7 +46,7 @@ type Session struct {
 	next      int64
 	serviceID int64
 	caches    map[string]*Cache
-	retired   map[int64]struct{}
+	retired   []int64
 }
 
 // Keep both context cancellation and an application-supplied cause visible.
@@ -306,6 +307,10 @@ func (s *Session) Ensure(ctx context.Context, name string) (*Cache, error) {
 		s.Close()
 		return nil, fmt.Errorf("%w: wrong channel accepted", errWire)
 	}
+	// Only successful acceptance transfers a reused number to its new owner.
+	if i := slices.Index(s.retired, id); i >= 0 {
+		s.retired = slices.Delete(s.retired, i, i+1)
+	}
 	c := &Cache{session: s, name: name, id: id}
 	s.caches[name] = c
 	return c, nil
@@ -335,15 +340,16 @@ func (c *Cache) Release(ctx context.Context) error {
 	return err
 }
 
-// One-way channel closure can cross a final lifecycle marker already in
-// flight. Accept it only for a known retired ID through the next response,
-// before the peer can return a replacement channel with the same number.
+// A final close or truncate may trail unrelated replies. Remember recent
+// channels on this connection only. Older unknown IDs still fail closed.
+const maxRetiredChannels = 256
+
 func (s *Session) retire(c *Cache) {
 	delete(s.caches, c.name)
-	if s.retired == nil {
-		s.retired = make(map[int64]struct{})
+	if len(s.retired) == maxRetiredChannels {
+		s.retired = slices.Delete(s.retired, 0, 1)
 	}
-	s.retired[c.id] = struct{}{}
+	s.retired = append(s.retired, c.id)
 }
 
 // All keys and values are complete external frames from the session's

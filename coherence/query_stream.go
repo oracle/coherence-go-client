@@ -103,6 +103,14 @@ func iterateQuery[K comparable, V, R any](parent context.Context, source NamedMa
 					yield(zero, err)
 					return
 				}
+				// A producer may have filled the channel before the caller
+				// released this handle between two yields.
+				if r.err == nil {
+					if err := bc.handleError(); err != nil {
+						yield(zero, err)
+						return
+					}
+				}
 				if !yield(r.value, r.err) || r.err != nil {
 					return
 				}
@@ -259,7 +267,9 @@ func filteredQueryFrames[K comparable, V, R any](ctx context.Context, bc *baseCl
 			}
 		}
 		var err error
-		if wireKind == pb1.NamedCacheRequestType_QueryEntries || bc.extend != nil {
+		if bc.extend != nil && wireKind == pb1.NamedCacheRequestType_QueryKeys && len(order) == 0 {
+			err = extendError(bc.extend.Query(ctx, filter, true, emit))
+		} else if wireKind == pb1.NamedCacheRequestType_QueryEntries || bc.extend != nil {
 			err = bc.queryEntries(ctx, filter, order, emit)
 		} else {
 			err = bc.queryScalar(ctx, bc.session.v1StreamManagerCache, wireKind, filter, order, emit)

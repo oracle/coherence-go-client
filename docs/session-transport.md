@@ -460,9 +460,12 @@ User callbacks run on a worker. These versions have no per-request flag for
 * A view registers its removal and upsert filters before scanning on the same
   cache channel. It reconciles changes received during the scan before
   publishing the image. A gap or truncate withdraws that image. Use
-  `Status` or `WaitReady` during a bounded rebuild. Extend key-only views
-  and membership checks for extracted views use entry queries, so source
-  values can cross the wire even when the view retains only keys or projections.
+  `Status` or `WaitReady` during a bounded rebuild. Extend key sets and
+  membership scans for extracted views request keys only, including on
+  each continuation. Filters can still inspect values on the server.
+  Full views need entries. Projection queries transfer the extracted
+  results. [Wire checks](../coherence/internal/extend/README.md#membership-scans)
+  measure the difference on large entries.
 * A clean peer close of the watched cache channel is treated as destruction.
   Extend supplies no separate cause for that inference. A lost connection
   alone triggers recovery. Release and session close stop recovery for their

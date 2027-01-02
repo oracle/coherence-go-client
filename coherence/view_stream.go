@@ -14,18 +14,21 @@ import (
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/internal/extend"
+	legacy "github.com/oracle/coherence-go-client/v2/proto"
 	pb "github.com/oracle/coherence-go-client/v2/proto/v1"
 )
 
-// A view owns a stream, never the source connection. Its filter IDs, ACKs
-// and cache ID cannot alias an identical predicate on a sibling view. No
+// A view or one-shot prime owns a stream. Its filter IDs, ACKs and cache
+// ID cannot alias an identical subscription on another stream. No
 // application callbacks or value deserializers run on this receive path.
 type viewObserver struct {
-	projected bool
-	cacheID   int32
-	event     func(ids []int64, kind int32, key, value []byte)
-	lifecycle func(MapLifecycleEventType)
-	lost      func(error)
+	prime       func(int32, *pb.MapEventMessage)
+	primeLegacy func(*legacy.MapEventResponse)
+	projected   bool
+	cacheID     int32
+	event       func(ids []int64, kind int32, key, value []byte)
+	lifecycle   func(MapLifecycleEventType)
+	lost        func(error)
 }
 
 func (o *viewObserver) receive(r *pb.NamedCacheResponse) {
@@ -42,6 +45,10 @@ func (o *viewObserver) receive(r *pb.NamedCacheResponse) {
 		e, err := unwrapMapEvent(r)
 		if err != nil {
 			o.lost(err)
+			return
+		}
+		if o.prime != nil {
+			o.prime(r.CacheId, e)
 			return
 		}
 		o.deliver(e.FilterIds, e.Id, e.Key, e.NewValue, e.TransformationState == pb.MapEventMessage_TRANSFORMED)
@@ -90,7 +97,14 @@ func (s *viewStream[K, V]) open(ctx context.Context, source NamedMap[K, V], obse
 		return nil
 	}
 	if s.bc.getProtocolVersion() == 0 {
-		manager, err := openMapEvents(context.Background(), source, s.bc, observer)
+		// A one-shot prime has a single budget for INIT, registration and
+		// delivery. A persistent view must outlive its construction context.
+		parent := context.Background()
+		var init context.Context
+		if observer.primeLegacy != nil {
+			parent, init = ctx, ctx
+		}
+		manager, err := startMapEvents(parent, source, s.bc, observer, init)
 		if err != nil {
 			return err
 		}
@@ -199,7 +213,7 @@ func (s *viewStream[K, V]) query(ctx context.Context, frame []byte, emit func([]
 		return s.queryKeys(ctx, frame, emit)
 	}
 	if s.watch != nil {
-		return s.watch.Scan(ctx, frame, nil, emit)
+		return s.watch.Scan(ctx, frame, nil, false, emit)
 	}
 	if s.manager != nil {
 		return s.manager.queryEntries(ctx, s.bc.name, frame, nil, emit)
@@ -209,7 +223,7 @@ func (s *viewStream[K, V]) query(ctx context.Context, frame []byte, emit func([]
 
 func (s *viewStream[K, V]) queryKeys(ctx context.Context, filter []byte, emit func([]byte, []byte) error) error {
 	if s.watch != nil {
-		return s.watch.Scan(ctx, filter, nil, func(k, _ []byte) error { return emit(k, nil) })
+		return s.watch.Scan(ctx, filter, nil, true, emit)
 	}
 	return s.bc.queryScalar(ctx, s.manager, pb.NamedCacheRequestType_QueryKeys, filter, nil, emit)
 }

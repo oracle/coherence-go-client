@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -317,12 +318,16 @@ func (w *Watch) Change(ctx context.Context, key, filter []byte, id int64, add, l
 // Scan runs a view image or repair on the same channel as its acknowledged
 // registrations. Neither a continuation nor a reconnect can migrate it to
 // a foreground connection. Only an extraction processor is used here.
-func (w *Watch) Scan(ctx context.Context, filter, extractor []byte, emit func([]byte, []byte) error) error {
+func (w *Watch) Scan(ctx context.Context, filter, extractor []byte, keysOnly bool, emit func([]byte, []byte) error) error {
 	code := int64(query)
 	if extractor != nil {
+		if keysOnly {
+			return errWire
+		}
 		code = invokeFilter
 	}
 	op, err := w.h.selection(code, nil, filter, extractor)
+	op.keysOnly = keysOnly
 	if err != nil {
 		return err
 	}
@@ -347,6 +352,12 @@ func (w *Watch) Scan(ctx context.Context, filter, extractor []byte, emit func([]
 			return err
 		}
 		for _, row := range page.rows {
+			if w.h.released.Load() {
+				return ErrReleased
+			}
+			if s.IsClosed() {
+				return net.ErrClosed
+			}
 			if err = contextError(ctx); err != nil {
 				return err
 			}
@@ -510,10 +521,9 @@ func (s *Session) readResponse() ([]byte, error) {
 				return nil, err
 			}
 		default:
-			clear(s.retired)
 			return b, nil
 		}
-		_, known := s.retired[ch]
+		known := slices.Contains(s.retired, ch)
 		for _, c := range s.caches {
 			if c.id == ch {
 				known = true

@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"iter"
 	"strconv"
 	"strings"
 	"testing"
@@ -186,6 +187,14 @@ func testAssociated(t *testing.T, ctx context.Context, s *coherence.Session) {
 	if seen[first] != 73 || seen[second] != 79 {
 		t.Fatalf("associated rows %v", seen)
 	}
+	keys := map[associated]bool{}
+	for r := range c.KeySetFilter(ctx, filters.InKeySet(filters.Always(), first, second)) {
+		check(t, r.Err)
+		keys[r.Key] = true
+	}
+	if len(keys) != 2 || !keys[first] || !keys[second] {
+		t.Fatalf("associated keys %v", keys)
+	}
 	testBundledAssociation(t, ctx, c, first, second)
 }
 
@@ -200,6 +209,23 @@ func testDistinctWidths(t *testing.T, ctx context.Context, s *coherence.Session)
 	}
 	if got[int32(42)] != "integer" || got[int64(42)] != "long" {
 		t.Fatalf("key width %v", got)
+	}
+	keys := map[any]bool{}
+	for r := range c.KeySet(ctx) {
+		check(t, r.Err)
+		keys[r.Key] = true
+	}
+	if len(keys) != 2 || !keys[int32(42)] || !keys[int64(42)] {
+		t.Fatalf("key widths %v", keys)
+	}
+	next, stop := iter.Pull2(coherence.StreamKeys(ctx, c, nil))
+	defer stop()
+	if _, err, ok := next(); !ok || err != nil {
+		t.Fatalf("first key %v %v", ok, err)
+	}
+	c.Release()
+	if _, err, ok := next(); !ok || !errors.Is(err, coherence.ErrReleased) {
+		t.Fatalf("key after release %v %v", ok, err)
 	}
 }
 

@@ -92,9 +92,10 @@ the operation and the native registration stays usable.
 Each run passes a shared string from Java through the three installed
 binaries. The mixed application edits a Java parcel via Extend and gRPC
 while retaining unread POF hierarchy levels and nested fields. Both POF
-providers take turns as writer and observer. After listener registration,
-the observer checks old and new values, a filtered query and an exact
-64-bit sum. The default gRPC application keeps its map usable after cache
+providers take turns as writer and observer. The observer adds ordinary and
+priming listeners to the same key. Only the priming owner receives the
+initial value. Both must see the full old and new values on the next
+update. The observer also checks a filtered query and an exact 64-bit sum. The default gRPC application keeps its map usable after cache
 release. With shared ownership the mixed application uses both acquisition
 orders, checks raw POF after typed release, rejects incompatible expiry,
 and exercises a stale alias after reacquisition. It destroys disposable

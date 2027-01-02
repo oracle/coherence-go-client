@@ -115,6 +115,7 @@ type baseClient[K comparable, V any] struct {
 	cacheOpts         *CacheOptions   // Options for the cache or map
 	extend            *extend.Handle
 	extendSource      *NamedCacheClient[K, V]
+	grpcSource        NamedMap[K, V]
 	extendWatch       *extend.Watch              // guarded by the listener change token
 	client            pb.NamedCacheServiceClient // original v0 client
 	format            string

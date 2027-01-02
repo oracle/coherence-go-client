@@ -109,10 +109,13 @@ func (bc *baseClient[K, V]) walkPages(ctx context.Context, keysOnly bool, yield 
 		if err != nil {
 			return err
 		}
-		err = bc.extend.Query(ctx, filter, func(k, v []byte) error {
+		err = bc.extend.Query(ctx, filter, keysOnly, func(k, v []byte) error {
 			key, e := bc.keySerializer.Deserialize(k)
 			if e != nil {
 				return e
+			}
+			if key == nil {
+				return errors.New("missing query key")
 			}
 			var value *V
 			if !keysOnly {

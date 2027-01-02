@@ -310,3 +310,125 @@ func TestBundleFailedWrite(t *testing.T) {
 		})
 	}
 }
+
+func keyFragment(id int64, cookie []byte, keys ...[]byte) message {
+	m := request(7, partial, namedCacheMin, id)
+	m.ints(2, keySetFormat, 4, pofCollection, int64(len(keys)))
+	for _, key := range keys {
+		m.binary(key)
+	}
+	if cookie != nil {
+		m.ints(6)
+		m.binary(cookie)
+	}
+	m.ints(7, pofNull, 8, pofNull)
+	return m
+}
+
+func TestKeyOnlyTraversal(t *testing.T) {
+	for _, mode := range []string{"foreground", "watch", "duplicate", "entry", "cancel", "release", "replacement"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			h, s, peer := operationPeer(t)
+			id := int64(1)
+			var w *Watch
+			if mode == "watch" {
+				w, peer = openTestWatch(t, make(chan Event, 1))
+				id = 3
+			}
+			var received [][]byte
+			emit := func(k, v []byte) error {
+				if v != nil {
+					t.Error("key-only query emitted a value")
+				}
+				received = append(received, k)
+				switch mode {
+				case "cancel":
+					cancel()
+				case "release":
+					h.released.Store(true)
+				case "replacement":
+					s.Close()
+				}
+				return nil
+			}
+			done := make(chan error, 1)
+			go func() {
+				if w != nil {
+					done <- w.Scan(ctx, object(61), nil, true, emit)
+				} else {
+					done <- h.Query(ctx, object(61), true, emit)
+				}
+			}()
+			expect := func(cookie []byte) {
+				t.Helper()
+				frame, err := peer.readFrame()
+				check(t, err)
+				want := request(7, query, namedCacheMin, id)
+				want.ints(1, 61, 0, -1, 2, pofTrue)
+				if cookie != nil {
+					want.ints(3)
+					want.binary(cookie)
+				}
+				if !bytes.Equal(frame, packed(want, -1)) {
+					t.Fatalf("key request %x", frame)
+				}
+			}
+			expect(nil)
+			a, b := stringKey(t, "a"), stringKey(t, "b")
+			ka, err := decorate(a, b)
+			check(t, err)
+			switch mode {
+			case "entry":
+				respond(t, peer, fragment(t, query, id, "a", nil))
+			case "cancel", "release", "replacement":
+				respond(t, peer, keyFragment(id, nil, ka, b))
+			default:
+				cookie := []byte{0x0, 0xff, 0x80}
+				respond(t, peer, keyFragment(id, cookie, ka))
+				id++
+				expect(cookie)
+				last := b
+				if mode == "duplicate" {
+					last = a
+				}
+				respond(t, peer, keyFragment(id, nil, last))
+			}
+			err = <-done
+			if mode == "watch" || mode == "foreground" {
+				check(t, err)
+				if len(received) != 2 || !bytes.Equal(received[0], a) || !bytes.Equal(received[1], b) {
+					t.Fatalf("keys %x", received)
+				}
+			} else if err == nil || (mode == "entry" && len(received) != 0) || (mode != "entry" && len(received) != 1) {
+				t.Fatalf("keys %x, err %v", received, err)
+			}
+		})
+	}
+}
+
+func TestKeyOnlyResponseShape(t *testing.T) {
+	bad := func(fields ...int64) message {
+		m := request(7, partial, namedCacheMin, 1)
+		m.ints(fields...)
+		m.ints(7, pofNull, 8, pofNull)
+		return m
+	}
+	for _, frame := range []message{
+		bad(2, keySetFormat, 5, pofCollection, 0),
+		bad(2, keySetFormat, 4, pofMap, 0),
+		bad(2, keySetFormat, 4, pofCollection, -1),
+		bad(2, keySetFormat, 4, pofCollection, maxRows+1),
+		bad(2, keySetFormat, 4, pofCollection, 1, pofNull),
+		keyFragment(1, nil, []byte{external, pofNullByte}),
+		keyFragment(1, nil, []byte{external}),
+	} {
+		op, err := (&Handle{}).selection(query, nil, object(61), nil)
+		check(t, err)
+		op.keysOnly = true
+		if _, err := op.decode(packed(frame, -1), 7, partial, namedCacheMin, 1); err == nil {
+			t.Fatalf("accepted %x", frame)
+		}
+	}
+}
