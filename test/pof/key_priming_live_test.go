@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -39,6 +39,9 @@ func TestLiveKeyPriming(t *testing.T) {
 			g.Expect(e.Key()).To(gomega.HaveValue(gomega.Equal(key)))
 			g.Expect(e.IsPriming()).To(gomega.Equal(prime))
 			g.Expect(e.Type()).To(gomega.Equal(c.EntryUpdated))
+			if !prime {
+				g.Expect(e.OldValue()).To(gomega.HaveValue(gomega.BeNumerically("==", n-1)))
+			}
 			if n != 0 {
 				g.Expect(e.NewValue()).To(gomega.HaveValue(gomega.BeNumerically("==", n)))
 			}

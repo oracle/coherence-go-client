@@ -78,7 +78,8 @@ func TestJavaReadiness(t *testing.T) {
 			if _, err = cache.IsReady(ctx); !errors.Is(err, coherence.ErrReleased) {
 				t.Fatalf("readiness after release: %v", err)
 			}
-			step("verify", true)
+			testRestrictedMembership(t, ctx, addr.String(), s)
+			step("verify-membership", true)
 		})
 	}
 }

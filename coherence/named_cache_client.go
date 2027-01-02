@@ -638,6 +638,7 @@ func getNamedCache[K comparable, V any](session *Session, name string, allowExpi
 	}
 
 	namedCache := convertNamedCacheClient[K, V](newCache)
+	newCache.baseClient.grpcSource = namedCache
 
 	if session.GetProtocolVersion() > 0 {
 		if !session.cacheRecovery.available() {

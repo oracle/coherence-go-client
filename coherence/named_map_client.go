@@ -963,6 +963,7 @@ func getNamedMap[K comparable, V any](session *Session, name string, sOpts *Sess
 	}
 
 	namedMap := convertNamedMapClient[K, V](newMap)
+	newMap.baseClient.grpcSource = namedMap
 
 	if session.GetProtocolVersion() > 0 {
 		if !session.cacheRecovery.available() {

@@ -754,7 +754,9 @@ func (m *mapEventManager[K, V]) receive() {
 		switch response.ResponseType.(type) {
 		case *proto.MapListenerResponse_Event:
 			event := response.GetEvent()
-			if m.view != nil {
+			if m.view != nil && m.view.primeLegacy != nil {
+				m.view.primeLegacy(event)
+			} else if m.view != nil {
 				m.view.deliver(event.FilterIds, event.Id, event.Key, event.NewValue, event.TransformationState == proto.MapEventResponse_TRANSFORMED)
 			} else {
 				m.bc.dispatchMapEvent(newMapEvent(m.namedMap, event), event.FilterIds)

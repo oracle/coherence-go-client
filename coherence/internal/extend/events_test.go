@@ -10,6 +10,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"slices"
 	"testing"
 	"time"
@@ -221,5 +223,178 @@ func TestForegroundLifecycle(t *testing.T) {
 				t.Fatal("retired marker crossed channel reuse")
 			}
 		})
+	}
+}
+
+// Both frames fit in the first buffered read. No additional socket activity
+// should be needed to deliver the first notification after the listener ACK.
+func TestWatchAckAndFirstEvent(t *testing.T) {
+	events := make(chan Event, 2)
+	w, peer := openTestWatch(t, events)
+	done := make(chan error, 1)
+	key := stringKey(t, "key")
+	go func() { done <- w.Change(t.Context(), key, nil, 0, true, false, false) }()
+	expectRequest(t, peer, "070b0a004203014c")
+	writeTogether(t, peer, "07000a0042030364", "070d0a004102024c06154e036b6579034c0315412a044c03154129")
+	check(t, <-done)
+	select {
+	case e := <-events:
+		if e.ID != 2 || !bytes.Equal(e.Key, key) || !bytes.Equal(e.Old, wireBytes(t, "154129")) || !bytes.Equal(e.New, wireBytes(t, "15412a")) {
+			t.Fatalf("wrong first event: %+v", e)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("lost first notification after acknowledgement")
+	}
+}
+
+func writeTogether(t *testing.T, peer *Session, bodies ...string) {
+	t.Helper()
+	var packet []byte
+	for _, b := range bodies {
+		frame, err := message(wireBytes(t, b)).frame()
+		check(t, err)
+		packet = append(packet, frame...)
+	}
+	n, err := peer.conn.Write(packet)
+	check(t, err)
+	if n != len(packet) {
+		t.Fatal("short write")
+	}
+}
+
+func TestLateCloseAcrossEnsure(t *testing.T) {
+	cache, peer := pipeCache(t)
+	s := cache.session
+	s.retire(cache)
+	done := make(chan error, 1)
+	go func() { _, err := s.Ensure(t.Context(), "replacement"); done <- err }()
+	expectRequest(t, peer, "020101004201")
+	m := message(wireBytes(t, "020001004201"))
+	check(t, m.field(3, "channel:7#NamedCacheProtocol"))
+	respond(t, peer, m)
+	expectRequest(t, peer, "000d03004202014107")
+	// Late close belongs to the retired channel until acceptance. The
+	// second close in the same read belongs to the replacement.
+	writeTogether(t, peer, "0014040041070164", "000e04004202034107", "0014040041070164")
+	check(t, <-done)
+	replacement := s.caches["replacement"]
+	if replacement == nil || replacement.destroyed || len(s.retired) != 0 {
+		t.Fatal("retired notification crossed acceptance")
+	}
+	go func() { _, err := s.Ensure(t.Context(), "sibling"); done <- err }()
+	expectRequest(t, peer, "020101004203")
+	m = message(wireBytes(t, "020001004203"))
+	check(t, m.field(3, "channel:8#NamedCacheProtocol"))
+	respond(t, peer, m)
+	expectRequest(t, peer, "000d03004204014108")
+	respond(t, peer, wireBytes(t, "000e04004204034108"))
+	check(t, <-done)
+	if !replacement.destroyed || s.caches["sibling"].destroyed {
+		t.Fatal("wrong generation received fresh notification")
+	}
+}
+
+func TestBufferedRowsRetireWithHandle(t *testing.T) {
+	h, _, peer := operationPeer(t)
+	done := make(chan error, 1)
+	n := 0
+	go func() {
+		done <- h.Query(t.Context(), object(61), false, func(k, v []byte) error { n++; h.Deactivate(); return nil })
+	}()
+	expectRequest(t, peer, "07290a004201")
+	m := request(7, partial, namedCacheMin, 1)
+	m.ints(2, entrySetFormat, 5, pofMap, 2)
+	for _, key := range []string{"a", "b"} {
+		m.binary(stringKey(t, key))
+		m.binary(encoded(t, int32(42)).Bytes())
+	}
+	m.ints(7, pofNull, 8, pofNull)
+	respond(t, peer, m)
+	if err := <-done; !errors.Is(err, ErrReleased) || n != 1 {
+		t.Fatalf("retired scan delivered %d rows: %v", n, err)
+	}
+}
+
+func TestRetiredChannelBound(t *testing.T) {
+	s, _ := newGeneration(t)
+	for id := int64(1); id <= maxRetiredChannels+1; id++ {
+		s.retire(&Cache{id: id})
+	}
+	if len(s.retired) != maxRetiredChannels || s.retired[0] != 2 || s.retired[maxRetiredChannels-1] != maxRetiredChannels+1 {
+		t.Fatal("retired list must retain only recent channel identities")
+	}
+}
+
+// RelayMembership observes complete frames before forwarding them. Only
+// partial response bodies count towards the measured transfer sizes.
+func RelayMembership(dst, src net.Conn, onQuery, onEvent func(), record func(int)) {
+	s := newSession(src)
+	for {
+		frame, err := s.readFrame()
+		if err != nil {
+			return
+		}
+		d := decoder{Reader: bytes.NewReader(frame)}
+		if ch, kind := d.number(32), d.number(32); ch > 0 && d.err == nil {
+			switch {
+			case kind == query && onQuery != nil:
+				onQuery()
+			case kind == mapEvent && onEvent != nil:
+				onEvent()
+			case kind == partial && record != nil:
+				record(len(frame))
+			}
+		}
+		if _, err = dst.Write(append(packed(nil, int64(len(frame))), frame...)); err != nil {
+			return
+		}
+	}
+}
+
+func TestNoStorageNotification(t *testing.T) {
+	for _, tc := range []struct {
+		name, frame string
+		version     int32
+		valid       bool
+	}{
+		{"sibling", "08380a", 10, true},
+		{"traced", "08380d0064", 13, true},
+		{"unknown", "09380a", 10, false},
+		{"wrong version", "08380b", 10, false},
+		{"legacy trace", "08380a0064", 10, false},
+		{"not a trace", "08380d004101", 13, false},
+		{"extra property", "08380d00640164", 13, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, p := pipeCache(t)
+			s := c.session
+			s.profile.NamedCache = tc.version
+			sibling := &Cache{session: s, id: 8, name: "idle"}
+			s.caches[sibling.name] = sibling
+			k, v := stringKey(t, "k"), encoded(t, "v").Bytes()
+			done := make(chan error, 1)
+			go func() { _, err := c.Put(t.Context(), k, v); done <- err }()
+			expectRequest(t, p, "0705")
+			if tc.valid {
+				ack := request(7, 0, int64(tc.version), 1)
+				ack.ints(3, pofNull)
+				writeTogether(t, p, tc.frame, fmt.Sprintf("%x", []byte(ack)))
+				check(t, <-done)
+				if sibling.destroyed || c.destroyed || s.IsClosed() {
+					t.Fatal("storage notification retired cache or session")
+				}
+			} else {
+				respond(t, p, wireBytes(t, tc.frame))
+				if err := <-done; !errors.Is(err, ErrUncertain) || !errors.Is(err, errWire) {
+					t.Fatalf("unexpected response %v", err)
+				}
+			}
+		})
+	}
+	events := make(chan Event, 1)
+	w, p := openTestWatch(t, events)
+	respond(t, p, wireBytes(t, "07380a"))
+	if err := w.Wait(); !errors.Is(err, errNoStorage) || len(events) != 0 {
+		t.Fatalf("expected gap without event, got %v and %d events", err, len(events))
 	}
 }

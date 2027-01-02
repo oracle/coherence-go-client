@@ -102,12 +102,16 @@ func testEvents(t *testing.T, ctx context.Context, s, other *coherence.Session) 
 		e := receive(t, ch)
 		old, err := e.OldValue()
 		prime, _ := e.IsPriming()
+		value, valueErr := e.NewValue()
+		if valueErr != nil || value == nil || *value != 42 {
+			t.Fatalf("new value %v %v", value, valueErr)
+		}
 		if prime || err != nil || old == nil || *old != 41 {
 			t.Fatalf("wrong old value or duplicate prime %v %v %v", old, prime, err)
 		}
 	}
 	p := receive(t, projected)
-	if p.New == nil || *p.New != 42 || p.Key != "key" || p.Expired == nil || *p.Expired {
+	if p.Old == nil || *p.Old != 41 || p.New == nil || *p.New != 42 || p.Key != "key" || p.Expired == nil || *p.Expired {
 		t.Fatalf("projected: %+v", p)
 	}
 	check(t, sub.Close(ctx))

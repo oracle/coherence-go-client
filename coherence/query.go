@@ -97,7 +97,7 @@ func (bc *baseClient[K, V]) queryEntries(ctx context.Context, filter, comparator
 		if len(comparator) != 0 {
 			return ErrUnsupportedOperation
 		}
-		return extendError(bc.extend.Query(ctx, filter, emit))
+		return extendError(bc.extend.Query(ctx, filter, false, emit))
 	}
 	if err := context.Cause(ctx); err != nil {
 		return err

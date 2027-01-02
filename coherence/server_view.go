@@ -126,7 +126,7 @@ func (s *viewStream[K, V]) queryProjection(ctx context.Context, filter []byte, e
 	}
 	var err error
 	if s.watch != nil {
-		err = s.watch.Scan(ctx, filter, p.processor, row)
+		err = s.watch.Scan(ctx, filter, p.processor, false, row)
 	} else {
 		err = s.bc.streamInvokeAll(ctx, p.processor, nil, filter, row)
 	}

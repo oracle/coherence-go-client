@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -19,10 +20,11 @@ import (
 )
 
 const (
-	destroyCache   = 2
-	listenerKey    = 11
-	listenerFilter = 12
-	mapEvent       = 13
+	destroyCache     = 2
+	listenerKey      = 11
+	listenerFilter   = 12
+	mapEvent         = 13
+	noStorageMembers = 56
 )
 
 // Event is a NamedCache notification. Lifecycle markers never represent
@@ -152,6 +154,23 @@ func decodeEvent(d *decoder, version int64) (Event, error) {
 	return e, nil
 }
 
+// NoStorageMembers deactivates listener coverage without establishing
+// that the cache was destroyed. From v12 it may include a trace at 0.
+var errNoStorage = errors.New("Extend cache has no storage members")
+
+func decodeNoStorage(d *decoder, version int64) error {
+	d.expect(version)
+	end := d.number(32)
+	if version >= 12 && end == 0 {
+		d.trace()
+		end = d.number(32)
+	}
+	if end != -1 || d.err != nil || d.Len() != 0 {
+		return errWire
+	}
+	return nil
+}
+
 // Only a clean notification for a specific cache channel can deactivate a
 // handle. A connection failure or a close carrying an exception is a gap.
 func closedChannel(d *decoder) (int64, error) {
@@ -237,6 +256,11 @@ func (w *Watch) read(receive func(Event)) error {
 		d := decoder{Reader: bytes.NewReader(b)}
 		ch, kind := d.number(32), d.number(32)
 		switch {
+		case ch == w.cache.id && kind == noStorageMembers:
+			if err := decodeNoStorage(&d, s.cacheVersion()); err != nil {
+				return err
+			}
+			return errNoStorage
 		case ch == w.cache.id && kind == mapEvent:
 			event, err := decodeEvent(&d, s.cacheVersion())
 			if err != nil {
@@ -317,12 +341,8 @@ func (w *Watch) Change(ctx context.Context, key, filter []byte, id int64, add, l
 // Scan runs a view image or repair on the same channel as its acknowledged
 // registrations. Neither a continuation nor a reconnect can migrate it to
 // a foreground connection. Only an extraction processor is used here.
-func (w *Watch) Scan(ctx context.Context, filter, extractor []byte, emit func([]byte, []byte) error) error {
-	code := int64(query)
-	if extractor != nil {
-		code = invokeFilter
-	}
-	op, err := w.h.selection(code, nil, filter, extractor)
+func (w *Watch) Scan(ctx context.Context, filter, extractor []byte, keysOnly bool, emit func([]byte, []byte) error) error {
+	op, err := w.h.scan(filter, extractor, keysOnly)
 	if err != nil {
 		return err
 	}
@@ -347,6 +367,12 @@ func (w *Watch) Scan(ctx context.Context, filter, extractor []byte, emit func([]
 			return err
 		}
 		for _, row := range page.rows {
+			if w.h.released.Load() {
+				return ErrReleased
+			}
+			if s.IsClosed() {
+				return net.ErrClosed
+			}
 			if err = contextError(ctx); err != nil {
 				return err
 			}
@@ -499,6 +525,10 @@ func (s *Session) readResponse() ([]byte, error) {
 		d := decoder{Reader: bytes.NewReader(b)}
 		ch, kind := d.number(32), d.number(32)
 		switch {
+		case ch > 0 && kind == noStorageMembers:
+			if err := decodeNoStorage(&d, s.cacheVersion()); err != nil {
+				return nil, err
+			}
 		case ch != 0 && kind == mapEvent:
 			e, err := decodeEvent(&d, s.cacheVersion())
 			if err != nil || !e.Truncated {
@@ -510,10 +540,9 @@ func (s *Session) readResponse() ([]byte, error) {
 				return nil, err
 			}
 		default:
-			clear(s.retired)
 			return b, nil
 		}
-		_, known := s.retired[ch]
+		known := slices.Contains(s.retired, ch)
 		for _, c := range s.caches {
 			if c.id == ch {
 				known = true

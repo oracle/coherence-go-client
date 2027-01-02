@@ -41,6 +41,7 @@ const (
 	maxResultBytes    = 128 << 20
 	maxCookie         = 64 << 10
 	pofBoolean        = -11
+	keySetFormat      = -43 // compact POF integer 1
 	entrySetFormat    = -44 // compact POF integer 2
 )
 
@@ -105,13 +106,15 @@ func (m *message) binary(b []byte) {
 }
 
 type operation struct {
-	code      int64
-	action    ContinuousAction
-	fields    message
-	mutation  bool
-	allowed   map[string]struct{}
-	seen      map[string]struct{}
-	traversal *traversal
+	code          int64
+	action        ContinuousAction
+	keysOnly      bool
+	discardValues bool
+	fields        message
+	mutation      bool
+	allowed       map[string]struct{}
+	seen          map[string]struct{}
+	traversal     *traversal
 }
 
 // Keep duplicate detection and the byte budget across all fragments.
@@ -207,6 +210,9 @@ func (h *Handle) exchangeOperation(ctx context.Context, s *Session, op operation
 func (op operation) request(ctx context.Context, ch, version, id int64, cookie []byte) message {
 	m := request(ch, op.code, version, id)
 	m = append(m, op.fields...)
+	if op.keysOnly {
+		m.ints(2, pofTrue)
+	}
 	if cookie != nil {
 		m.ints(3)
 		m.binary(cookie)
@@ -231,7 +237,11 @@ func (op operation) decode(frame []byte, ch, kind, version, id int64) (reply, er
 		if field != 2 {
 			return reply{}, errWire
 		}
-		d.expect(entrySetFormat, 5)
+		if op.keysOnly {
+			d.expect(keySetFormat, 4)
+		} else {
+			d.expect(entrySetFormat, 5)
+		}
 	} else if field != 3 {
 		return reply{}, errWire
 	}
@@ -263,14 +273,19 @@ func (op operation) decode(frame []byte, ch, kind, version, id int64) (reply, er
 		}
 		out.value = v
 	case query, invokeKeys, invokeFilter, getAll:
-		d.expect(pofMap)
+		if op.keysOnly {
+			d.expect(pofCollection)
+		} else {
+			d.expect(pofMap)
+		}
 		n := d.number(32)
+		// Each row includes at least a Binary marker, length and two key bytes.
 		if d.err != nil || n < 0 || n > int64(maxRows-len(op.seen)) || n > int64(d.Len()/4) {
 			return reply{}, errWire
 		}
 		for i := int64(0); i < n; i++ {
 			key := undecorate(d.blob(pofBinary))
-			if _, err := pof.NewRawValue(key); err != nil {
+			if _, err := pof.NewRawValue(key); err != nil || bytes.Equal(key, []byte{external, pofNullByte}) {
 				return reply{}, errWire
 			}
 			if _, ok := op.allowed[string(key)]; op.allowed != nil && !ok {
@@ -280,9 +295,15 @@ func (op operation) decode(frame []byte, ch, kind, version, id int64) (reply, er
 				return reply{}, errWire
 			}
 			op.seen[string(key)] = struct{}{}
-			value := d.blob(pofBinary)
-			if _, err := pof.NewRawValue(value); err != nil || d.err != nil {
-				return reply{}, errWire
+			var value []byte
+			if !op.keysOnly {
+				value = d.blob(pofBinary)
+				if _, err := pof.NewRawValue(value); err != nil || d.err != nil {
+					return reply{}, errWire
+				}
+			}
+			if op.discardValues {
+				value = nil
 			}
 			out.rows = append(out.rows, Pair{key, value})
 		}
@@ -340,6 +361,14 @@ func (h *Handle) stream(ctx context.Context, op operation, emit func([]byte, []b
 		}
 		partialWrite = op.mutation && r.cookie != nil
 		for _, row := range r.rows {
+			if op.code == query {
+				if h.released.Load() {
+					return ErrReleased
+				}
+				if s.IsClosed() || h.client.current.Load() != s {
+					return errors.New("Extend query lost its original connection")
+				}
+			}
 			if err = contextError(ctx); err != nil {
 				return err
 			}
@@ -408,8 +437,31 @@ func (h *Handle) GetAll(ctx context.Context, keys [][]byte, emit func([]byte, []
 	return h.stream(ctx, op, emit)
 }
 
-func (h *Handle) Query(ctx context.Context, filter []byte, emit func([]byte, []byte) error) error {
+// scan selects the same wire shape for public queries and watched view
+// repairs. A fully indexed InKeySet keys-only query can return an absent
+// key in an occupied partition. Keep the explicit restriction, but ask
+// storage for entries so it checks existence. Validate and charge the full
+// reply, then drop values before application decoding or image accounting.
+func (h *Handle) scan(filter, extractor []byte, keysOnly bool) (operation, error) {
+	if extractor != nil {
+		if keysOnly {
+			return operation{}, errWire
+		}
+		return h.selection(invokeFilter, nil, filter, extractor)
+	}
 	op, err := h.selection(query, nil, filter, nil)
+	if err != nil || !keysOnly {
+		return op, err
+	}
+	// The control encoder allows InKeySetFilter only at the root.
+	const inKeySetFilter = 72
+	op.discardValues = bytes.HasPrefix(filter, packed([]byte{external}, inKeySetFilter))
+	op.keysOnly = !op.discardValues
+	return op, nil
+}
+
+func (h *Handle) Query(ctx context.Context, filter []byte, keysOnly bool, emit func([]byte, []byte) error) error {
+	op, err := h.scan(filter, nil, keysOnly)
 	if err != nil {
 		return err
 	}

@@ -39,6 +39,7 @@ type listenerHandle interface {
 	listenerActive() bool
 	listenerGap()
 	listenerReady()
+	restorePrimes(context.Context) error
 	restoreLegacy(context.Context) (*listenerStream, context.CancelFunc, error)
 }
 
@@ -228,6 +229,13 @@ func (r *listenerRecovery) restore(legacy listenerHandle) error {
 	if stream == nil {
 		return err
 	}
+	if err == nil {
+		for _, client := range clients {
+			if err = client.restorePrimes(ctx); err != nil {
+				break
+			}
+		}
+	}
 	r.mu.Lock()
 	if err == nil {
 		err = ctx.Err()
@@ -307,7 +315,7 @@ func (bc *baseClient[K, V]) restoreLegacy(ctx context.Context) (*listenerStream,
 	for _, w := range bc.listeners.set.routes {
 		group := &listenerGroup[K, V]{key: w.key, filter: w.filter, filterID: w.filterID}
 		w.restoreFlags()
-		op, err := manager.sendListener(group, true, w.installed.lite, w.installed.priming)
+		op, err := manager.sendListener(group, true, w.installed.lite, false)
 		if err == nil {
 			err = op.wait(ctx)
 		}

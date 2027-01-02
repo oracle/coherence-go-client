@@ -27,8 +27,18 @@ public final class ReadyPeer {
             }
             cache.put("key", 42);
             System.out.println("READY");
-            if (!"verify".equals(new BufferedReader(new InputStreamReader(System.in)).readLine())
-                    || !Integer.valueOf(43).equals(cache.get("key"))) {
+            String command = new BufferedReader(new InputStreamReader(System.in)).readLine();
+            if ("verify-membership".equals(command)) {
+                var strategy = ((PartitionedService) cache.getCacheService()).getKeyPartitioningStrategy();
+                if (strategy.getKeyPartition("nullable") != strategy.getKeyPartition("absent-355")
+                        || !cache.containsKey("nullable") || cache.get("nullable") != null
+                        || cache.containsKey("absent-355")) {
+                    throw new AssertionError("expected mapped null and absent key in one partition");
+                }
+            } else if (!"verify".equals(command)) {
+                throw new AssertionError("unexpected command");
+            }
+            if (!Integer.valueOf(43).equals(cache.get("key"))) {
                 throw new AssertionError("missing client write");
             }
             System.out.println("VERIFIED");
