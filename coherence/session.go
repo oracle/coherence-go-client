@@ -109,6 +109,7 @@ type SessionOptions struct {
 	extendIdentity     *extendIdentity
 	verifiedExpiry     *expiryPolicy
 	extendQueues       *extendQueuePolicy
+	verifiedExtendSeek bool
 	Address            string
 	Scope              string
 	Format             string

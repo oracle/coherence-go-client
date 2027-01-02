@@ -142,7 +142,9 @@ func SubscriberHeartbeat[V any](ctx context.Context, sub Subscriber[V]) error {
 	return subscriberInfo(ctx, sub, topics.TopicServiceRequestType_SubscriberHeartbeat, wrapperspb.Bool(false), &emptypb.Empty{})
 }
 
-// SubscriberHeads returns the current head for the requested channels.
+// SubscriberHeads returns channel head positions. On Extend these are the
+// boundaries before the first retained pages (offset -1). Omitting channels
+// selects all owned channels. Empty channels have no entry in the result.
 func SubscriberHeads[V any](ctx context.Context, sub Subscriber[V], channels ...int32) (map[int32]*topics.TopicPosition, error) {
 	if err := validateChannels(channels); err != nil {
 		return nil, err
@@ -185,6 +187,8 @@ func IsPositionCommitted[V any](ctx context.Context, sub Subscriber[V], channel 
 // Seek moves this subscriber on one channel. The server may clamp the
 // position to the available range. Inspect the returned head and actual
 // position. The operation is serialized with receives and is never replayed.
+// Moving backwards can roll back durable group progress. Extend requires
+// WithVerifiedExtendSeek and invalidates prior deliveries on that channel.
 func Seek[V any](ctx context.Context, sub Subscriber[V], channel int32, pos *topics.TopicPosition) (*topics.SeekedPositions, error) {
 	if !validTopicPosition(channel, pos) {
 		return nil, errors.New("invalid channel or position")
@@ -200,6 +204,23 @@ func Seek[V any](ctx context.Context, sub Subscriber[V], channel int32, pos *top
 		return nil, err
 	}
 	defer leave()
+	if s.native != nil {
+		if s.isClosed() {
+			return nil, ErrSubscriberClosed
+		}
+		if !s.session.sessOpts.verifiedExtendSeek {
+			return nil, fmt.Errorf("%w: position seek requires WithVerifiedExtendSeek", ErrUnsupportedOperation)
+		}
+		v, e := nativePosition(pos, true)
+		if e != nil {
+			return nil, e
+		}
+		h, a, e := s.native.Seek(ctx, channel, v)
+		if e != nil {
+			return nil, topicError(e)
+		}
+		return &topics.SeekedPositions{Head: apiPosition(h), SeekedTo: apiPosition(a)}, nil
+	}
 	var result topics.SeekResponse
 	req := &topics.SeekRequest{Positions: &topics.SeekRequest_ByPosition{ByPosition: &topics.MapOfChannelAndPosition{Positions: map[int32]*topics.TopicPosition{channel: pos}}}}
 	if err = subscriberInfo(ctx, sub, topics.TopicServiceRequestType_SeekSubscriber, req, &result); err != nil {

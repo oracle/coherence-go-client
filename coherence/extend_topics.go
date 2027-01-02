@@ -27,11 +27,22 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
+// WithVerifiedExtendSeek permits position seeks on simple Extend subscribers.
+// Use only after verifying replay after both partial and drained reads, and
+// durable rollback, on every eligible proxy and storage deployment. NamedTopic
+// version 1 alone does not establish these behaviors. Requires WithPOFMessaging.
+func WithVerifiedExtendSeek() func(*SessionOptions) {
+	return func(o *SessionOptions) { o.verifiedExtendSeek = true }
+}
+
 func topicError(err error) error {
 	switch {
 	case errors.Is(err, extend.ErrTopicsUnavailable):
 		return errors.Join(ErrUnsupportedOperation, err)
 	case errors.Is(err, extend.ErrNotOwner):
+		if errors.Is(err, extend.ErrUncertain) {
+			return errors.Join(ErrChannelNotAllocated, err)
+		}
 		return ErrChannelNotAllocated
 	case errors.Is(err, extend.ErrRejectedCommit):
 		return ErrCommitRejected
@@ -181,9 +192,12 @@ func apiPosition(p extend.Position) *topics.TopicPosition {
 	return &topics.TopicPosition{Position: a}
 }
 
-func nativePosition(p *topics.TopicPosition) (extend.Position, error) {
+func nativePosition(p *topics.TopicPosition, seek bool) (extend.Position, error) {
 	var v topics.PagedPosition
-	if p.GetPosition() == nil || p.Position.UnmarshalTo(&v) != nil || v.Page < 0 || v.Offset < 0 || len(v.ProtoReflect().GetUnknown()) != 0 {
+	if p.GetPosition() == nil || p.Position.UnmarshalTo(&v) != nil ||
+		v.Page < 0 || (v.Offset < 0 && !(seek && v.Offset == -1)) ||
+		len(v.ProtoReflect().GetUnknown()) != 0 ||
+		seek && (len(p.ProtoReflect().GetUnknown()) != 0 || len(p.Position.ProtoReflect().GetUnknown()) != 0) {
 		return extend.Position{}, errors.New("invalid paged topic position")
 	}
 	return extend.Position{Page: v.Page, Offset: v.Offset}, nil
@@ -221,7 +235,7 @@ func (ts *topicSubscriber[V]) extendReceive(ctx context.Context) ([]*topics.Topi
 }
 
 func (ts *topicSubscriber[V]) extendCommit(ctx context.Context, ch int32, position *topics.TopicPosition) (*subscriber.CommitResponse, error) {
-	p, err := nativePosition(position)
+	p, err := nativePosition(position, false)
 	if err != nil {
 		return nil, err
 	}
@@ -270,13 +284,19 @@ func (ts *topicSubscriber[V]) extendInfo(ctx context.Context, op topics.TopicSer
 		err = ts.native.Heartbeat(ctx)
 	case topics.TopicServiceRequestType_IsPositionCommitted:
 		r := request.(*topics.ChannelAndPosition)
-		pos, e := nativePosition(r.Position)
+		pos, e := nativePosition(r.Position, false)
 		if e != nil {
 			return e
 		}
 		reply.(*wrapperspb.BoolValue).Value, err = ts.native.IsCommitted(ctx, r.Channel, pos)
-	case topics.TopicServiceRequestType_GetLastCommited:
-		positions, e := ts.native.LastCommitted(ctx)
+	case topics.TopicServiceRequestType_GetLastCommited, topics.TopicServiceRequestType_GetSubscriberHeads:
+		var positions map[int32]extend.Position
+		var e error
+		if op == topics.TopicServiceRequestType_GetSubscriberHeads {
+			positions, e = ts.native.Heads(ctx, request.(*pb.CollectionOfInt32).Values)
+		} else {
+			positions, e = ts.native.LastCommitted(ctx)
+		}
 		if e != nil {
 			return topicError(e)
 		}
