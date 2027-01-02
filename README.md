@@ -13,7 +13,8 @@ over gRPC by default. An experimental [per-session Extend option](docs/session-t
 supports a limited set of POF cache operations with direct or NameService
 routing, TLS and connection recovery. Extend plaintext is limited to numeric loopback.
 See [using both transports in one application](docs/transport-consumers.md)
-for migration steps, the installed module checks and deployment limits.
+for migration steps, [operation support](docs/transport-consumers.md#operation-support)
+and the installed module checks.
 
 > [Coherence](https://coherence.community/) is a scalable, fault-tolerant, cloud-ready, distributed platform for building grid-based applications and reliably storing data. The product is used at scale, for both compute and raw storage, in a vast array of industries such as critical financial trading systems, high performance telecommunication products and eCommerce applications.
 

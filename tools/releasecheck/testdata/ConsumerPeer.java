@@ -6,11 +6,15 @@
 
 package sample;
 
+import com.tangosol.internal.net.queue.SimpleNamedMapQueue;
+import com.tangosol.internal.net.queue.model.QueueKey;
 import com.tangosol.io.pof.PofContext;
 import com.tangosol.net.CacheFactory;
 import com.tangosol.net.Coherence;
 import com.tangosol.net.NamedCache;
 import com.tangosol.net.PartitionedService;
+import com.tangosol.net.topic.NamedTopic;
+import com.tangosol.net.topic.Publisher;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -22,6 +26,35 @@ public final class ConsumerPeer {
         if (!value) {
             throw new AssertionError(message);
         }
+    }
+
+    private static void verifyTransfer(String source) {
+        NamedCache<Integer, String> cache = CacheFactory.getCache("transfer-" + source);
+        require(cache.size() == 257, "wrong transfer size for " + source);
+        for (int i = 0; i < 257; i++) {
+            String prefix = source + "/" + i + "/";
+            String expected = prefix + "x".repeat(4096 - prefix.length());
+            require(expected.equals(cache.get(i)), "wrong transfer row " + prefix);
+        }
+    }
+
+    // Start the topic after the cache fault tests have closed their sockets.
+    private static void messaging(BufferedReader reader) throws Exception {
+        var factory = CacheFactory.getConfigurableCacheFactory();
+        NamedCache<QueueKey, Long> backing = factory.ensureCache("installed-fifo", null);
+        var fifo = new SimpleNamedMapQueue<Long>("installed-fifo", backing);
+        long value = 9007199254740993L;
+        require(fifo.append(value) == 0, "initial queue index");
+        NamedTopic<Long> topic = factory.ensureTopic("installed-topic");
+        topic.ensureSubscriberGroup("go");
+        try (Publisher<Long> publisher = topic.createPublisher(Publisher.OrderBy.id(1))) {
+            publisher.publish(value).get(10, TimeUnit.SECONDS);
+        }
+        require(topic.getRemainingMessages("go") == 1, "initial backlog");
+        System.out.println("MESSAGING");
+        require("verify".equals(reader.readLine()), "missing verification");
+        require(topic.getRemainingMessages("go") == 0, "uncommitted topic delivery");
+        require(Long.valueOf(value + 2).equals(fifo.poll()) && fifo.isEmpty(), "queue order");
     }
 
     public static void main(String[] args) throws Exception {
@@ -51,7 +84,12 @@ public final class ConsumerPeer {
             related.put(new Peer.Associated("north", 100L), 71L);
             System.out.println("READY " + CacheFactory.VERSION + " " + service.getSerializer().getClass().getName());
             var reader = new BufferedReader(new InputStreamReader(System.in));
-            require("verify".equals(reader.readLine()), "missing verification");
+            require("messaging".equals(reader.readLine()), "missing messaging phase");
+            messaging(reader);
+            verifyTransfer("grpc");
+            verifyTransfer("extend");
+            var guarded = CacheFactory.getCache("guarded");
+            require(guarded.size() == 1 && "ok".equals(guarded.get("ordinary")), "guarded refusals");
             require("mixed".equals(shared.get("hello")) && Integer.valueOf(0).equals(shared.get("zero"))
                     && shared.containsKey("nullable") && shared.get("nullable") == null
                     && !shared.containsKey("missing"), "default, null or zero");
