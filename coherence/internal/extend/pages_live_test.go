@@ -34,6 +34,21 @@ func testNumberedPages(t *testing.T, ctx context.Context, s *coherence.Session, 
 	defer m.Release()
 	data := map[string]int32{"a": 2, "b": 2, "c": 2, "d": 3, "e": 4, "one": 1, "last": 43}
 	check(t, m.PutAll(ctx, data))
+	checkJavaPages(t, ctx, classes, jar, port)
+	checkKeyNavigation(t, ctx, m)
+	asc := coherence.OrderBy(extractors.Safe[int32](true))
+	checkRanks(t, ctx, m, data, asc)
+	checkTiedValues(t, ctx, m, asc)
+	checkChangingPages(t, ctx, m, asc)
+	checkScalarPages(t, ctx, s, []int16{-71, 42, 901})
+	checkScalarPages(t, ctx, s, []bool{false, true})
+	// Java compares UTF-16 code units, not UTF-8 or code points.
+	checkScalarPages(t, ctx, s, []string{"a", "\U00010000", "\ue000"})
+	t.Log("Extend numbered key, entry and value pages, forward, reverse, jump, ties and null verified")
+}
+
+func checkJavaPages(t *testing.T, ctx context.Context, classes, jar string, port uint16) {
+	t.Helper()
 	sep := string(os.PathListSeparator)
 	output, err := exec.CommandContext(ctx, "java", "-Xmx192m", "-Djava.net.preferIPv4Stack=true", "-Dcoherence.localhost=127.0.0.1",
 		"-Dcoherence.cacheconfig=page-client.xml", "-Dcoherence.pof.config=coherence-pof-config.xml",
@@ -42,6 +57,10 @@ func testNumberedPages(t *testing.T, ctx context.Context, s *coherence.Session, 
 		t.Fatalf("Java Extend pager: %v\n%s", err, output)
 	}
 	t.Log("Java RemoteCache keys, filter cookie and both rank directions verified")
+}
+
+func checkKeyNavigation(t *testing.T, ctx context.Context, m coherence.NamedCache[string, int32]) {
+	t.Helper()
 	keys, err := coherence.NewKeyPager(m, nil, 2)
 	check(t, err)
 	if _, e := coherence.NewKeyPager(m, filters.InKeySet(filters.Always(), "one"), 2); e == nil {
@@ -76,7 +95,10 @@ func testNumberedPages(t *testing.T, ctx context.Context, s *coherence.Session, 
 	if page, e := keys.Page(ctx, 0); e != nil || len(page) != 2 {
 		t.Fatalf("restart %v %v", page, e)
 	}
-	asc := coherence.OrderBy(extractors.Safe[int32](true))
+}
+
+func checkRanks(t *testing.T, ctx context.Context, m coherence.NamedCache[string, int32], data map[string]int32, asc coherence.QueryOrder) {
+	t.Helper()
 	desc := coherence.OrderBy(extractors.Inverse[int32]())
 	for i, order := range []coherence.QueryOrder{asc, desc} {
 		p, e := coherence.NewEntryPager(m, nil, 3, order)
@@ -91,22 +113,32 @@ func testNumberedPages(t *testing.T, ctx context.Context, s *coherence.Session, 
 		for _, n := range []int{0, 1, 2, 3, 2, 0, 2} {
 			page, e := p.Page(ctx, n)
 			check(t, e)
-			var got []int32
-			for _, entry := range page {
-				if entry.Key == "null" && entry.Value == nil {
-					got = append(got, -1)
-					continue
-				}
-				if v, ok := data[entry.Key]; !ok || entry.Value == nil || v != *entry.Value {
-					t.Fatalf("key/value mismatch: %+v", entry)
-				}
-				got = append(got, *entry.Value)
-			}
+			got := pageRanks(t, page, data)
 			if !slices.Equal(got, want[min(n*3, 8):min(n*3+3, 8)]) {
 				t.Fatalf("order %d, page %d: %v", i, n, got)
 			}
 		}
 	}
+}
+
+func pageRanks(t *testing.T, page []coherence.Entry[string, *int32], data map[string]int32) []int32 {
+	t.Helper()
+	var got []int32
+	for _, entry := range page {
+		if entry.Key == "null" && entry.Value == nil {
+			got = append(got, -1)
+			continue
+		}
+		if v, ok := data[entry.Key]; !ok || entry.Value == nil || v != *entry.Value {
+			t.Fatalf("key/value mismatch: %+v", entry)
+		}
+		got = append(got, *entry.Value)
+	}
+	return got
+}
+
+func checkTiedValues(t *testing.T, ctx context.Context, m coherence.NamedCache[string, int32], asc coherence.QueryOrder) {
+	t.Helper()
 	tied := filters.Equal(extractors.Identity[int32](), int32(2))
 	p, e := coherence.NewValuePager(m, tied, 4, asc)
 	check(t, e)
@@ -123,6 +155,10 @@ func testNumberedPages(t *testing.T, ctx context.Context, s *coherence.Session, 
 	if _, e = coherence.NewValuePager(m, nil, 2, coherence.OrderBy(extractors.Safe[int32](false))); !errors.Is(e, coherence.ErrUnsupportedOperation) {
 		t.Fatalf("nulls-last: %v", e)
 	}
+}
+
+func checkChangingPages(t *testing.T, ctx context.Context, m coherence.NamedCache[string, int32], asc coherence.QueryOrder) {
+	t.Helper()
 	// Numbered queries run again. Removing a preceding rank skips a
 	// value. Restoring it before the next request repeats a rank.
 	changed, err := coherence.NewValuePager(m, filters.Greater(extractors.Identity[int32](), int32(0)), 2, asc)
@@ -160,14 +196,9 @@ func testNumberedPages(t *testing.T, ctx context.Context, s *coherence.Session, 
 		t.Fatalf("restart after truncate: %v %v", rows, e)
 	}
 	m.Release()
-	if _, e = changed.Next(ctx); !errors.Is(e, coherence.ErrReleased) {
+	if _, e := changed.Next(ctx); !errors.Is(e, coherence.ErrReleased) {
 		t.Fatalf("released pager: %v", e)
 	}
-	checkScalarPages(t, ctx, s, []int16{-71, 42, 901})
-	checkScalarPages(t, ctx, s, []bool{false, true})
-	// Java compares UTF-16 code units, not UTF-8 or code points.
-	checkScalarPages(t, ctx, s, []string{"a", "\U00010000", "\ue000"})
-	t.Log("Extend numbered key, entry and value pages, forward, reverse, jump, ties and null verified")
 }
 
 func checkScalarPages[V comparable](t *testing.T, ctx context.Context, s *coherence.Session, values []V) {

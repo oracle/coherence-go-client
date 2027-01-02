@@ -285,8 +285,11 @@ func keys(ctx context.Context, x, g *coherence.Session) {
 	v, found, err := peer.Lookup(ctx, "null")
 	check(err)
 	require(v == nil && found, "lost mapped null on bulk write")
+	checkRankedPages(ctx, peer)
+}
 
-	// Page the values written by gRPC without mutating the classic peer's fixture.
+// Page the values written by gRPC without mutating the classic peer's fixture.
+func checkRankedPages(ctx context.Context, peer coherence.NamedMap[string, int64]) {
 	pages := must(coherence.NewEntryPager(peer, nil, 1, coherence.OrderBy(extractors.Safe[int64](true))))
 	first := must(pages.Next(ctx))
 	require(len(first) == 1 && first[0].Key == "null" && first[0].Value == nil, "lost ranked null")

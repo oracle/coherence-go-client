@@ -86,25 +86,31 @@ func (f *pageFilter) POFControl() ctl.Object {
 	return ctl.New(78, ctl.Nested(f.Condition), ctl.PrimitiveInt(f.Size), ctl.PrimitiveInt(f.Number), order, nil, nil)
 }
 
-func newPager[K comparable, V, T any](m NamedMap[K, V], f filters.Filter, size int, orders []QueryOrder, kind pb1.NamedCacheRequestType, project func(*K, *V) T) (*QueryPager[T], error) {
+func validatePager[K comparable, V any](m NamedMap[K, V], size int, orders []QueryOrder) error {
 	if m == nil || size < 1 || size > math.MaxInt32 {
-		return nil, errors.New("pager requires a source and a positive Java int page size")
+		return errors.New("pager requires a source and a positive Java int page size")
 	}
 	if len(orders) > 1 || (len(orders) == 1 && orders[0].comparator == nil) {
-		return nil, errors.New("expected one non-nil comparator")
+		return errors.New("expected one non-nil comparator")
+	}
+	bc := m.getBaseClient()
+	if bc.session.GetTransport() == TransportExtend {
+		if size > extend.MaxPageRows {
+			return ErrQueryLimit
+		}
+		return bc.handleError()
+	}
+	return nil
+}
+
+func newPager[K comparable, V, T any](m NamedMap[K, V], f filters.Filter, size int, orders []QueryOrder, kind pb1.NamedCacheRequestType, project func(*K, *V) T) (*QueryPager[T], error) {
+	if err := validatePager(m, size, orders); err != nil {
+		return nil, err
 	}
 	if f == nil {
 		f = filters.Always()
 	}
 	s := m.getBaseClient().session
-	if s.GetTransport() == TransportExtend {
-		if err := m.getBaseClient().handleError(); err != nil {
-			return nil, err
-		}
-		if size > extend.MaxPageRows {
-			return nil, ErrQueryLimit
-		}
-	}
 	condition, err := s.freezePredicate(f)
 	if err != nil {
 		return nil, err
@@ -169,28 +175,30 @@ func (p *QueryPager[T]) fetch(ctx context.Context, n, step int) ([]T, error) {
 	if n < 0 || n >= math.MaxInt32/p.size {
 		return nil, errors.New("page outside Java offset range")
 	}
-	var rows []T
-	var state *extend.PageState
-	if p.native != nil {
-		var err error
-		rows, state, err = p.native(ctx, n, p.state)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		for row, err := range p.query(ctx, n) {
-			if err != nil {
-				return nil, err
-			}
-			if len(rows) == p.size {
-				return nil, errors.New("server returned more than the requested page size")
-			}
-			rows = append(rows, row)
-		}
+	rows, state, err := p.readPage(ctx, n)
+	if err != nil {
+		return nil, err
 	}
-	if err := context.Cause(ctx); err != nil {
+	if err = context.Cause(ctx); err != nil {
 		return nil, err
 	}
 	p.current, p.done, p.state = n, len(rows) < p.size, state
 	return rows, nil
+}
+
+func (p *QueryPager[T]) readPage(ctx context.Context, n int) ([]T, *extend.PageState, error) {
+	if p.native != nil {
+		return p.native(ctx, n, p.state)
+	}
+	var rows []T
+	for row, err := range p.query(ctx, n) {
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(rows) == p.size {
+			return nil, nil, errors.New("server returned more than the requested page size")
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil, nil
 }

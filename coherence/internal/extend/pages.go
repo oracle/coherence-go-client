@@ -47,6 +47,36 @@ func (p *PageState) Check() error {
 	return nil
 }
 
+func (q *PageRequest) operation() operation {
+	op := operation{code: query, keysOnly: q.KeysOnly, limit: q, seen: make(map[string]struct{})}
+	op.fields.ints(1, 78, 0, 0)
+	op.fields = append(op.fields, q.Predicate...)
+	op.fields.ints(1, pofInt32, int64(q.Size))
+	if q.Number > 0 {
+		op.fields.ints(2, pofInt32, int64(q.Number))
+	}
+	op.fields.ints(3)
+	if q.Order == nil {
+		op.fields.ints(pofNull)
+	} else {
+		op.fields = append(op.fields, q.Order...)
+	}
+	op.fields.ints(4, pofNull, 5, pofNull, -1)
+	return op
+}
+
+// Recheck the channel after waiting for the dispatch gate.
+func (op *operation) resumePage(prev *PageState, cache *Cache) error {
+	if prev == nil {
+		return nil
+	}
+	if prev.cache != cache {
+		return errPageLost
+	}
+	op.filterCookie = prev.cookie
+	return prev.Check()
+}
+
 func (h *Handle) Page(ctx context.Context, q PageRequest, prev *PageState) ([]Pair, *PageState, error) {
 	if q.Number == 0 {
 		prev = nil
@@ -61,59 +91,45 @@ func (h *Handle) Page(ctx context.Context, q PageRequest, prev *PageState) ([]Pa
 		}
 		prior = prev.cache.session
 	}
-	op := operation{code: query, keysOnly: q.KeysOnly, limit: &q, seen: make(map[string]struct{})}
-	op.fields.ints(1, 78, 0, 0)
-	op.fields = append(op.fields, q.Predicate...)
-	op.fields.ints(1, pofInt32, int64(q.Size))
-	if q.Number > 0 {
-		op.fields.ints(2, pofInt32, int64(q.Number))
-	}
-	op.fields.ints(3)
-	if q.Order == nil {
-		op.fields.ints(pofNull)
-	} else {
-		op.fields = append(op.fields, q.Order...)
-	}
-	op.fields.ints(4, pofNull, 5, pofNull, -1)
+	op := q.operation()
 	var out reply
 	var next PageState
 	err := h.client.runOn(ctx, prior, func(ctx context.Context, s *Session) error {
-		if err := h.bind(ctx, s); err != nil {
-			return err
-		}
-		if h.released.Load() {
-			return ErrReleased
-		}
-		cache := s.caches[h.name]
-		if prev != nil {
-			if prev.cache != cache {
-				return errPageLost
-			}
-			if err := prev.Check(); err != nil {
-				return err
-			}
-			op.filterCookie = prev.cookie
-		}
 		var err error
-		out, err = h.exchangeOperation(ctx, s, op, nil)
-		if err != nil {
-			return err
-		}
-		if cache.destroyed {
-			return ErrReleased
-		}
-		if prev != nil {
-			if err = prev.Check(); err != nil {
-				return err
-			}
-		}
-		next = PageState{handle: h, cache: cache, epoch: cache.pageEpoch.Load(), cookie: out.filterCookie}
-		return next.Check()
+		out, err = h.queryPage(ctx, s, op, prev, &next)
+		return err
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 	return out.rows, &next, nil
+}
+
+// The dispatch gate covers the original binding check, exchange and capture
+// of the new filter state. No other foreground operation can interleave.
+func (h *Handle) queryPage(ctx context.Context, s *Session, op operation, prev, next *PageState) (reply, error) {
+	if err := h.bind(ctx, s); err != nil {
+		return reply{}, err
+	}
+	if h.released.Load() {
+		return reply{}, ErrReleased
+	}
+	cache := s.caches[h.name]
+	if err := op.resumePage(prev, cache); err != nil {
+		return reply{}, err
+	}
+	out, err := h.exchangeOperation(ctx, s, op, nil)
+	if err != nil {
+		return reply{}, err
+	}
+	if cache.destroyed {
+		return reply{}, ErrReleased
+	}
+	if prev != nil && prev.epoch != cache.pageEpoch.Load() {
+		return reply{}, errPageLost
+	}
+	*next = PageState{handle: h, cache: cache, epoch: cache.pageEpoch.Load(), cookie: out.filterCookie}
+	return out, next.Check()
 }
 
 // Match the returned LimitFilter without invoking the application's
@@ -180,24 +196,12 @@ func (d *decoder) limitCookie(frame []byte) []byte {
 	d.expect(3)
 	switch d.number(32) {
 	case pofNull:
-		if d.boxedInt() != -1 || d.boxedInt() != -1 {
+		local, total := d.boxedInt(), d.boxedInt()
+		if local != -1 || total != -1 {
 			d.err = errWire
 		}
 	case pofArray:
-		n := d.number(32)
-		if n < 1 || n > maxCookie || n > int64(d.Len()) {
-			d.err = errWire
-			return nil
-		}
-		ids := make(map[int32]bool)
-		for range n {
-			id := d.boxedInt()
-			if id <= 0 || ids[id] {
-				d.err = errWire
-				return nil
-			}
-			ids[id] = true
-		}
+		d.readMemberIDs()
 		local, total := d.boxedInt(), d.boxedInt()
 		if local < 0 || total < local {
 			d.err = errWire
@@ -211,4 +215,21 @@ func (d *decoder) limitCookie(frame []byte) []byte {
 		return nil
 	}
 	return bytes.Clone(b)
+}
+
+func (d *decoder) readMemberIDs() {
+	n := d.number(32)
+	if n < 1 || n > maxCookie || n > int64(d.Len()) {
+		d.err = errWire
+		return
+	}
+	ids := make(map[int32]bool)
+	for range n {
+		id := d.boxedInt()
+		if id <= 0 || ids[id] {
+			d.err = errWire
+			return
+		}
+		ids[id] = true
+	}
 }

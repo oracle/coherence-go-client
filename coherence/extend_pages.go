@@ -80,81 +80,104 @@ func newExtendPager[K comparable, V, T any](bc *baseClient[K, V], predicate *vie
 	var sort pageSort
 	var reverse bool
 	if order != nil {
-		sort = naturalPageSort[V]()
-		if sort == nil {
-			return nil, ErrUnsupportedOperation
-		}
-		// Match the final frozen POF, including delegate and null policy.
-		asc, err := bc.session.encodeControlAs(extractors.Safe[V](true), "comparator")
-		if err != nil {
-			return nil, err
-		}
-		desc, err := bc.session.encodeControlAs(extractors.Inverse[V](), "comparator")
-		if err != nil {
-			return nil, err
-		}
 		spec.Order = []byte(order.Frozen)
-		switch {
-		case bytes.Equal(spec.Order, asc[1:]):
-		case bytes.Equal(spec.Order, desc[1:]):
-			reverse = true
-		default:
-			return nil, ErrUnsupportedOperation
+		var err error
+		sort, reverse, err = pageOrdering[V](bc.session, spec.Order)
+		if err != nil {
+			return nil, err
 		}
 	}
 	pager := &QueryPager[T]{size: size, current: -1}
 	pager.native = func(parent context.Context, n int, previous *extend.PageState) ([]T, *extend.PageState, error) {
-		if sort != nil && n >= extend.MaxPageRows/size {
-			return nil, nil, ErrQueryLimit
-		}
 		ctx, cancel := queryContext(parent, bc.session)
 		defer cancel()
-		if err := bc.ensureEntryConnection(ctx); err != nil {
-			return nil, nil, err
-		}
-		request := spec
-		request.Number = n
-		rows, next, err := bc.extend.Page(ctx, request, previous)
+		rows, next, err := bc.readExtendPage(ctx, n, spec, previous, sort, reverse)
 		if err != nil {
-			return nil, nil, extendError(err)
-		}
-		if sort != nil {
-			if err = sort(ctx, rows, reverse); err != nil {
-				return nil, nil, err
-			}
-			rows = rows[min(len(rows), n*size):min(len(rows), (n+1)*size)]
-		}
-		var result []T
-		for _, row := range rows {
-			if err = context.Cause(ctx); err != nil {
-				return nil, nil, err
-			}
-			if err = next.Check(); err != nil {
-				return nil, nil, extendError(err)
-			}
-			key, err := bc.keySerializer.Deserialize(row.Key)
-			if err != nil {
-				return nil, nil, err
-			}
-			if key == nil {
-				return nil, nil, errors.New("missing Extend page key")
-			}
-			var value *V
-			if !keysOnly {
-				value, err = bc.valueSerializer.Deserialize(row.Value)
-				if err != nil {
-					return nil, nil, err
-				}
-			}
-			result = append(result, project(key, value))
-		}
-		if err = context.Cause(ctx); err != nil {
 			return nil, nil, err
 		}
-		if err = next.Check(); err != nil {
-			return nil, nil, extendError(err)
+		result, err := projectPage(ctx, bc, next, rows, keysOnly, project)
+		if err != nil {
+			return nil, nil, err
 		}
 		return result, next, nil
 	}
 	return pager, nil
+}
+
+func (bc *baseClient[K, V]) readExtendPage(ctx context.Context, n int, spec extend.PageRequest, previous *extend.PageState, sort pageSort, reverse bool) ([]extend.Pair, *extend.PageState, error) {
+	if sort != nil && n >= extend.MaxPageRows/spec.Size {
+		return nil, nil, ErrQueryLimit
+	}
+	if err := bc.ensureEntryConnection(ctx); err != nil {
+		return nil, nil, err
+	}
+	spec.Number = n
+	rows, next, err := bc.extend.Page(ctx, spec, previous)
+	if err != nil {
+		return nil, nil, extendError(err)
+	}
+	if sort != nil {
+		if err = sort(ctx, rows, reverse); err != nil {
+			return nil, nil, err
+		}
+		rows = rows[min(len(rows), n*spec.Size):min(len(rows), (n+1)*spec.Size)]
+	}
+	return rows, next, nil
+}
+
+// Match the final frozen POF, including the delegate and null policy.
+func pageOrdering[V any](s *Session, order []byte) (pageSort, bool, error) {
+	sort := naturalPageSort[V]()
+	if sort == nil {
+		return nil, false, ErrUnsupportedOperation
+	}
+	asc, err := s.encodeControlAs(extractors.Safe[V](true), "comparator")
+	if err != nil {
+		return nil, false, err
+	}
+	if bytes.Equal(order, asc[1:]) {
+		return sort, false, nil
+	}
+	desc, err := s.encodeControlAs(extractors.Inverse[V](), "comparator")
+	if err != nil {
+		return nil, false, err
+	}
+	if bytes.Equal(order, desc[1:]) {
+		return sort, true, nil
+	}
+	return nil, false, ErrUnsupportedOperation
+}
+
+func projectPage[K comparable, V, T any](ctx context.Context, bc *baseClient[K, V], state *extend.PageState, rows []extend.Pair, keysOnly bool, project func(*K, *V) T) ([]T, error) {
+	var result []T
+	for _, row := range rows {
+		if err := context.Cause(ctx); err != nil {
+			return nil, err
+		}
+		if err := state.Check(); err != nil {
+			return nil, extendError(err)
+		}
+		key, err := bc.keySerializer.Deserialize(row.Key)
+		if err != nil {
+			return nil, err
+		}
+		if key == nil {
+			return nil, errors.New("missing Extend page key")
+		}
+		var value *V
+		if !keysOnly {
+			value, err = bc.valueSerializer.Deserialize(row.Value)
+			if err != nil {
+				return nil, err
+			}
+		}
+		result = append(result, project(key, value))
+	}
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	if err := state.Check(); err != nil {
+		return nil, extendError(err)
+	}
+	return result, nil
 }

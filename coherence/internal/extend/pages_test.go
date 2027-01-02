@@ -67,9 +67,7 @@ func TestNumberedPageWire(t *testing.T) {
 			respond(t, peer, m)
 			result := <-done
 			check(t, result.err)
-			if len(result.rows) != 2 || !bytes.Equal(result.rows[0].Key, stringKey(t, "one")) || result.rows[0].Value != nil || !bytes.Equal(result.next.cookie, wireBytes(t, tc.replyCookie)) {
-				t.Fatalf("bad page %+v", result)
-			}
+			checkKeyPage(t, result.rows, result.next, tc.replyCookie)
 			state = result.next
 		}
 	}
@@ -143,24 +141,7 @@ func TestNumberedPageLifetime(t *testing.T) {
 			}()
 			if fault != "replaced" {
 				expectRequest(t, peer, "07290a004201")
-				switch fault {
-				case "cancel":
-					cancel()
-				case "lost":
-					peer.Close()
-				default:
-					switch fault {
-					case "release":
-						h.Deactivate()
-					case "truncate":
-						respond(t, peer, wireBytes(t, "070d0a0041000264036404640761"))
-					case "no-storage":
-						respond(t, peer, wireBytes(t, "07380a"))
-					case "destroy":
-						respond(t, peer, wireBytes(t, "0014040041070164"))
-					}
-					respond(t, peer, wireBytes(t, "07a80f0a004201"+keyRows+"07"+secondLimit+"08"+endCookie))
-				}
+				interruptPage(t, fault, h, peer, cancel)
 			}
 			e := <-done
 			if e == nil || errors.Is(e, ErrUncertain) || fault == "cancel" && !errors.Is(e, context.Canceled) || !bytes.Equal(prev.cookie, wireBytes(t, memberCookie)) {
@@ -209,4 +190,35 @@ func TestNumberedPageCookieSize(t *testing.T) {
 	if len(cookie) <= maxCookie || d.limitCookie(cookie) != nil || d.err == nil {
 		t.Fatal("large member list accepted")
 	}
+}
+
+func checkKeyPage(t *testing.T, rows []Pair, next *PageState, cookie string) {
+	t.Helper()
+	if len(rows) != 2 || !bytes.Equal(rows[0].Key, stringKey(t, "one")) || rows[0].Value != nil {
+		t.Fatalf("bad key page %+v", rows)
+	}
+	if next == nil || !bytes.Equal(next.cookie, wireBytes(t, cookie)) {
+		t.Fatalf("bad cookie %+v", next)
+	}
+}
+
+func interruptPage(t *testing.T, fault string, h *Handle, peer *Session, cancel context.CancelFunc) {
+	t.Helper()
+	switch fault {
+	case "cancel":
+		cancel()
+		return
+	case "lost":
+		peer.Close()
+		return
+	case "release":
+		h.Deactivate()
+	case "truncate":
+		respond(t, peer, wireBytes(t, "070d0a0041000264036404640761"))
+	case "no-storage":
+		respond(t, peer, wireBytes(t, "07380a"))
+	case "destroy":
+		respond(t, peer, wireBytes(t, "0014040041070164"))
+	}
+	respond(t, peer, wireBytes(t, "07a80f0a004201"+keyRows+"07"+secondLimit+"08"+endCookie))
 }

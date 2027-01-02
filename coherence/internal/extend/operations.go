@@ -191,9 +191,6 @@ func (h *Handle) execute(ctx context.Context, op operation, previous *Session, c
 		owner = s
 		var err error
 		result, err = h.exchangeOperation(ctx, s, op, cookie)
-		if err == nil && op.truncate {
-			s.caches[h.name].pageEpoch.Add(1)
-		}
 		return err
 	})
 	return result, owner, err
@@ -208,9 +205,14 @@ func (h *Handle) exchangeOperation(ctx context.Context, s *Session, op operation
 	if op.traversal != nil || op.limit != nil {
 		kind = partial
 	}
-	return s.exchangeWith(ctx, m, kind, op.mutation, func(frame []byte) (reply, error) {
+	out, err := s.exchangeWith(ctx, m, kind, op.mutation, func(frame []byte) (reply, error) {
 		return op.decode(frame, ch, kind, s.cacheVersion(), s.next)
 	})
+	if err == nil && op.truncate {
+		// The local acknowledgement can precede the truncate event.
+		s.caches[h.name].pageEpoch.Add(1)
+	}
+	return out, err
 }
 
 func (op operation) request(ctx context.Context, ch, version, id int64, cookie []byte) message {
