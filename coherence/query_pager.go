@@ -14,11 +14,17 @@ import (
 	"sync"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
+	"github.com/oracle/coherence-go-client/v2/coherence/internal/extend"
 	ctl "github.com/oracle/coherence-go-client/v2/internal/pofwire"
+	pb1 "github.com/oracle/coherence-go-client/v2/proto/v1"
 )
 
 // QueryPager navigates fresh server-side LimitFilter queries. Use only with
-// proxies supporting filtered paging (Coherence fixes #228 and #248).
+// qualified proxies. gRPC needs Coherence fixes #228 and #248. Extend uses
+// pass-through POF, with natural Safe(true) and Inverse order on int16,
+// int32, int64, bool and string values. Ordered Extend requests can return
+// a cumulative prefix, bounded to 1,048,576 requested rows and one 16 MiB
+// response. Use Page(0) to start over after losing the cache binding.
 // A page number is a zero-based offset in the current result, never a snapshot
 // or a continuation token. Writes, ownership changes and equal ranks can
 // shift rows between requests. Use StreamEntryPages for one continuous scan.
@@ -30,26 +36,28 @@ type QueryPager[T any] struct {
 	size, current int
 	done          bool
 	query         func(context.Context, int) iter.Seq2[T, error]
+	native        func(context.Context, int, *extend.PageState) ([]T, *extend.PageState, error)
+	state         *extend.PageState
 }
 
 // NewEntryPager freezes a predicate and optional value comparator and starts
 // before page zero. A nil predicate matches all entries. See [QueryPager]
 // for server requirements and ordering limits.
 func NewEntryPager[K comparable, V any](source NamedMap[K, V], predicate filters.Filter, size int, order ...QueryOrder) (*QueryPager[Entry[K, *V]], error) {
-	return newPager(source, predicate, size, order, StreamEntries[K, V])
+	return newPager(source, predicate, size, order, pb1.NamedCacheRequestType_QueryEntries, func(k *K, v *V) Entry[K, *V] {
+		return Entry[K, *V]{Key: *k, Value: v}
+	})
 }
 
 // NewValuePager returns matching values, including nil for a stored null.
 // Equal values from distinct keys retain separate rows. See [QueryPager].
 func NewValuePager[K comparable, V any](source NamedMap[K, V], predicate filters.Filter, size int, order ...QueryOrder) (*QueryPager[*V], error) {
-	return newPager(source, predicate, size, order, StreamValues[K, V])
+	return newPager(source, predicate, size, order, pb1.NamedCacheRequestType_QueryValues, func(_ *K, v *V) *V { return v })
 }
 
 // NewKeyPager pages matching keys in server order. See [QueryPager].
 func NewKeyPager[K comparable, V any](source NamedMap[K, V], predicate filters.Filter, size int) (*QueryPager[K], error) {
-	return newPager(source, predicate, size, nil, func(ctx context.Context, m NamedMap[K, V], f filters.Filter, _ ...QueryOrder) iter.Seq2[K, error] {
-		return StreamKeys(ctx, m, f)
-	})
+	return newPager(source, predicate, size, nil, pb1.NamedCacheRequestType_QueryKeys, func(k *K, _ *V) K { return *k })
 }
 
 // Page order is reused both inside the limit filter and as a separate
@@ -78,20 +86,31 @@ func (f *pageFilter) POFControl() ctl.Object {
 	return ctl.New(78, ctl.Nested(f.Condition), ctl.PrimitiveInt(f.Size), ctl.PrimitiveInt(f.Number), order, nil, nil)
 }
 
-func newPager[K comparable, V, T any](m NamedMap[K, V], f filters.Filter, size int, orders []QueryOrder, stream func(context.Context, NamedMap[K, V], filters.Filter, ...QueryOrder) iter.Seq2[T, error]) (*QueryPager[T], error) {
+func validatePager[K comparable, V any](m NamedMap[K, V], size int, orders []QueryOrder) error {
 	if m == nil || size < 1 || size > math.MaxInt32 {
-		return nil, errors.New("pager requires a source and a positive Java int page size")
+		return errors.New("pager requires a source and a positive Java int page size")
 	}
 	if len(orders) > 1 || (len(orders) == 1 && orders[0].comparator == nil) {
-		return nil, errors.New("expected one non-nil comparator")
+		return errors.New("expected one non-nil comparator")
+	}
+	bc := m.getBaseClient()
+	if bc.session.GetTransport() == TransportExtend {
+		if size > extend.MaxPageRows {
+			return ErrQueryLimit
+		}
+		return bc.handleError()
+	}
+	return nil
+}
+
+func newPager[K comparable, V, T any](m NamedMap[K, V], f filters.Filter, size int, orders []QueryOrder, kind pb1.NamedCacheRequestType, project func(*K, *V) T) (*QueryPager[T], error) {
+	if err := validatePager(m, size, orders); err != nil {
+		return nil, err
 	}
 	if f == nil {
 		f = filters.Always()
 	}
 	s := m.getBaseClient().session
-	if s.GetTransport() == TransportExtend {
-		return nil, ErrUnsupportedOperation
-	}
 	condition, err := s.freezePredicate(f)
 	if err != nil {
 		return nil, err
@@ -106,9 +125,12 @@ func newPager[K comparable, V, T any](m NamedMap[K, V], f filters.Filter, size i
 		order = &pageComparator{Frozen: ctl.Frozen(frame[1:])}
 		args = []QueryOrder{{comparator: order}}
 	}
+	if s.GetTransport() == TransportExtend {
+		return newExtendPager(m.getBaseClient(), condition, order, size, kind == pb1.NamedCacheRequestType_QueryKeys, project)
+	}
 	return &QueryPager[T]{size: size, current: -1, query: func(ctx context.Context, n int) iter.Seq2[T, error] {
 		page := &pageFilter{Class: "util.filter.LimitFilter", Condition: condition, Number: int32(n), Size: int32(size), Order: order}
-		return stream(ctx, m, page, args...)
+		return iterateQuery(ctx, m, kind, page, args, project)
 	}}, nil
 }
 
@@ -131,7 +153,7 @@ func (p *QueryPager[T]) Previous(ctx context.Context) ([]T, error) {
 }
 
 func (p *QueryPager[T]) fetch(ctx context.Context, n, step int) ([]T, error) {
-	if p == nil || p.query == nil || p.size < 1 {
+	if p == nil || (p.query == nil && p.native == nil) || p.size < 1 {
 		return nil, errors.New("uninitialized query pager")
 	}
 	if !p.mu.TryLock() {
@@ -142,6 +164,9 @@ func (p *QueryPager[T]) fetch(ctx context.Context, n, step int) ([]T, error) {
 		return nil, err
 	}
 	if step > 0 && p.done {
+		if p.state != nil {
+			return nil, extendError(p.state.Check())
+		}
 		return nil, nil
 	}
 	if step != 0 {
@@ -150,19 +175,30 @@ func (p *QueryPager[T]) fetch(ctx context.Context, n, step int) ([]T, error) {
 	if n < 0 || n >= math.MaxInt32/p.size {
 		return nil, errors.New("page outside Java offset range")
 	}
+	rows, state, err := p.readPage(ctx, n)
+	if err != nil {
+		return nil, err
+	}
+	if err = context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	p.current, p.done, p.state = n, len(rows) < p.size, state
+	return rows, nil
+}
+
+func (p *QueryPager[T]) readPage(ctx context.Context, n int) ([]T, *extend.PageState, error) {
+	if p.native != nil {
+		return p.native(ctx, n, p.state)
+	}
 	var rows []T
 	for row, err := range p.query(ctx, n) {
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if len(rows) == p.size {
-			return nil, errors.New("server returned more than the requested page size")
+			return nil, nil, errors.New("server returned more than the requested page size")
 		}
 		rows = append(rows, row)
 	}
-	if err := context.Cause(ctx); err != nil {
-		return nil, err
-	}
-	p.current, p.done = n, len(rows) < p.size
-	return rows, nil
+	return rows, nil, nil
 }

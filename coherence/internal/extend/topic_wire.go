@@ -56,19 +56,6 @@ type CommitResult struct {
 	Head   Position
 }
 
-func (d *decoder) topicInt() int32 {
-	tag := d.number(32)
-	switch {
-	case tag == pofInt32:
-		return int32(d.number(32))
-	case tag <= -41 && tag >= -64: // compact -1..22
-		return int32(-42 - tag)
-	default:
-		d.err = errWire
-		return 0
-	}
-}
-
 func (d *decoder) topicSize(maximum int) int {
 	n := d.number(32)
 	if n < 0 || n > int64(maximum) || n > int64(d.Len()) {
@@ -95,7 +82,7 @@ func (d *decoder) position() Position {
 		i = d.number(32)
 	}
 	if i == 1 {
-		p.Offset = d.topicInt()
+		p.Offset = d.boxedInt()
 		i = d.number(32)
 	}
 	if i != -1 {
@@ -152,7 +139,7 @@ func (d *decoder) opened(t *TopicChannel) {
 		t.MemberID = d.number(64)
 		d.expect(pofInt64)
 		t.batchBytes = d.number(64)
-		t.ChannelCount = d.topicInt()
+		t.ChannelCount = d.boxedInt()
 		if t.ChannelCount <= 0 || t.batchBytes <= 0 {
 			d.err = errWire
 		}
@@ -160,9 +147,9 @@ func (d *decoder) opened(t *TopicChannel) {
 		d.expect(pofArray, 3)
 		t.id = d.topicURI(t.s.serviceID)
 		d.expect(subscriberID, 0, 0)
-		notification := d.topicInt()
+		notification := d.boxedInt()
 		d.expect(1)
-		member := d.topicInt()
+		member := d.boxedInt()
 		d.expect(2)
 		d.uuid()
 		d.expect(3, pofInt64)
@@ -182,14 +169,14 @@ func (d *decoder) opened(t *TopicChannel) {
 
 func (d *decoder) published(ch int32, count int) Published {
 	d.expect(publishResult, 0, 0)
-	if d.topicInt() != ch {
+	if d.boxedInt() != ch {
 		d.err = errWire
 	}
 	var r Published
 	i := d.number(32)
 	var accepted int
 	if i == 1 {
-		accepted = int(d.topicInt())
+		accepted = int(d.boxedInt())
 		i = d.number(32)
 	}
 	if accepted < 0 || accepted > count || accepted > maxTopicBatch {
@@ -200,7 +187,7 @@ func (d *decoder) published(ch int32, count int) Published {
 		d.expect(sparseArray, int64(accepted))
 		for j := 0; j < accepted && d.err == nil; j++ {
 			d.expect(int64(j), publisherStatus, 0, 0)
-			if d.topicInt() != ch {
+			if d.boxedInt() != ch {
 				d.err = errWire
 			}
 			d.expect(1)
@@ -219,7 +206,7 @@ func (d *decoder) published(ch int32, count int) Published {
 		d.err = errWire
 	}
 	if i == 4 {
-		r.Remaining = d.topicInt()
+		r.Remaining = d.boxedInt()
 		i = d.number(32)
 	}
 	if i == 5 {
@@ -303,7 +290,7 @@ func (d *decoder) received(limit int) []Element {
 
 func (d *decoder) committed(ch int32, p Position) CommitResult {
 	d.expect(pofArray, 2, commitResult, 1, 0)
-	if d.topicInt() != ch {
+	if d.boxedInt() != ch {
 		d.err = errWire
 	}
 	d.expect(1)
@@ -349,7 +336,7 @@ func (d *decoder) channels(uniform bool) []int32 {
 		if uniform {
 			ch = int32(d.number(32))
 		} else {
-			ch = d.topicInt()
+			ch = d.boxedInt()
 		}
 		if ch < 0 || i > 0 && result[i-1] >= ch {
 			d.err = errWire

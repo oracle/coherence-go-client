@@ -209,6 +209,19 @@ func (d *decoder) number(width uint) int64 {
 	return n
 }
 
+func (d *decoder) boxedInt() int32 {
+	tag := d.number(32)
+	switch {
+	case tag == pofInt32:
+		return int32(d.number(32))
+	case tag <= -41 && tag >= -64: // compact -1..22
+		return int32(-42 - tag)
+	default:
+		d.err = errWire
+		return 0
+	}
+}
+
 func (d *decoder) expect(ns ...int64) {
 	for _, want := range ns {
 		if got := d.number(32); d.err == nil && got != want {
@@ -263,7 +276,7 @@ func (d *decoder) uuid() {
 type reply struct {
 	serviceVersion, cacheVersion int32 // OpenConnection downgrades, zero if omitted
 	rows                         []Pair
-	cookie                       []byte
+	cookie, filterCookie         []byte
 	count                        int
 	flag                         bool
 	route                        endpoint

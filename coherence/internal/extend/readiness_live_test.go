@@ -35,7 +35,7 @@ func TestJavaReadiness(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
 			classes := t.TempDir()
-			if output, err := exec.CommandContext(ctx, "javac", "-proc:none", "-cp", jar, "-d", classes, "testdata/ReadyPeer.java").CombinedOutput(); err != nil {
+			if output, err := exec.CommandContext(ctx, "javac", "-proc:none", "-cp", jar, "-d", classes, "testdata/ReadyPeer.java", "testdata/paging/PageClient.java").CombinedOutput(); err != nil {
 				t.Fatalf("compile readiness peer: %v %s", err, output)
 			}
 			addr, step := runPeer(t, ctx, jar, "ReadyPeer", classes, "readiness.xml", "coherence-pof-config.xml")
@@ -79,6 +79,7 @@ func TestJavaReadiness(t *testing.T) {
 				t.Fatalf("readiness after release: %v", err)
 			}
 			testRestrictedMembership(t, ctx, addr.String(), s)
+			testNumberedPages(t, ctx, s, classes, jar, addr.Port())
 			step("verify-membership", true)
 		})
 	}

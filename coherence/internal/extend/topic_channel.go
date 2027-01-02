@@ -148,7 +148,7 @@ func (t *TopicChannel) ensure(ctx context.Context, count int32, channels []int32
 			if err := d.topicHeader(s.serviceID, s.next); err != nil {
 				return reply{}, err
 			}
-			t.ChannelCount = d.topicInt()
+			t.ChannelCount = d.boxedInt()
 			if t.ChannelCount < count {
 				return reply{}, errWire
 			}
@@ -304,7 +304,7 @@ func (t *TopicChannel) notification(ch, kind int64, d *decoder) (string, bool, e
 		i := d.number(32)
 		typ := int32(0)
 		if i == 10 {
-			typ = d.topicInt()
+			typ = d.boxedInt()
 			i = d.number(32)
 		}
 		if i == 11 {

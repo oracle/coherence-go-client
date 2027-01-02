@@ -398,8 +398,9 @@ results remain visible and mutations may have taken effect. Cancel the
 context when leaving a channel early. Breaking an iterator cancels its work.
 
 `StreamEntries`, `StreamKeys`, `StreamValues`, the cache collection methods
-and `PagedEntries`, `PagedKeys`, `PagedValues` use entry responses to keep
-each key attached until validation. The proxy can split a query or filtered
+and `PagedEntries`, `PagedKeys`, `PagedValues` use ordinary query transfers.
+Unrestricted keys use keys-only replies. Explicit key restrictions use
+entries to check presence and discard unneeded values after validation. The proxy can split a query or filtered
 invocation across several replies. Go returns the opaque partial-response
 cookie to that same channel and stops on a repeated cookie, a duplicate
 key, a lost connection or a terminal error. A traversal has one deadline,
@@ -408,10 +409,14 @@ a 16 MiB frame limit, and maximums of 4,096 replies, 128 MiB of reply bodies,
 
 Use `QueryEntriesBy` or `QueryEntriesOrdered` with explicit row and byte
 limits for local ordering after a complete read. `ReconcileRows` preserves
-first-request order. These reads offer no snapshot guarantee. Extend
-LimitFilter anchors and filter cookies are separate from transfer cookies,
-gRPC page cookies and server cursor proposals. The native profile rejects
-numbered pagers and remote `OrderBy`. It cannot resume across connections.
+first-request order. These reads offer no snapshot guarantee.
+
+For [numbered Extend pages](query-paging.md#native-extend-pages) use
+`NewKeyPager`, `NewEntryPager` or `NewValuePager` on pass-through POF.
+Entry and value pagers accept natural scalar `OrderBy` with `Safe(true)` or
+`Inverse()`. Ordinary Extend streams still reject remote ordering.
+A LimitFilter cookie belongs to its original cache channel. It is separate
+from a transfer cookie. Restart with page zero after losing the binding.
 
 ## Observe changes over Extend
 

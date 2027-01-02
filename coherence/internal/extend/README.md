@@ -92,6 +92,17 @@ destroy and canceled calls after Java confirms storage changes through
 a separate handle. Scripted tests reject malformed results and a channel
 close without a matching destroy acknowledgement.
 
+## Numbered query pages
+
+`TestJavaReadiness` runs [Java RemoteNamedCache](testdata/paging/PageClient.java)
+and the Go pagers against the same cache on each of the four versions below.
+Query 41 sends a LimitFilter (78) at property 1, the keys-only flag at 2
+when needed and the filter cookie at 4. PartialResponse 1000 returns the
+filter at 7 and its cookie at 8. Ordinary binary transfer cookies (6 to 3)
+never enter this exchange. See [paging limits and ordering](../../../docs/query-paging.md#native-extend-pages).
+`TestJavaConnectivity` checks loss of the original binding across graceful
+and abrupt mTLS proxy replacement.
+
 ## Cache readiness
 
 Offer CacheService `[2, 1]` and NamedCache `[13, 10]` (current, minimum) in

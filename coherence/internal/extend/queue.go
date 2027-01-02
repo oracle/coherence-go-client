@@ -196,7 +196,7 @@ func decodeQueueOffer(b []byte) (int64, bool, error) {
 	d.expect(external, queueOfferResult, 1, 0, pofInt64)
 	id := d.number(64)
 	d.expect(1)
-	status := d.topicInt()
+	status := d.boxedInt()
 	d.expect(-1)
 	if d.err != nil || d.Len() != 0 || status < 1 || status > 3 || status == 1 && id == math.MinInt64 {
 		return 0, false, errWire
