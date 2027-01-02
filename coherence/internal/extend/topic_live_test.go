@@ -144,10 +144,10 @@ func TestJavaTopics(t *testing.T) {
 	if remaining != 2 {
 		t.Fatal(remaining)
 	}
-	// Start the Java observer while the publisher is live. On stock
-	// 26.10, opening it during connection-close processing can block
-	// PagedTopicCaches.ensureConnected against disconnected.
-	verify("subscribe", false)
+	// Complete the independent Java group's read and commit before we
+	// start closing connections. On stock 26.10, PagedTopicCaches
+	// initialization can stall against connection-close processing.
+	verify("read", false)
 	check(t, pub.Close(ctx))
 	verifyReassignment(t, ctx, first, other, received)
 	check(t, out.DestroySubscriberGroup(ctx, "transfer"))
