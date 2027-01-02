@@ -24,6 +24,12 @@ func main() {
 	defer closeSession(s)
 	require(s.GetTransport() == coherence.TransportGRPC && s.GetOptions().Format == "json", "changed defaults")
 	require(int(s.GetProtocolVersion()) == must(strconv.Atoi(os.Args[2])), "unexpected cache protocol")
+	// Existing gRPC applications can release the cache and keep the map.
+	m := must(coherence.GetNamedMap[string, string](s, "shared"))
+	c := must(coherence.GetNamedCache[string, string](s, "shared"))
+	require(m != c, "default gRPC merged separate handles")
 	exchange(ctx, s, "java", "default")
+	equal(must(m.Get(ctx, "hello")), "default")
+	m.Release()
 	fmt.Printf("default gRPC JSON cache=%d\n", s.GetProtocolVersion())
 }
