@@ -1,6 +1,6 @@
 # Proposal: filtered continuation and explicit query ordering
 
-Status: a contract proposal for [Go #420](https://github.com/oracle/coherence-go-client/issues/420). No request, capability, token or public client API described as proposed below exists because of this document. Java protocol and service review, an implementation and published interoperability evidence are required before client support can be claimed.
+Historical design for [Go #420](https://github.com/oracle/coherence-go-client/issues/420). The implemented subset is [forward-only ordered gRPC paging](query-paging.md#ordered-grpc-pages) on a dedicated CacheService 3 stream. The broader proposal below is retained for context.
 
 ## Current behavior and the gap
 

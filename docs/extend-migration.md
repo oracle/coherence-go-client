@@ -183,6 +183,11 @@ returns ordered tuple components and a result for each group. Qualify
 JSON-to-POF grouping on the deployed service. For explicit partition queries
 use `filters.InPartitions` with the actual service partition count.
 
+For a forward traversal in server order on a qualified CacheService 3
+deployment, use [NewOrderedPages](query-paging.md#ordered-grpc-pages).
+Each cursor uses a dedicated gRPC stream. Its continuation expires on
+that stream and cannot be exchanged with an Extend filter cookie.
+
 For random access on a proxy with the sorted-query and LimitFilter fixes,
 use [QueryPager](../coherence/query_pager.go). Each page is a fresh query
 with a zero-based page number. Concurrent changes and ties can shift

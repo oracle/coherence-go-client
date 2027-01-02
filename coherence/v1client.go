@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -363,6 +363,9 @@ func (m *streamManagerV1) processResponse(reqID int64, resp *responseMessage) {
 		cache := m.session.getNamedCacheClient(*cacheName)
 		namedMap := m.session.getNamedMapClient(*cacheName)
 		kind := resp.namedCacheResponse.Type
+		if kind == pb1.ResponseType_Truncated {
+			invalidatePages(cache, namedMap)
+		}
 		var event *pb1.MapEventMessage
 		if kind == pb1.ResponseType_MapEvent {
 			var err error

@@ -6,6 +6,7 @@ Choose the operation from the desired navigation behavior.
 | --- | --- | --- |
 | Visit the whole cache | Unfiltered key, entry or value iteration | Opaque page cookie for that traversal |
 | Consume filtered rows in bounded batches | `StreamEntryPages` and the key and value variants | One query stream, split by the client |
+| Continue in global order between gRPC requests | [NewOrderedPages](#ordered-grpc-pages) | A forward cursor on a dedicated CacheService 3 stream |
 | Jump to page N, go forward or back | `NewEntryPager`, `NewKeyPager`, `NewValuePager` | Frozen query, page number and end state, plus a cache binding and filter cookie on Extend |
 
 For a single filtered traversal, prefer the stream. Treat a terminal error as
@@ -14,6 +15,80 @@ requires a proxy with the [sorted query](https://github.com/oracle/coherence/iss
 and [LimitFilter](https://github.com/oracle/coherence/issues/248) fixes. The
 Go integration test checks the helper and the verified Netty implementation
 before exercising those calls. Check the actual deployment on every route.
+
+## Ordered gRPC pages
+
+Use `NewOrderedPages` when you need to stop between requests and continue
+in server order. The server remembers the last rank and key, so deleting
+the last row of one page does not remove the starting point for the next.
+Each fetch examines current data. Changing a rank can move a row across
+that boundary and cause a skip or repeat. Traversal is forward only and
+weakly consistent.
+
+For example, given a `NamedMap[string, int32]` called `totals`, read the
+highest positive totals first.
+
+```go
+pages, err := coherence.NewOrderedPages(totals,
+    filters.Greater(extractors.Identity[int32](), int32(0)),
+    coherence.OrderedPageOptions{
+        Target: coherence.OrderByValue, Descending: true, PageSize: 50,
+    })
+if err != nil {
+    return err
+}
+defer pages.Close(ctx)
+for {
+    rows, err := pages.Next(ctx)
+    if err != nil {
+        return err
+    }
+    if len(rows) == 0 {
+        break
+    }
+    for _, row := range rows {
+        fmt.Println(row.Key, *row.Value)
+    }
+}
+```
+
+* All three targets return entries. A stored null has a nil value pointer.
+  `OrderByKey` and `OrderByValue` default to natural Java ordering, with
+  nulls first ascending. Supply one optional `coherence.OrderBy` comparator.
+  `OrderByEntry` requires a comparator. For example,
+  `coherence.OrderBy(extractors.By(extractors.Identity[string]()))`
+  uses Java entry comparison on string values. The server breaks equal
+  ranks by ascending storage binary key even in descending order.
+  The order of decoded keys may differ.
+* The constructor freezes the controls. The encoded definition must fit
+  64 KiB. Set `PageSize` to 1–1,000. `ByteLimit` bounds the encoded page
+  including metadata from 256 bytes to 1 MiB (default 1 MiB). A short
+  page can have a successor. One row too large to fit fails the fetch.
+  `Timeout` bounds each server selection in whole milliseconds from 1 ms
+  to 30 s (default 10 s). The caller's context or session request timeout
+  bounds each call.
+* The first `Next` opens a dedicated gRPC v1 stream, negotiates CacheService
+  3 and ensures the cache on that stream. Go checks each page and its matching
+  completion before returning rows. One fetch can be active at a time.
+  `Replay(ctx)` explicitly asks the same server stream for the last nonfinal
+  page and checks the exact encoded response. A subsequent fetch replaces
+  that replay window. Replay does not extend the server's 120-second lifetime.
+* Exhaustion releases the server query. Call `Close` when stopping early.
+  An active close cancels the RPC. A failed or canceled fetch, a connection
+  gap, cache release, destruction or observed truncation ends the cursor.
+  A successful local truncate invalidates it even before the notification.
+  Start a fresh query explicitly if needed. Go never resumes on a new connection.
+
+Verify the serving proxy and **every storage owner**. The
+[Java #265 snapshots](https://github.com/oracle/coherence/issues/265#issuecomment-8291907999)
+are CE 26.1 build 76, CE 26.10 build 81 and main build 102. These are
+development builds. Check the actual deployment before using this API.
+gRPC v0, native Extend and older negotiations return
+`coherence.ErrUnsupportedOperation` via `errors.Is`. A capable proxy can
+still refuse a fetch. Earlier builds can mask the reason under safe error
+disclosure. [Java #280](https://github.com/oracle/coherence/issues/280#issuecomment-8298433954)
+preserves the two owner refusal messages. Handle the failure independently
+of the text. No capability guard or fallback query is implied.
 
 ## Native Extend pages
 
@@ -83,7 +158,7 @@ role.
   returning a modified filter. See the [messages](../proto/messages.pb.go)
   and [RPC definitions](../proto/services_grpc.pb.go).
 * On v1, `PageOfEntries` and `PageOfKeys` use a cookie for unfiltered
-  iteration. Filtered queries use [QueryRequest](../proto/v1/cache_service_messages_v1.pb.go)
+  iteration. Ordinary filtered queries use [QueryRequest](../proto/v1/cache_service_messages_v1.pb.go)
   with filter and optional comparator. Neither the result rows nor the
   matching terminal response return anchors or a filter cookie.
 
@@ -102,7 +177,7 @@ and ordering or use a service providing an explicit snapshot contract.
 
 ## What the comparator compares
 
-On gRPC use `OrderBy` on entry or value queries to order by values, including
+For gRPC streams and numbered pagers, use `OrderBy` on entry or value queries to order by values, including
 properties extracted from the value. Key pages have no comparator. A key
 predicate restricts membership and does not define sort order.
 
@@ -115,9 +190,8 @@ call `cache.entrySet(filter, comparator)`. QueryMap specifies a value
 comparator. EntryComparator casts its arguments to Map.Entry even in
 value mode. Feeding it into a value-comparator slot is unsafe.
 
-Entry-aware ordering needs a server contract that explicitly targets keys
-or entries. Anchored navigation needs a response carrying the updated filter
-state, defined tie handling and a rule for invalid or expired state. Inferring
+Use the separate [ordered gRPC pages](#ordered-grpc-pages) contract for
+entry-aware ordering and forward continuation. Inferring
 anchors from the last value loses information for ties. Sorting each page
 locally would not order the complete result.
 

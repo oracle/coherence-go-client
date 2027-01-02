@@ -22,7 +22,7 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
-// QueryOrder specifies the server comparator for StreamEntries or StreamValues.
+// QueryOrder specifies the server comparator for streams and ordered pages.
 type QueryOrder struct{ comparator any }
 
 // OrderBy asks the server to order a query using the supplied comparator.
@@ -156,18 +156,13 @@ func filteredQuery[K comparable, V, R any](ctx context.Context, bc *baseClient[K
 	return filteredQueryFrames(ctx, bc, kind, predicate, comparator, row, nil)
 }
 
-// admit runs on the producer before decoding each accepted value. An error
-// terminates just this request. The buffers are valid only during the call.
-func filteredQueryFrames[K comparable, V, R any](ctx context.Context, bc *baseClient[K, V], kind pb1.NamedCacheRequestType, predicate filters.Filter, comparator any, row func(*K, *V, error) R, admit func([]byte, []byte) error) <-chan R {
-	if err := context.Cause(ctx); err != nil {
-		return failedStream(row(nil, nil, err))
-	}
+func (bc *baseClient[K, V]) freezeQueryFilter(predicate filters.Filter) ([]byte, *bulkRows[K], bool, error) {
 	if predicate == nil {
 		predicate = filters.Always()
 	}
 	partitionScoped, err := filters.QueryScope(predicate)
 	if err != nil {
-		return failedStream(row(nil, nil, err))
+		return nil, nil, false, err
 	}
 	// POF records exact typed key frames while encoding. JSON derives the
 	// selection from final bytes, including custom filter encoders. Neither
@@ -181,13 +176,26 @@ func filteredQueryFrames[K comparable, V, R any](ctx context.Context, bc *baseCl
 	}
 	filter, scope, err := bc.session.encodeQueryControl(predicate)
 	if err != nil {
-		return failedStream(row(nil, nil, err))
+		return nil, nil, false, err
 	}
 	if bc.format != "pof" {
 		partitionScoped = scope.PartitionScoped
 		if scope.Keys != nil {
 			selected = &bulkRows[K]{keys: bc.keySerializer, ids: encodedKeySet(scope.Keys), explicit: true}
 		}
+	}
+	return filter, selected, partitionScoped, nil
+}
+
+// admit runs on the producer before decoding each accepted value. An error
+// terminates just this request. The buffers are valid only during the call.
+func filteredQueryFrames[K comparable, V, R any](ctx context.Context, bc *baseClient[K, V], kind pb1.NamedCacheRequestType, predicate filters.Filter, comparator any, row func(*K, *V, error) R, admit func([]byte, []byte) error) <-chan R {
+	if err := context.Cause(ctx); err != nil {
+		return failedStream(row(nil, nil, err))
+	}
+	filter, selected, partitionScoped, err := bc.freezeQueryFilter(predicate)
+	if err != nil {
+		return failedStream(row(nil, nil, err))
 	}
 	var order []byte
 	if comparator != nil {

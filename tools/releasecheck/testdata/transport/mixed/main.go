@@ -87,6 +87,21 @@ func main() {
 	require(info.ProtocolVersion == expected && (expected == 0 && info.ServerVersion == "" || expected == 1 && info.ServerVersion == "26.10"), "unexpected server metadata: "+info.ServerVersion)
 	fmt.Printf("coexistence gRPC JSON/POF cache=%d Extend POF protocols=3/2/13\n", expected)
 
+	// Stock CE 26.10 can negotiate only CacheService 2. Refusal must
+	// leave the ordinary session usable on every provider and format.
+	for _, session := range []*coherence.Session{j, g, x} {
+		m := must(coherence.GetNamedCache[string, string](session, "shared"))
+		q, err := coherence.NewOrderedPages(m, nil, coherence.OrderedPageOptions{Target: coherence.OrderByKey, PageSize: 1})
+		if session.GetProtocolVersion() == 1 {
+			check(err)
+			_, err = q.Next(ctx)
+			check(q.Close(ctx))
+		}
+		require(errors.Is(err, coherence.ErrUnsupportedOperation), "expected ordered page refusal")
+		equal(must(m.Get(ctx, "hello")), "native")
+		m.Release()
+	}
+	fmt.Println("ordered page refusal and ordinary cache reuse verified")
 	exchange(ctx, j, "native", "json")
 	closeSession(j)
 	exchange(ctx, g, "json", "grpc")
