@@ -153,7 +153,9 @@ func (s *Session) GetTransport() Transport {
 // cannot establish storage readiness, eligibility for a specific TTL or
 // the availability of optional server features. MessagingVersion is the
 // Extend connection protocol. NamedCacheVersion is also Extend-specific.
-// On Extend, version 11 supports the cache IsReady request. Its result can change.
+// Extend supports cache IsReady from NamedCache 11. Its result can change.
+// [WithExtendTrace] requires NamedCache 12 for cache operations and
+// CacheService 2 for service requests. These versions negotiate independently.
 type SessionCapabilities struct {
 	Transport           Transport
 	CacheServiceVersion int32

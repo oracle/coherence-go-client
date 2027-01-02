@@ -145,7 +145,7 @@ timeouts are rejected.
 `session.GetTransport()` identifies the selected adapter.
 `session.Capabilities()` returns a value snapshot of protocol versions and
 client operations. A connected Extend cache uses Messaging 3,
-CacheService 1 and NamedCache 10 or 11. A gRPC session reports its ordinary
+CacheService 1 or 2 and NamedCache 10 through 12. A gRPC session reports its ordinary
 cache protocol version and leaves the Extend-specific versions zero.
 These numbers belong to different protocols. They cannot establish
 storage-owner eligibility or deployment-specific fixes. The gRPC diagnostic
@@ -159,7 +159,7 @@ storage-owner eligibility or deployment-specific fixes. The gRPC diagnostic
 | `Put`, `PutWithExpiry`, `Remove` | Return the previous value from the same request. |
 | `Size`, `IsEmpty`, `Clear`, `ContainsEntry`, `ContainsValue` | Supported. Clear preserves the cache. |
 | `GetAll`, `PutAll`, `PutAllWithExpiry` | Bulk access with serialized key validation. |
-| [Read and write bundlers](#bundling-concurrent-calls) | Concurrent reads share GetAll. Writes return confirmation only. Nonzero bundled expiry requires NamedCache 11 and processor 493. |
+| [Read and write bundlers](#bundling-concurrent-calls) | Concurrent reads share GetAll. Writes return confirmation only. Nonzero bundled expiry requires NamedCache 11 or later and processor 493. |
 | `PutIfAbsent`, `PutIfAbsentWithExpiry`, `Replace`, `ReplaceMapping`, `RemoveMapping` | Server-side, single-entry operations. |
 | Typed processors, one-shot aggregators, indexes and queries | Supported within the POF and traversal limits below. |
 | `Release` | Retires every alias and emits a local release event. Reacquisition leaves stored data intact. A stale release cannot retire a replacement. |
@@ -169,7 +169,7 @@ storage-owner eligibility or deployment-specific fixes. The gRPC diagnostic
 | `Truncate`, `Destroy` | Truncate clears data without individual deletes. Destroy deactivates the cache across the cluster. |
 | [Topics](#native-extend-topics) | Opt in with `WithPOFMessaging()`. Requires the separate TopicService 1 and NamedTopic 1 protocols. |
 | [FIFO queues and deques](#native-extend-queues) | Requires POF messaging and a verified, Java-provisioned simple queue for each name. |
-| Cache and map `IsReady` | NamedCache 11 checks storage readiness. Version 10 returns `ErrUnsupportedOperation`. |
+| Cache and map `IsReady` | NamedCache 11 or later checks storage readiness. Version 10 returns `ErrUnsupportedOperation`. |
 | Other remote operations | Unsupported, including continuous aggregation (v13) and paged queues. |
 
 For a typed value, `Lookup` returns `nil, false, nil` for absence,
@@ -184,13 +184,12 @@ returns a stream error on both providers. Use the typed package functions instea
 
 ### Cache readiness
 
-Extend previously offered only NamedCache 10. It now offers versions 10
-through 11 and negotiates again on each new proxy connection. Use
+Extend negotiates the versions again on each new proxy connection. Use
 `session.Capabilities().NamedCacheVersion` for diagnostics. A retained
 handle can move to a different version after reconnect, so check the
 result of each `IsReady(ctx)` call.
 
-* On version 11, `true, nil` means the cache is ready at the time of the
+* On version 11 or later, `true, nil` means the cache is ready at the time of the
   request. A service with no storage members can return `false, nil`.
 * On version 10, `errors.Is(err, coherence.ErrUnsupportedOperation)` reports
   that the client cannot ask the proxy. Ordinary cache operations remain
@@ -200,6 +199,46 @@ result of each `IsReady(ctx)` call.
 
 The gRPC default and its readiness behavior are unchanged. Queue readiness
 is a separate operation.
+
+### Propagate a trace to Java
+
+Use `coherence.WithExtendTrace` to pass a [W3C Trace Context](https://www.w3.org/TR/trace-context/)
+parent from your tracing library. For example, after injecting the current
+span into an HTTP header carrier, pass just the two tracing headers.
+
+```go
+traced, err := coherence.WithExtendTrace(ctx, headers.Get("traceparent"), headers.Get("tracestate"))
+if err != nil {
+    return err
+}
+value, err := counts.Get(traced, "orders")
+```
+
+Pass a version `00` parent and optional state (up to 32 members and 512
+bytes). A malformed parent, a state without a parent or an invalid state
+returns an error. Two empty strings clear an inherited trace. The adapter
+never forwards baggage or arbitrary headers. A normal context sends no
+trace properties. An instrumented server may still start its own trace.
+
+CacheService 2 carries the parent on ensure and destroy requests.
+NamedCache 12 carries it on individual operations, including listener
+changes and each query fragment. The session checks each negotiated
+version independently, including after reconnect. Older factories omit
+the field and continue processing the request. Acquiring a cache with
+`GetNamedCache` takes no caller context, so its initial ensure is untraced.
+A caller with an explicit Extend trace uses a separate request in a read
+or write bundler to keep other callers' work out of its trace.
+
+Inside an entry listener, `parent, state, ok := coherence.ExtendEventTrace(event)`
+returns the remote context carried by that event. When `ok` is true,
+extract it as a remote parent in your tracing library to start a child
+span. An event with missing or invalid metadata has no parent. It never
+inherits the registration's context or a previous callback's context.
+
+This is propagation only. The Go client creates no spans and installs no
+exporter. gRPC, Topics and NameService requests do not use these headers.
+[gRPC measurements](rpc-metrics.md) count RPCs or streams. A single
+stream can serve many cache operations.
 
 ## Native Extend cache operations
 
@@ -287,7 +326,7 @@ methods if you need previous values.
 | Extend operation | Required deployment and result |
 | --- | --- |
 | Put with zero expiry | PutAll (7) with the service default and one acknowledgment for the batch. |
-| Put with positive expiry or `ExpiryNever` | Keyed InvokeAll (54) with POF processor 493 on the proxy and storage members. NamedCache 10 returns `ErrUnsupportedOperation` before dispatch. Verify processor availability separately on NamedCache 11. |
+| Put with positive expiry or `ExpiryNever` | Keyed InvokeAll (54) with POF processor 493 on the proxy and storage members. NamedCache 10 returns `ErrUnsupportedOperation` before dispatch. Verify processor availability separately on NamedCache 11 or later. |
 | Remove | Keyed InvokeAll with a composite processor. A complete result is required for each key, including absent keys. |
 
 Cancellation before dispatch drops the caller's write. Once the worker
@@ -352,7 +391,7 @@ each view. They use the session's discovery, identity and TLS settings.
 Registration waits for a matching acknowledgement. Removing one owner keeps
 other owners of that selector active. The last removal waits for the
 unsubscribe acknowledgement. Already queued callbacks can still run.
-User callbacks run on a worker. Neither version has a per-request flag for
+User callbacks run on a worker. These versions have no per-request flag for
 `SetSynchronous`.
 
 * [Priming](listener-priming.md) uses a short-lived additional connection per
@@ -361,7 +400,7 @@ User callbacks run on a worker. Neither version has a per-request flag for
   the requesting owner. Recovery primes the remaining owners. Changes can race
   the initial value across connections. A priming request requires protocol 6,
   its explicit event flag requires 7 and expiry metadata requires 9. The Go
-  adapter negotiates 10 or 11. Transformed values reach only matching filter IDs.
+  adapter negotiates versions 10 through 12. Transformed values reach only matching filter IDs.
 * Near-cache hits can lag a remote write until the notification arrives.
   A detected listener gap revokes pending fills and clears resident entries.
   Reads can bypass the front until every active subscription is acknowledged

@@ -1,0 +1,10 @@
+07b12d0c436f71f70e3fdedd7b91620e8efb3b3202ca3a6309a297d1ed28e087  opentelemetry-api-1.69.1.jar
+bed82fa9aa70db42e8280c3c03e074df0a5de750b7e95110bc82d4f8d418ed77  opentelemetry-common-1.69.1.jar
+2d4e93b221bc6d01ca92bbc33369668e4f1c240eb3c8fc91cb1016af35aa17bb  opentelemetry-context-1.69.1.jar
+06f5498daf68a7eb03f04c72aac61601285fe8e46e5f3c7f43623872a407ed9e  opentelemetry-sdk-1.69.1.jar
+cdc6882990d1b8d16bec16915468397dea50f91c43e1462feeab8410efc92d50  opentelemetry-sdk-common-1.69.1.jar
+bc4ec2554dece869b2f15e7dfec7ec3130314686519a78ad4fb828d936fc558c  opentelemetry-sdk-extension-autoconfigure-1.69.1.jar
+97443550e2ae6b1ae95f7d6ff9f193f58483468f1c748b5b8413db95161e0285  opentelemetry-sdk-extension-autoconfigure-spi-1.69.1.jar
+1adb147bd83bba9b15ff5dba8747b981a2afa2e2c31e7c47afe25cfc1652077e  opentelemetry-sdk-logs-1.69.1.jar
+5f5568388fad080e9fd69245e4d8c9c7cd3f54385d024a462ab3b06d5be8543f  opentelemetry-sdk-metrics-1.69.1.jar
+e755af8761e62ca5ae459bcfb2822f2e851eefc20ea0c13c8abed67bf8b219c1  opentelemetry-sdk-trace-1.69.1.jar

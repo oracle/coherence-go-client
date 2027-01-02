@@ -40,7 +40,7 @@ func (bc *baseClient[K, V]) receiveExtend(e extend.Event) {
 		bc.extendSource.retireDestroyed()
 	default:
 		event := &mapEvent[K, V]{
-			source: bc.extendSource, eventType: listenerEventType(e.ID, e.Priming, e.Synthetic),
+			trace: e.Trace, source: bc.extendSource, eventType: listenerEventType(e.ID, e.Priming, e.Synthetic),
 			transformed: e.Transformed, hasExpiry: true, isExpired: e.Expired,
 			isPriming: e.Priming, isSynthetic: e.Synthetic,
 			keyBytes: &e.Key, newValueBytes: &e.New, oldValueBytes: &e.Old,

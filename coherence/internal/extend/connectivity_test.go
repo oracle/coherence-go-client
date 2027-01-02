@@ -172,7 +172,7 @@ func TestJavaConnectivity(t *testing.T) {
 	assertRoute := func(s *coherence.Session, endpoint int, generation uint64) {
 		t.Helper()
 		got := s.Capabilities()
-		if got.ExtendGeneration != generation || got.ExtendEndpoint != address(endpoint) || !got.SingleEntry || got.MessagingVersion != 3 || got.NamedCacheVersion != 11 || got.CacheServiceVersion != 1 {
+		if got.ExtendGeneration != generation || got.ExtendEndpoint != address(endpoint) || !got.SingleEntry || got.MessagingVersion != 3 || got.NamedCacheVersion != 12 || got.CacheServiceVersion != 2 {
 			t.Fatalf("wrong route: %+v", got)
 		}
 		t.Logf("selected proxy %s generation %d", got.ExtendEndpoint, got.ExtendGeneration)

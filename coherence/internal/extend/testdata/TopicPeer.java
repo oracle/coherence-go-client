@@ -8,16 +8,30 @@ package sample;
 
 import com.tangosol.net.CacheFactory;
 import com.tangosol.net.DefaultCacheServer;
+import com.tangosol.net.MemberEvent;
+import com.tangosol.net.MemberListener;
 import com.tangosol.net.topic.NamedTopic;
 import com.tangosol.net.topic.Publisher;
 import com.tangosol.net.topic.Subscriber;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 // Observe the actual stored values independently of the Extend adapter.
 public final class TopicPeer {
+    // This stock single-member fixture delivers one null-member departure
+    // on ProofTopics for each Extend connection close, even for cache peers.
+    private static final Semaphore DEPARTED = new Semaphore(0);
+
+    private static void awaitDepartures(BufferedReader input, String command, int count) throws Exception {
+        if (!command.equals(input.readLine()) || !DEPARTED.tryAcquire(count, 10, TimeUnit.SECONDS)) {
+            throw new AssertionError("Expected " + count + " departures at " + command
+                    + ", observed " + DEPARTED.availablePermits());
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         try {
             var factory = CacheFactory.getConfigurableCacheFactory();
@@ -29,8 +43,22 @@ public final class TopicPeer {
             }
             NamedTopic<Long> output = factory.ensureTopic("from-go");
             output.ensureSubscriberGroup("java");
+            input.getTopicService().addMemberListener(new MemberListener() {
+                public void memberJoined(MemberEvent e) {}
+                public void memberLeaving(MemberEvent e) {}
+                public void memberLeft(MemberEvent e) {
+                    if (e.getMember() == null) {
+                        DEPARTED.release();
+                    }
+                }
+            });
             System.out.println("READY");
             var commands = new BufferedReader(new InputStreamReader(System.in));
+            // No other sockets close during the three from-java subscriptions.
+            for (int i = 0; i < 3; i++) {
+                awaitDepartures(commands, "closed", 1);
+                System.out.println("OK");
+            }
             if (!"read".equals(commands.readLine()) || input.getRemainingMessages("go") != 0
                     || output.getRemainingMessages("java") != 2) {
                 throw new AssertionError("Unexpected durable positions");
@@ -48,7 +76,14 @@ public final class TopicPeer {
                 throw new AssertionError("Java commit did not advance the group");
             }
             System.out.println("OK");
-            if (!"topics".equals(commands.readLine()) || input.getRemainingMessages("go") != 0
+            // Wait for the publisher close before the group changes ownership.
+            awaitDepartures(commands, "closed", 1);
+            System.out.println("OK");
+            // Transfer group (two subscribers and topic), anonymous test
+            // (two topics, subscriber, publisher), held offer (group admin,
+            // subscriber, publisher, relay cache) and both cache sessions.
+            awaitDepartures(commands, "topics", 3 + 4 + 4 + 2);
+            if (input.getRemainingMessages("go") != 0
                     || output.getRemainingMessages("java") != 0) {
                 throw new AssertionError("Durable positions changed during disconnects");
             }

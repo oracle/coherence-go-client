@@ -57,7 +57,7 @@ NameService, recovery and the operation matrix.
    its handles, subscriptions and local state. Release preserves stored
    data. Destroy affects other clients using the same cache.
 4. Check `Session.Capabilities()` on the selected connection. Unsupported
-   operations return errors. On Extend, cache `IsReady` requires NamedCache 11
+   operations return errors. On Extend, cache `IsReady` requires NamedCache 11 or later
    and can return false when the service lacks storage. NamedCache 10 still
    supports ordinary cache operations. Extend has no JSON session, gRPC
    diagnostics, continuous aggregation,
@@ -78,7 +78,7 @@ and the generated model.
 | Application | v1 service enabled | v1 service disabled |
 | --- | --- | --- |
 | [Existing defaults](../tools/releasecheck/testdata/transport/default/main.go) | gRPC JSON, CacheService 1 | gRPC JSON, v0 |
-| [Extend only](../tools/releasecheck/testdata/transport/native/main.go) | POF, Messaging 3 / CacheService 1 / NamedCache 11 | Same Extend profile |
+| [Extend only](../tools/releasecheck/testdata/transport/native/main.go) | POF, Messaging 3 / CacheService 2 / NamedCache 12 | Same Extend profile |
 | [Both in one process](../tools/releasecheck/testdata/transport/mixed/main.go) | Default gRPC JSON, explicit gRPC POF (CacheService 1), Extend POF | Default gRPC JSON, explicit gRPC POF (v0), Extend POF |
 
 The v0 path uses the client's ordinary missing-service negotiation. The

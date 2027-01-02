@@ -17,7 +17,7 @@ import (
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 )
 
-// NamedCacheProtocol 10 and 11. PartialResponse has its own type and continuation
+// NamedCacheProtocol 10 through 12. PartialResponse has its own type and continuation
 // properties. Neither a gRPC page token nor a LimitFilter anchor is valid here.
 const (
 	size              = 1
@@ -190,7 +190,7 @@ func (h *Handle) execute(ctx context.Context, op operation, previous *Session, c
 func (h *Handle) exchangeOperation(ctx context.Context, s *Session, op operation, cookie []byte) (reply, error) {
 	ch := s.caches[h.name].id
 	s.next++
-	m := op.request(ch, s.cacheVersion(), s.next, cookie)
+	m := op.request(ctx, ch, s.cacheVersion(), s.next, cookie)
 	kind := int64(0)
 	if op.traversal != nil {
 		kind = partial
@@ -200,13 +200,14 @@ func (h *Handle) exchangeOperation(ctx context.Context, s *Session, op operation
 	})
 }
 
-func (op operation) request(ch, version, id int64, cookie []byte) message {
+func (op operation) request(ctx context.Context, ch, version, id int64, cookie []byte) message {
 	m := request(ch, op.code, version, id)
 	m = append(m, op.fields...)
 	if cookie != nil {
 		m.ints(3)
 		m.binary(cookie)
 	}
+	m.cacheTrace(ctx, op.code, version)
 	return m
 }
 
@@ -297,7 +298,7 @@ func (op operation) decode(frame []byte, ch, kind, version, id int64) (reply, er
 		}
 		d.expect(pofNull, 8, pofNull)
 	}
-	d.expect(-1)
+	d.endResponse(version, kind)
 	if d.err != nil {
 		return reply{}, d.err
 	}

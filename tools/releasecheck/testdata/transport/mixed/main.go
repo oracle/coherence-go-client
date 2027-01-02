@@ -82,10 +82,10 @@ func main() {
 	require(j.GetTransport() == coherence.TransportGRPC && j.GetOptions().Format == "json" && j.GetProtocolVersion() == expected, "mixed defaults")
 	require(g.GetTransport() == coherence.TransportGRPC && g.GetOptions().Format == "pof" && g.GetProtocolVersion() == expected, "gRPC negotiation")
 	profile := x.Capabilities()
-	require(profile.Transport == coherence.TransportExtend && x.GetProtocolVersion() == -1 && x.GetOptions().Format == "pof" && profile.ExtendEndpoint == extendAddr && profile.MessagingVersion == 3 && profile.CacheServiceVersion == 1 && profile.NamedCacheVersion == 11, "Extend negotiation")
+	require(profile.Transport == coherence.TransportExtend && x.GetProtocolVersion() == -1 && x.GetOptions().Format == "pof" && profile.ExtendEndpoint == extendAddr && profile.MessagingVersion == 3 && profile.CacheServiceVersion == 2 && profile.NamedCacheVersion == 12, "Extend negotiation")
 	info := must(g.GetCacheServiceInfo())
 	require(info.ProtocolVersion == expected && (expected == 0 && info.ServerVersion == "" || expected == 1 && info.ServerVersion == "26.10"), "unexpected server metadata: "+info.ServerVersion)
-	fmt.Printf("coexistence gRPC JSON/POF cache=%d Extend POF protocols=3/1/11\n", expected)
+	fmt.Printf("coexistence gRPC JSON/POF cache=%d Extend POF protocols=3/2/12\n", expected)
 
 	exchange(ctx, j, "native", "json")
 	closeSession(j)

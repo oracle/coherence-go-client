@@ -175,7 +175,7 @@ func testBundleProfile(t *testing.T, ctx context.Context, c coherence.NamedCache
 	if v, ok, e := read.Get(ctx, "ordinary"); e != nil || !ok || v == nil || *v != 56 {
 		t.Fatalf("ordinary: %v %v", v, e)
 	}
-	if v, ok, e := read.Get(ctx, "expiring"); e != nil || ok != (version == 11) || ok && (v == nil || *v != 55) {
+	if v, ok, e := read.Get(ctx, "expiring"); e != nil || ok != (version >= 11) || ok && (v == nil || *v != 55) {
 		t.Fatalf("expiry: %v %v %v", ok, v, e)
 	}
 	check(t, b.Remove(ctx, "ordinary"))

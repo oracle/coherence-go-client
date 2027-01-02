@@ -44,9 +44,11 @@ jobs:
           distribution: zulu
       - name: Exercise native Extend against stock Java POF proxies
         env:
+          EXTEND_OTEL_DIR: ${{ runner.temp }}/go-extend-otel
           EXTEND_COHERENCE_JAR: ${{ runner.temp }}/coherence-26.10.jar
           EXTEND_COHERENCE_V10_JAR: ${{ runner.temp }}/coherence-14.1.1-0-29.jar
           EXTEND_COHERENCE_V11_JAR: ${{ runner.temp }}/coherence-14.1.2-0-10.jar
+          EXTEND_COHERENCE_V12_JAR: ${{ runner.temp }}/coherence-15.1.1-0-6.jar
         run: |
           fetch_coherence() {
             curl --fail --silent --show-error --retry 3 --max-time 60 --proto '=https' \
@@ -56,9 +58,18 @@ jobs:
           }
           fetch_coherence 14.1.1-0-29 "$EXTEND_COHERENCE_V10_JAR" a8fd356687c41e3654edf6b549badbe1e93a6bc4d251d74438a731a71a6efa9a
           fetch_coherence 14.1.2-0-10 "$EXTEND_COHERENCE_V11_JAR" 4353be734cad788209355a5f369e5551d5bbb43ec9d02d731791e0258063b403
+          fetch_coherence 15.1.1-0-6 "$EXTEND_COHERENCE_V12_JAR" a74e7c68e78350076a94713cac6751409fb093e4ea03140fd6b73806260a1fc9
           fetch_coherence 26.10 "$EXTEND_COHERENCE_JAR" 1c973969ab3a469d4aa9d7a4d9a1d6841fb2063ff8766252160f19df6f6fa4cf
+          mkdir -p "$EXTEND_OTEL_DIR"
+          while read -r digest jar; do
+            artifact=${jar%-1.69.1.jar}
+            curl --fail --silent --show-error --retry 3 --max-time 60 --proto '=https' \
+              "https://repo.maven.apache.org/maven2/io/opentelemetry/$artifact/1.69.1/$jar" \
+              --output "$EXTEND_OTEL_DIR/$jar"
+            echo "$digest  $EXTEND_OTEL_DIR/$jar" | sha256sum --check
+          done < coherence/internal/extend/testdata/tracing/jars.sha256
           go test -race -v -count=1 -timeout=4m -run '^TestJavaReadiness$' ./coherence/internal/extend
-          go test -race -v -count=1 -timeout=4m -run '^TestJava(Cache|Connectivity|Topics|Queues)$' ./coherence/internal/extend
+          go test -race -v -count=1 -timeout=4m -run '^TestJava(Cache|Connectivity|Topics|Queues|Tracing)$' ./coherence/internal/extend
       - name: Capture local read latency, allocations and RPC counts
         run: go test -run '^$' -bench '^BenchmarkNearReads$' -benchtime=1000x -benchmem -count=3 ./coherence
 

@@ -67,6 +67,8 @@ func (s *Session) IsClosed() bool {
 	}
 }
 
+func (s *Session) serviceVersion() int64 { return int64(s.profile.Service) }
+
 func (s *Session) cacheVersion() int64 { return int64(s.profile.NamedCache) }
 
 type Cache struct {
@@ -103,7 +105,7 @@ func (s *Session) open(ctx context.Context, cfg Config, redirected bool) error {
 	if err != nil {
 		return fmt.Errorf("open connection: %w", err)
 	}
-	if cfg.topics && open.cacheVersion != 0 {
+	if cfg.topics && (open.cacheVersion != 0 || open.serviceVersion != 0) {
 		return fmt.Errorf("unexpected cache negotiation on topic connection: %w", errWire)
 	}
 	s.next++
@@ -129,7 +131,10 @@ func (s *Session) open(ctx context.Context, cfg Config, redirected bool) error {
 		return fmt.Errorf("open %s: %w", protocol, err)
 	}
 	if !s.ns && !cfg.topics {
-		s.profile.Messaging, s.profile.Service = messaging, service
+		s.profile.Messaging, s.profile.Service = messaging, serviceCurrent
+		if open.serviceVersion != 0 {
+			s.profile.Service = open.serviceVersion
+		}
 		s.profile.NamedCache = namedCacheCurrent
 		if open.cacheVersion != 0 {
 			s.profile.NamedCache = open.cacheVersion
@@ -266,11 +271,12 @@ func (s *Session) Ensure(ctx context.Context, name string) (*Cache, error) {
 		return c, nil
 	}
 	s.next++
-	m := request(s.serviceID, ensureCache, service, s.next)
+	m := request(s.serviceID, ensureCache, s.serviceVersion(), s.next)
 	if err := m.field(1, name); err != nil {
 		return nil, err
 	}
-	r, err := s.exchange(ctx, m, s.serviceID, 0, service, nil, false)
+	m.serviceTrace(ctx, s.serviceVersion())
+	r, err := s.exchange(ctx, m, s.serviceID, 0, s.serviceVersion(), nil, false)
 	if err != nil {
 		return nil, err
 	}
@@ -399,5 +405,6 @@ func (c *Cache) callTTL(ctx context.Context, op int64, k, v []byte, ttl int64) (
 			m.ints(2, pofTrue) // Remove.ReturnRequired
 		}
 	}
+	m.cacheTrace(ctx, op, s.cacheVersion())
 	return s.exchange(ctx, m, c.id, 0, s.cacheVersion(), expected, op != getAll)
 }
