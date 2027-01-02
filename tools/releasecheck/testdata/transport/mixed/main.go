@@ -82,10 +82,10 @@ func main() {
 	require(j.GetTransport() == coherence.TransportGRPC && j.GetOptions().Format == "json" && j.GetProtocolVersion() == expected, "mixed defaults")
 	require(g.GetTransport() == coherence.TransportGRPC && g.GetOptions().Format == "pof" && g.GetProtocolVersion() == expected, "gRPC negotiation")
 	profile := x.Capabilities()
-	require(profile.Transport == coherence.TransportExtend && x.GetProtocolVersion() == -1 && x.GetOptions().Format == "pof" && profile.ExtendEndpoint == extendAddr && profile.MessagingVersion == 3 && profile.CacheServiceVersion == 2 && profile.NamedCacheVersion == 12, "Extend negotiation")
+	require(profile.Transport == coherence.TransportExtend && x.GetProtocolVersion() == -1 && x.GetOptions().Format == "pof" && profile.ExtendEndpoint == extendAddr && profile.MessagingVersion == 3 && profile.CacheServiceVersion == 2 && profile.NamedCacheVersion == 13, "Extend negotiation")
 	info := must(g.GetCacheServiceInfo())
 	require(info.ProtocolVersion == expected && (expected == 0 && info.ServerVersion == "" || expected == 1 && info.ServerVersion == "26.10"), "unexpected server metadata: "+info.ServerVersion)
-	fmt.Printf("coexistence gRPC JSON/POF cache=%d Extend POF protocols=3/2/12\n", expected)
+	fmt.Printf("coexistence gRPC JSON/POF cache=%d Extend POF protocols=3/2/13\n", expected)
 
 	exchange(ctx, j, "native", "json")
 	closeSession(j)
@@ -100,6 +100,7 @@ func main() {
 	observe(ctx, "from-extend", x, g)
 	observe(ctx, "from-grpc", g, x)
 	checkProfile(ctx, x, extendAddr)
+	maintained(ctx, x, g, expected)
 	for _, bundled := range []bool{false, true} {
 		lostReply(ctx, open, coherence.TransportGRPC, grpcAddr, x, bundled)
 		lostReply(ctx, open, coherence.TransportExtend, extendAddr, g, bundled)
@@ -115,6 +116,64 @@ func main() {
 	closeSession(g)
 	equal(must(peer.Get(ctx, "hello")), "mixed")
 	fmt.Println("independent close in both directions verified")
+}
+
+// Both providers use the same POF definitions. The ordinary gRPC cache
+// keeps its negotiated version even when an operation uses a v2 subchannel.
+func maintained(ctx context.Context, x, g *coherence.Session, version int32) {
+	const wide int64 = 9007199254740993
+	a := must(coherence.GetNamedMap[string, int64](x, "maintained"))
+	b := must(coherence.GetNamedCache[string, int64](g, "maintained"))
+	defer b.Release()
+	id := extractors.Identity[int64]()
+	positive := filters.Greater(id, int64(0))
+	count := must(coherence.NewContinuousAggregation(a, positive, aggregators.Count()))
+	sum := must(coherence.NewContinuousAggregation(a, positive, aggregators.LongSum(id)))
+	must(b.Put(ctx, "wide", wide))
+	check(count.Register(ctx))
+	peerCount, err := coherence.NewContinuousAggregation(b, positive, aggregators.Count())
+	if version == 0 {
+		require(errors.Is(err, coherence.ErrContinuousAggregationUnsupported), "v0 continuous negotiation")
+		equal(must(count.Query(ctx)), int64(1))
+		check(count.Remove(ctx))
+		equal(must(b.Get(ctx, "wide")), wide)
+		a.Release()
+		fmt.Println("v0 refused maintained aggregation and native definition remained usable")
+		return
+	}
+	check(err)
+	peerSum := must(coherence.NewContinuousAggregation(b, positive, aggregators.LongSum(id)))
+	equal(must(peerCount.Query(ctx)), int64(1))
+	check(peerSum.Register(ctx))
+	equal(must(sum.Query(ctx)), wide)
+	check(peerCount.Register(ctx)) // identical registration is shared
+	must(a.Put(ctx, "second", int64(17)))
+	equal(must(peerSum.Query(ctx)), wide+17)
+	must(b.Put(ctx, "wide", int64(-1)))
+	equal(must(sum.Query(ctx)), int64(17))
+	equal(must(count.Query(ctx)), int64(1))
+	all := must(coherence.NewContinuousAggregation(b, filters.Always(), aggregators.Count()))
+	_, err = all.Query(ctx)
+	require(err != nil, "mismatched filter selected positive count")
+	check(all.Register(ctx))
+	equal(must(all.Query(ctx)), int64(2))
+	check(peerCount.Remove(ctx))
+	_, err = count.Query(ctx)
+	require(err != nil, "native query after gRPC removal")
+	equal(must(all.Query(ctx)), int64(2))
+	equal(must(sum.Query(ctx)), int64(17))
+	check(sum.Remove(ctx))
+	_, err = peerSum.Query(ctx)
+	require(err != nil, "gRPC query after native removal")
+	check(sum.Register(ctx))
+	a.Release()
+	_, err = sum.Query(ctx)
+	require(errors.Is(err, coherence.ErrReleased), "released definition")
+	equal(must(peerSum.Query(ctx)), int64(17))
+	check(peerSum.Remove(ctx))
+	check(all.Remove(ctx))
+	require(g.GetProtocolVersion() == version, "changed ordinary gRPC protocol")
+	fmt.Println("shared v13 and gRPC v2 count and long sum verified in both directions")
 }
 
 func ownership(ctx context.Context, s, peer *coherence.Session, registry *pof.Registry) {

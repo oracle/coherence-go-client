@@ -60,7 +60,7 @@ NameService, recovery and the operation matrix.
    operations return errors. On Extend, cache `IsReady` requires NamedCache 11 or later
    and can return false when the service lacks storage. NamedCache 10 still
    supports ordinary cache operations. Extend has no JSON session, gRPC
-   diagnostics, continuous aggregation,
+   diagnostics,
    paged queue, remote lock or invocation API. Neither provider automatically
    retries an uncertain mutation on the other. Reconcile before retrying.
    A reconnect does not imply durable event replay or a query snapshot.
@@ -78,12 +78,16 @@ and the generated model.
 | Application | v1 service enabled | v1 service disabled |
 | --- | --- | --- |
 | [Existing defaults](../tools/releasecheck/testdata/transport/default/main.go) | gRPC JSON, CacheService 1 | gRPC JSON, v0 |
-| [Extend only](../tools/releasecheck/testdata/transport/native/main.go) | POF, Messaging 3 / CacheService 2 / NamedCache 12 | Same Extend profile |
+| [Extend only](../tools/releasecheck/testdata/transport/native/main.go) | POF, Messaging 3 / CacheService 2 / NamedCache 13 | Same Extend profile |
 | [Both in one process](../tools/releasecheck/testdata/transport/mixed/main.go) | Default gRPC JSON, explicit gRPC POF (CacheService 1), Extend POF | Default gRPC JSON, explicit gRPC POF (v0), Extend POF |
 
 The v0 path uses the client's ordinary missing-service negotiation. The
-ordinary gRPC cache session requests version 1. The separately negotiated
-maintained aggregation service is outside this test.
+ordinary gRPC cache session requests version 1. With the v1 service enabled,
+the mixed consumer registers filtered count over Extend and long sum over
+a separate gRPC CacheService 2 subchannel. It reads and removes each through
+the other provider, checks an unrelated definition, and verifies that local
+release preserves a shared registration. With v1 disabled, gRPC v0 refuses
+the operation and the native registration stays usable.
 
 Each run passes a shared string from Java through the three installed
 binaries. The mixed application edits a Java parcel via Extend and gRPC

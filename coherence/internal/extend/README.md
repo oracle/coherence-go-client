@@ -9,7 +9,7 @@ The Go client's gRPC defaults are unchanged.
 ## Scope
 
 * Connect by direct TCP or scoped NameService v1. For caches offer only Messaging 3,
-  CacheService 1–2 and NamedCache 10–12. Channel zero can reply with the Java
+  CacheService 1–2 and NamedCache 10–13. Channel zero can reply with the Java
   pre-negotiation factory version 4. Open CacheService on channel zero,
   ensure the cache on the service channel, and confirm the returned
   NamedCache channel ID before using it.
@@ -71,7 +71,7 @@ These are scripted controls. The CE 26.10 test uses the simple subscriber.
 
 [Go #461](https://github.com/oracle/coherence-go-client/issues/461) exercises
 [verified FIFO queues and deques](../../../docs/session-transport.md#native-extend-queues)
-on NamedCache 10 through 12. [QueuePeer.java](testdata/QueuePeer.java) provisions the
+on NamedCache 10 through 13. [QueuePeer.java](testdata/QueuePeer.java) provisions the
 stock simple queue index. It verifies Java reads of Go writes, including
 signed IDs, associated partition, a UTF-8 name and integers above 2^53.
 Go reads Java writes in both directions. Acquisition requires a false
@@ -94,11 +94,11 @@ close without a matching destroy acknowledgement.
 
 ## Cache readiness
 
-Offer CacheService `[2, 1]` and NamedCache `[12, 10]` (current, minimum) in
+Offer CacheService `[2, 1]` and NamedCache `[13, 10]` (current, minimum) in
 OpenConnection property 3.
 The Java peer lists only downgrades in property 6 of its response. A
 missing entry selects the offered maximum. Each new connection has its own selection,
-including a connection to a redirected endpoint. NamedCache 11 and 12 can send
+including a connection to a redirected endpoint. NamedCache 11 or later can send
 ReadyRequest (61).
 
 Set these environment variables to stock CE core JAR paths, then run
@@ -110,12 +110,35 @@ from the repository root. Each case skips without its corresponding JAR.
 | `EXTEND_COHERENCE_V10_JAR` | 14.1.1-0-29 | 10, readiness unsupported, read and write succeed |
 | `EXTEND_COHERENCE_V11_JAR` | 14.1.2-0-10 | 11, true with storage and false without storage |
 | `EXTEND_COHERENCE_V12_JAR` | 15.1.1-0-6 | 12, true with storage and false without storage |
-| `EXTEND_COHERENCE_JAR` | 26.10 | 12, same results on a newer peer |
+| `EXTEND_COHERENCE_JAR` | 26.10 | 13, readiness and maintained aggregates |
 
 [ReadyPeer.java](testdata/ReadyPeer.java) checks the storage-disabled
 service has no owners and reads back the Go write. The scripted tests
 also cover redirects, invalid replies, and a retained handle moving from
 11 to 10 and back with reused channel IDs.
+
+## Continuous aggregation
+
+Request 62 extends AggregateFilterRequest. Properties 1 and 2 hold the
+filter and aggregator, 3 is the optional W3C trace map and 4 is the Int32
+operation (register 1, remove 2, query 3). Register and remove require a
+null acknowledgement. Query returns an application Binary, even for a null sum.
+
+Like the [.NET typed adapter](https://github.com/oracle/coherence-dotnet-extend-client/blob/e0f6ed22667acda1f5a7dfd1075abea416813c6a/src/Coherence.Client.Extend/ExtendCache.cs#L138-L171),
+Go supports count and long sum. Its [Go API](../../../docs/session-transport.md#maintain-an-aggregate)
+also accepts an explicit predicate and extractor. Equivalent definitions
+share a registration. Ownership is an application convention.
+
+With the four JARs above, run
+`go test -race -v -count=1 -run '^TestJava(Readiness|ContinuousOwners)$' ./coherence/internal/extend`.
+The first test checks older channels and filter transitions.
+The second runs a storage-disabled 26.10 proxy with one 15.1.1-0-6 or
+26.10 storage member. [OwnerPeer](testdata/continuous/OwnerPeer.java)
+checks primary ownership and advertised compatibility before and after the
+operations. Both caches are ready. Only the current owner accepts registration.
+An independent session checks the effect of register and remove before
+canceling the caller behind a held reply. The installed consumer checks
+cross-provider sharing on one POF service separately.
 
 ## Trace propagation
 

@@ -195,8 +195,9 @@ equal-ranked rows during sorting. The client cannot recover a row that
 never arrived. See [server ordering](https://github.com/oracle/coherence/issues/228)
 and [LimitFilter paging](https://github.com/oracle/coherence/issues/248).
 
-A continuous aggregate needs both CacheService protocol 2 and support on
-**every storage owner**. The gRPC v1 service name alone says nothing about
+A [maintained aggregate](session-transport.md#maintain-an-aggregate) needs
+gRPC CacheService 2 or Extend NamedCache 13 and support on **every storage
+owner**. Count and long sum are available across both POF providers. The gRPC v1 service name alone says nothing about
 these capabilities. The ordinary cache session keeps its protocol.
 Treat a service rejection as an error even after successful negotiation.
 A one-time aggregate is useful for a fresh result, but has no registration

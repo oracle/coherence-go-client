@@ -35,7 +35,7 @@ func TestVersionSelection(t *testing.T) {
 	}
 	for _, bad := range []message{
 		versionReply(protocol, 1, pofInt32, 9),
-		versionReply(protocol, 1, pofInt32, 12),
+		versionReply(protocol, 1, pofInt32, 13),
 		versionReply(protocol, 1, pofInt64, 10),
 		versionReply("CacheServiceProtocol", 1, pofInt32, 10),
 		versionReply("unknown", 1, pofInt32, 10),

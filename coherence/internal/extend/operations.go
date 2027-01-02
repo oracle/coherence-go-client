@@ -17,7 +17,7 @@ import (
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 )
 
-// NamedCacheProtocol 10 through 12. PartialResponse has its own type and continuation
+// NamedCacheProtocol 10 through 13. PartialResponse has its own type and continuation
 // properties. Neither a gRPC page token nor a LimitFilter anchor is valid here.
 const (
 	size              = 1
@@ -32,6 +32,7 @@ const (
 	invokeKeys        = 54
 	invokeFilter      = 55
 	ready             = 61
+	continuous        = 62
 	partial           = 1000
 	integerDecoration = 13
 	external          = 21
@@ -105,6 +106,7 @@ func (m *message) binary(b []byte) {
 
 type operation struct {
 	code      int64
+	action    ContinuousAction
 	fields    message
 	mutation  bool
 	allowed   map[string]struct{}
@@ -164,12 +166,14 @@ func (h *Handle) execute(ctx context.Context, op operation, previous *Session, c
 		return result, nil, ErrReleased
 	}
 	err := h.client.runOn(ctx, previous, func(ctx context.Context, s *Session) error {
-		// Check the actual replacement under the dispatch gate. An older
-		// cache service remains usable without sending a ReadyRequest.
+		// Recheck the actual factory after reconnect, before rebinding.
+		if h.released.Load() {
+			return ErrReleased
+		}
+		if op.code == continuous && s.cacheVersion() < 13 {
+			return ErrContinuousUnsupported
+		}
 		if op.code == ready && s.cacheVersion() < 11 {
-			if h.released.Load() {
-				return ErrReleased
-			}
 			return ErrReadyUnsupported
 		}
 		if err := h.bind(ctx, s); err != nil {
@@ -208,6 +212,11 @@ func (op operation) request(ctx context.Context, ch, version, id int64, cookie [
 		m.binary(cookie)
 	}
 	m.cacheTrace(ctx, op.code, version)
+	if op.code == continuous {
+		// ContinuousAggregationRequest extends AggregateFilterRequest.
+		// Its operation follows the optional inherited trace at property 3.
+		m.ints(4, pofInt32, int64(op.action))
+	}
 	return m
 }
 
@@ -242,7 +251,11 @@ func (op operation) decode(frame []byte, ch, kind, version, id int64) (reply, er
 		out.flag = n == 1
 	case index, putAll, clearCache:
 		d.expect(pofNull)
-	case aggregateKeys, aggregateFilter, invoke:
+	case aggregateKeys, aggregateFilter, invoke, continuous:
+		if op.code == continuous && op.mutation {
+			d.expect(pofNull)
+			break
+		}
 		// A present null is still a complete serialized Binary.
 		v, err := pof.NewRawValue(d.blob(pofBinary))
 		if err != nil {
@@ -413,6 +426,32 @@ func (h *Handle) InvokeAll(ctx context.Context, keys [][]byte, filter, agent []b
 		return err
 	}
 	return h.stream(ctx, op, emit)
+}
+
+var ErrContinuousUnsupported = errors.New("continuous aggregation requires Extend NamedCache protocol 13")
+
+type ContinuousAction int32
+
+const (
+	ContinuousRegister ContinuousAction = 1
+	ContinuousRemove   ContinuousAction = 2
+	ContinuousQuery    ContinuousAction = 3
+)
+
+func (h *Handle) Continuous(ctx context.Context, filter, agent []byte, action ContinuousAction) ([]byte, error) {
+	if action != ContinuousRegister && action != ContinuousRemove && action != ContinuousQuery {
+		return nil, errWire
+	}
+	op, err := h.selection(continuous, nil, filter, agent)
+	if err != nil {
+		return nil, err
+	}
+	op.action, op.mutation = action, action != ContinuousQuery
+	r, _, err := h.execute(ctx, op, nil, nil)
+	if err != nil || op.mutation {
+		return nil, err
+	}
+	return r.value.Bytes(), nil
 }
 
 func (h *Handle) Aggregate(ctx context.Context, keys [][]byte, filter, agent []byte) ([]byte, error) {

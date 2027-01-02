@@ -84,6 +84,10 @@ func TestNumericControlBoundaries(t *testing.T) {
 			t.Errorf("JSON accepted %T: %v", agent, err)
 		}
 	}
+	if !a.SupportsContinuousExtend(a.Count()) || !a.SupportsContinuousExtend(a.LongSum(id)) ||
+		a.SupportsContinuousExtend(a.LongMin(id)) || a.SupportsContinuousExtend(a.DoubleSum(id)) || a.SupportsContinuousExtend(a.Sum(id)) {
+		t.Fatal("unexpected Extend continuous aggregator set")
+	}
 	if a.SupportsContinuous(a.LongSum(id)) || a.SupportsContinuous(a.DoubleSum(id)) || a.SupportsContinuous(a.ComparableMax(id, extractors.Safe[int64](true))) {
 		t.Fatal("unqualified continuous aggregator")
 	}

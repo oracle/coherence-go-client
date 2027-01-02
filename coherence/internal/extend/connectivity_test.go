@@ -82,6 +82,11 @@ func startRoute(t *testing.T, ctx context.Context, dir, jar, cluster string, ns,
 		"-Dcoherence.distributed.localstorage="+strconv.FormatBool(storage),
 		"-Dproof.port="+strconv.Itoa(proxy), "-cp", dir+sep+fixtures+sep+jar, "sample.Routing")
 	cmd.Dir = dir
+	return startTestMember(t, cmd, proxy, memberPort, storage)
+}
+
+func startTestMember(t *testing.T, cmd *exec.Cmd, proxy, memberPort int, storage bool) func(string) {
+	t.Helper()
 	var log bytes.Buffer
 	cmd.Stderr = &log
 	in, err := cmd.StdinPipe()
@@ -172,7 +177,7 @@ func TestJavaConnectivity(t *testing.T) {
 	assertRoute := func(s *coherence.Session, endpoint int, generation uint64) {
 		t.Helper()
 		got := s.Capabilities()
-		if got.ExtendGeneration != generation || got.ExtendEndpoint != address(endpoint) || !got.SingleEntry || got.MessagingVersion != 3 || got.NamedCacheVersion != 12 || got.CacheServiceVersion != 2 {
+		if got.ExtendGeneration != generation || got.ExtendEndpoint != address(endpoint) || !got.SingleEntry || got.MessagingVersion != 3 || got.NamedCacheVersion != 13 || got.CacheServiceVersion != 2 {
 			t.Fatalf("wrong route: %+v", got)
 		}
 		t.Logf("selected proxy %s generation %d", got.ExtendEndpoint, got.ExtendGeneration)

@@ -25,7 +25,7 @@ func TestJavaReadiness(t *testing.T) {
 		{"legacy", "EXTEND_COHERENCE_V10_JAR", 10, 1},
 		{"minimum", "EXTEND_COHERENCE_V11_JAR", 11, 1},
 		{"tracing", "EXTEND_COHERENCE_V12_JAR", 12, 2},
-		{"current", "EXTEND_COHERENCE_JAR", 12, 2},
+		{"current", "EXTEND_COHERENCE_JAR", 13, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			jar := os.Getenv(tc.env)
@@ -62,6 +62,7 @@ func TestJavaReadiness(t *testing.T) {
 					t.Fatalf("%s readiness %v, %v", c.Name(), got, e)
 				}
 			}
+			testContinuousProfile(t, ctx, cache, tc.version)
 			v, err := cache.Get(ctx, "key")
 			check(t, err)
 			if v == nil || *v != 42 {

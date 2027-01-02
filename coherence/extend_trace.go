@@ -15,7 +15,7 @@ import (
 // WithExtendTrace attaches an existing W3C traceparent (version 00) and
 // optional tracestate to cache operations using ctx. Pass two empty strings
 // to suppress an inherited trace. Invalid input returns an error.
-// Only Extend NamedCache 12 and CacheService 2 carry these fields.
+// Cache operations require NamedCache 12 or later. Service requests require CacheService 2.
 // Older peers and gRPC ignore them. No spans are created or exported.
 func WithExtendTrace(ctx context.Context, traceparent, tracestate string) (context.Context, error) {
 	return extend.WithTrace(ctx, traceparent, tracestate)
