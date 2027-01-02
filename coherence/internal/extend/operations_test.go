@@ -221,3 +221,92 @@ func TestPartialEnvelope(t *testing.T) {
 		}
 	}
 }
+
+// A replacement may negotiate an older profile. Refuse expiry before
+// claiming a caller, and keep the same channel usable for ordinary puts.
+func TestBundleDispatchProfile(t *testing.T) {
+	h, _, peer := operationPeer(t)
+	k, v := stringKey(t, "k"), encoded(t, int32(1)).Bytes()
+	claimed := false
+	claim := func() ([]Pair, error) { claimed = true; return []Pair{{k, v}}, nil }
+	for _, ttl := range []int64{-1, 1000} {
+		if _, err := h.WriteBundle(t.Context(), ttl, nil, claim); !errors.Is(err, ErrBundleExpiryUnsupported) || claimed {
+			t.Fatalf("unsupported expiry %v, claimed=%v", err, claimed)
+		}
+	}
+	done := make(chan error, 1)
+	go func() { _, e := h.WriteBundle(t.Context(), 0, nil, claim); done <- e }()
+	expectRequest(t, peer, "07070a004201")
+	respond(t, peer, wireBytes(t, "07000a0042010364"))
+	check(t, <-done)
+	if !claimed {
+		t.Fatal("write did not claim caller")
+	}
+}
+
+func TestBundleWaitsForBinding(t *testing.T) {
+	h, s, peer := operationPeer(t)
+	delete(s.caches, h.name)
+	h.generation = 0
+	live := stringKey(t, "survivor")
+	canceled := stringKey(t, "departed")
+	value := encoded(t, int32(42)).Bytes()
+	caller, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.WriteBundle(t.Context(), 0, nil, func() ([]Pair, error) {
+			if caller.Err() == nil {
+				return []Pair{{canceled, value}, {live, value}}, nil
+			}
+			return []Pair{{live, value}}, nil
+		})
+		done <- err
+	}()
+	expectRequest(t, peer, "020101004201")
+	cancel()
+	m := message(wireBytes(t, "020001004201"))
+	check(t, m.field(3, "channel:7#NamedCacheProtocol"))
+	respond(t, peer, m)
+	expectRequest(t, peer, "000d03004202014107")
+	respond(t, peer, wireBytes(t, "000e04004202034107"))
+	frame, err := peer.readFrame()
+	check(t, err)
+	if bytes.Contains(frame, canceled) || !bytes.Contains(frame, live) {
+		t.Fatalf("wrong targets: %x", frame)
+	}
+	respond(t, peer, wireBytes(t, "07000a0042030364"))
+	check(t, <-done)
+}
+
+func TestBundleFailedWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		reply     string
+		uncertain bool
+	}{
+		{"lost", "", true}, {"wrong ID", "07000a0042020364", true}, {"wrong format", "07000a0042010361", true}, {"rejected", "07000a00420101610364", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, peer := operationPeer(t)
+			rows := []Pair{{stringKey(t, "a"), encoded(t, int32(42)).Bytes()}, {stringKey(t, "b"), encoded(t, int32(43)).Bytes()}}
+			done := make(chan error, 1)
+			go func() {
+				_, e := h.WriteBundle(t.Context(), 0, nil, func() ([]Pair, error) { return rows, nil })
+				done <- e
+			}()
+			expectRequest(t, peer, "07070a004201")
+			if tc.reply == "" {
+				peer.Close()
+			} else {
+				respond(t, peer, wireBytes(t, tc.reply))
+			}
+			if err := <-done; err == nil || errors.Is(err, ErrUncertain) != tc.uncertain || (!tc.uncertain && !errors.Is(err, errRejected)) {
+				t.Fatal(err)
+			}
+			if tc.reply != "" {
+				expectClosed(t, peer)
+			}
+		})
+	}
+}

@@ -186,6 +186,7 @@ func testAssociated(t *testing.T, ctx context.Context, s *coherence.Session) {
 	if seen[first] != 73 || seen[second] != 79 {
 		t.Fatalf("associated rows %v", seen)
 	}
+	testBundledAssociation(t, ctx, c, first, second)
 }
 
 func testDistinctWidths(t *testing.T, ctx context.Context, s *coherence.Session) {

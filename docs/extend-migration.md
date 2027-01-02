@@ -240,16 +240,18 @@ within one bundler. Separate writers may interleave.
 
 * Put inherits the source default expiry. PutWithExpiry accepts a whole
   millisecond duration, zero for the server default or ExpiryNever.
-  Even a singleton uses PutAll and its [expiry safeguards](#server-compatibility-and-expiry).
-  Check [Java #255](https://github.com/oracle/coherence/issues/255) before
+  On native Extend, check the [bundled expiry requirements](session-transport.md#bundling-concurrent-calls)
+  even for a singleton. On gRPC, the [PutAll safeguards](#server-compatibility-and-expiry)
+  apply. Check [Java #255](https://github.com/oracle/coherence/issues/255) before
   using binary keys with a converting store.
 * Remove uses a conditional removal processor and requires a complete
-  response for each requested key. An absent key succeeds. Qualify
+  response for each requested key. An absent key succeeds. For gRPC v0, qualify
   [InvokeAll failure propagation](https://github.com/oracle/coherence/issues/253)
   on the deployed proxy. A terminal error can follow partial mutation.
 * Caller deadlines include queuing. Cancellation before the worker commits
   the batch to dispatch drops that write. After dispatch the caller can stop
-  waiting while the shared RPC continues under the session timeout. Local
+  waiting while the shared request continues under the session timeout.
+  Check for `ErrUncertainMutation` as well as the cancellation cause. Local
   near caches are invalidated before and after each request.
 * A failed dispatched batch fails its waiting callers and stops the worker.
   Close also cancels pending work and leaves the source open. Neither action
@@ -263,7 +265,7 @@ Get calls. Choose the caller count and maximum delay. A full batch starts
 immediately. The collection delay counts toward each caller's request
 deadline. A later call cannot join a request already sent to the server.
 
-The reader issues GetAll directly, bypassing near caches. Duplicate keys
+On either transport the reader issues GetAll directly, bypassing near caches. Duplicate keys
 share a request but each caller gets its own decoded result. Transport and
 unexpected-row errors fail the batch, while a value decoding failure affects
 only the callers for that value. Cancellation removes one caller and the last

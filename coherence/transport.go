@@ -374,7 +374,7 @@ func (nc *NamedCacheClient[K, V]) releaseExtend() {
 
 func extendError(err error) error {
 	switch {
-	case errors.Is(err, extend.ErrReadyUnsupported):
+	case errors.Is(err, extend.ErrReadyUnsupported), errors.Is(err, extend.ErrBundleExpiryUnsupported):
 		return errors.Join(ErrUnsupportedOperation, err)
 	case errors.Is(err, extend.ErrReleased):
 		return ErrReleased

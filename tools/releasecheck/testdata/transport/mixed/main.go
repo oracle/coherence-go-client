@@ -100,8 +100,10 @@ func main() {
 	observe(ctx, "from-extend", x, g)
 	observe(ctx, "from-grpc", g, x)
 	checkProfile(ctx, x, extendAddr)
-	lostReply(ctx, open, coherence.TransportGRPC, grpcAddr, x)
-	lostReply(ctx, open, coherence.TransportExtend, extendAddr, g)
+	for _, bundled := range []bool{false, true} {
+		lostReply(ctx, open, coherence.TransportGRPC, grpcAddr, x, bundled)
+		lostReply(ctx, open, coherence.TransportExtend, extendAddr, g, bundled)
+	}
 
 	// Retiring one provider cannot revoke handles on the other.
 	survivor := must(coherence.GetNamedCache[string, string](g, "shared"))
@@ -309,7 +311,7 @@ func checkProfile(ctx context.Context, x *coherence.Session, addr string) {
 
 // Delay only the response direction. The other transport must observe
 // the write before we cancel, then overwrite it before releasing replies.
-func lostReply(ctx context.Context, open func(coherence.Transport, string) *coherence.Session, provider coherence.Transport, addr string, observer *coherence.Session) {
+func lostReply(ctx context.Context, open func(coherence.Transport, string) *coherence.Session, provider coherence.Transport, addr string, observer *coherence.Session, bundled bool) {
 	l := must(net.Listen("tcp4", "127.0.0.1:0"))
 	life, stop := context.WithCancel(ctx)
 	var tasks sync.WaitGroup
@@ -362,19 +364,33 @@ func lostReply(ctx context.Context, open func(coherence.Transport, string) *cohe
 	writer := open(provider, l.Addr().String())
 	defer closeSession(writer)
 	name := "unconfirmed-" + string(provider)
+	if bundled {
+		name = "bundled-" + string(provider)
+	}
 	cache := must(coherence.GetNamedCache[string, int32](writer, name))
 	witness := must(coherence.GetNamedCache[string, int32](observer, name))
 	require(must(cache.Get(ctx, "key")) == nil, "unexpected initial data")
+	put := func(ctx context.Context, key string, v int32) error { _, e := cache.Put(ctx, key, v); return e }
+	var bundle *coherence.WriteBundler[string, int32]
+	if bundled {
+		bundle = must(coherence.NewWriteBundler(cache, 2, time.Hour))
+		defer bundle.Close()
+		put = bundle.Put
+	}
 	cause := errors.New("abandon write")
 	before, cancel := context.WithCancelCause(ctx)
 	cancel(cause)
-	_, err := cache.Put(before, "absent", 76)
+	err := put(before, "absent", 76)
 	require(errors.Is(err, cause) && !errors.Is(err, coherence.ErrUncertainMutation), "pre-canceled write")
 	pending, abandon := context.WithCancelCause(ctx)
 	defer abandon(nil)
 	done := make(chan error, 1)
 	hold.Store(true)
-	go func() { _, err := cache.Put(pending, "key", 77); done <- err }()
+	go func() { done <- put(pending, "key", 77) }()
+	sibling := make(chan error, 1)
+	if bundled {
+		go func() { sibling <- put(ctx, "second", 79) }()
+	}
 	wait, finish := context.WithTimeout(ctx, 10*time.Second)
 	defer finish()
 	select {
@@ -395,6 +411,9 @@ func lostReply(ctx context.Context, open func(coherence.Transport, string) *cohe
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
+	if bundled {
+		equal(must(witness.Get(wait, "second")), int32(79))
+	}
 	abandon(cause)
 	select {
 	case err := <-done:
@@ -404,9 +423,38 @@ func lostReply(ctx context.Context, open func(coherence.Transport, string) *cohe
 	}
 	equal(must(witness.Put(ctx, "key", 78)), int32(77))
 	hold.Store(false)
+	if bundled {
+		select {
+		case err := <-sibling:
+			panic(fmt.Sprintf("sibling returned before acknowledgment: %v", err))
+		default:
+		}
+	}
 	close(resume)
+	if bundled {
+		check(<-sibling)
+		reader := must(coherence.NewReadBundler(cache, 2, time.Hour))
+		defer reader.Close()
+		both := func(f func(string), a, b string) {
+			var wg sync.WaitGroup
+			wg.Go(func() { f(a) })
+			f(b)
+			wg.Wait()
+		}
+		both(func(k string) {
+			v, found, e := reader.Get(ctx, k)
+			check(e)
+			require(found, "missing bundled row")
+			equal(v, map[string]int32{"key": 78, "second": 79}[k])
+		}, "key", "second")
+		both(func(k string) { check(bundle.Remove(ctx, k)) }, "second", "absent")
+		require(must(witness.Get(ctx, "second")) == nil, "bundled removal failed")
+		fmt.Printf("%s shared write survived sibling cancellation, bundled reads and removals verified\n", provider)
+	}
 	equal(must(cache.Get(ctx, "key")), int32(78))
 	require(must(witness.Get(ctx, "absent")) == nil, "pre-canceled write applied")
 	require(writer.GetTransport() == provider, "transport changed after cancellation")
-	fmt.Printf("withheld %s reply: peer verified 77, cancellation and 78 without replay\n", provider)
+	if !bundled {
+		fmt.Printf("withheld %s reply: peer verified 77, cancellation and 78 without replay\n", provider)
+	}
 }

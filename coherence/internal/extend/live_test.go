@@ -240,6 +240,8 @@ func TestJavaCache(t *testing.T) {
 	testOperations(t, ctx, s, aux)
 	t.Run("Events", func(t *testing.T) { testEvents(t, ctx, s, other) })
 	t.Run("NativeOperations", func(t *testing.T) { testNativeOperations(t, ctx, s, other) })
+	t.Run("BundledReads", func(t *testing.T) { testBundledReads(t, ctx, s, other) })
+	t.Run("BundledWrites", func(t *testing.T) { testBundledWrites(t, ctx, s, other) })
 	b, err := coherence.GetNamedCache[string, int32](other, "parcels")
 	check(t, err)
 	if _, found, e := b.Lookup(ctx, "nullable"); e != nil || found {

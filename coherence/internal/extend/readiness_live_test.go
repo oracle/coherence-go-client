@@ -66,6 +66,7 @@ func TestJavaReadiness(t *testing.T) {
 			}
 			_, err = cache.Put(ctx, "key", 43)
 			check(t, err)
+			testBundleProfile(t, ctx, cache, tc.version)
 			if s.Capabilities() != p {
 				t.Fatal("readiness changed connection")
 			}

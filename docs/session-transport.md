@@ -159,6 +159,7 @@ storage-owner eligibility or deployment-specific fixes. The gRPC diagnostic
 | `Put`, `PutWithExpiry`, `Remove` | Return the previous value from the same request. |
 | `Size`, `IsEmpty`, `Clear`, `ContainsEntry`, `ContainsValue` | Supported. Clear preserves the cache. |
 | `GetAll`, `PutAll`, `PutAllWithExpiry` | Bulk access with serialized key validation. |
+| [Read and write bundlers](#bundling-concurrent-calls) | Concurrent reads share GetAll. Writes return confirmation only. Nonzero bundled expiry requires NamedCache 11 and processor 493. |
 | `PutIfAbsent`, `PutIfAbsentWithExpiry`, `Replace`, `ReplaceMapping`, `RemoveMapping` | Server-side, single-entry operations. |
 | Typed processors, one-shot aggregators, indexes and queries | Supported within the POF and traversal limits below. |
 | `Release` | Retires every alias and emits a local release event. Reacquisition leaves stored data intact. A stale release cannot retire a replacement. |
@@ -261,10 +262,41 @@ Binary with the serialized expected value in a single lookup.
 Use whole milliseconds through 2147483647, zero for the server default
 or `coherence.ExpiryNever`. A single Put rounds a positive duration below
 one millisecond up to one millisecond. `WithExpiry` supplies a default for
-`NamedCache.Put` alone. Use `PutAllWithExpiry` and
+`NamedCache.Put` and for `Put` on a write bundler created from that cache. Use `PutAllWithExpiry` and
 `PutIfAbsentWithExpiry` for explicit batch and conditional TTLs.
 These use stock processors on Extend. The separate gRPC v1 deployment
 checks and `WithVerifiedV1Expiry` remain specific to gRPC.
+
+### Bundling concurrent calls
+
+Share a `NewReadBundler` or `NewWriteBundler` across callers using the
+same map or cache handle. Set a positive maximum group size and delay.
+The first caller starts the timer. Close each bundler when finished.
+Releasing the source invalidates the bundler even if you reopen the name.
+
+Reads use GetAll (21) directly, bypassing local near caches. Duplicate
+keys share one lookup. Each caller decodes its own value after the complete
+response arrives. Use the presence flag to distinguish stored null from
+absence. Two keys sharing a partition still have separate identities.
+
+Writes capture the serialized key and value before admission. One worker
+dispatches in admission order. Repeating a key, changing the expiry or
+switching between put and remove starts a new batch. Use ordinary cache
+methods if you need previous values.
+
+| Extend operation | Required deployment and result |
+| --- | --- |
+| Put with zero expiry | PutAll (7) with the service default and one acknowledgment for the batch. |
+| Put with positive expiry or `ExpiryNever` | Keyed InvokeAll (54) with POF processor 493 on the proxy and storage members. NamedCache 10 returns `ErrUnsupportedOperation` before dispatch. Verify processor availability separately on NamedCache 11. |
+| Remove | Keyed InvokeAll with a composite processor. A complete result is required for each key, including absent keys. |
+
+Cancellation before dispatch drops the caller's write. Once the worker
+commits a write to the request, cancellation can return
+`ErrUncertainMutation` with the caller's cause. Other callers can still
+receive confirmation. Local near readers invalidate affected keys before
+and after the request, including on failure. A failed dispatched batch
+stops the worker. Any subset of keys may have changed. Reconcile with
+storage before submitting more writes. The worker never replays a batch.
 
 ### Query and processor results
 

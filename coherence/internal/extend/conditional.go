@@ -35,7 +35,7 @@ func expiryMillis(n int64) []byte {
 	return m
 }
 
-func (h *Handle) putAllExpiring(ctx context.Context, rows []Pair, ttl int64) error {
+func (h *Handle) putAllExpiring(rows []Pair, ttl int64) (operation, error) {
 	entries := message{external}
 	entries.ints(pofMap, int64(len(rows)))
 	keys := make([][]byte, len(rows))
@@ -44,13 +44,11 @@ func (h *Handle) putAllExpiring(ctx context.Context, rows []Pair, ttl int64) err
 		entries = append(entries, row.Key[1:]...)
 		entries = append(entries, row.Value[1:]...)
 		if len(entries) > maxFrame {
-			return errWire
+			return operation{}, errWire
 		}
 	}
 	// CacheProcessors.PutAllWithExpiry.processAll deliberately omits all rows.
-	return h.InvokeAll(ctx, keys, nil, object(493, entries, expiryMillis(ttl)), func([]byte, []byte) error {
-		return fmt.Errorf("%w: unexpected expiry result", ErrUncertain)
-	})
+	return h.selection(invokeKeys, keys, nil, object(493, entries, expiryMillis(ttl)))
 }
 
 func (h *Handle) PutIfAbsent(ctx context.Context, key, value []byte, ttl int64) ([]byte, error) {
