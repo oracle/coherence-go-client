@@ -58,6 +58,21 @@ func TestJavaTopics(t *testing.T) {
 	if len(rows) != 1 || *rows[0].Value != 9007199254740997 || rows[0].Channel != 1 || rows[0].Timestamp.IsZero() {
 		t.Fatalf("Java message: %v", rows)
 	}
+	heads, err := coherence.SubscriberHeads(ctx, observed, 0, 1, 2)
+	check(t, err)
+	if len(heads) != 1 || heads[1] == nil {
+		t.Fatalf("expected one populated channel, got %v", heads)
+	}
+	all, err := coherence.SubscriberHeads(ctx, observed)
+	check(t, err)
+	if len(all) != 1 || !proto.Equal(all[1], heads[1]) {
+		t.Fatal("head identity changed")
+	}
+	if _, err = coherence.Seek(ctx, observed, 1, rows[0].Position); !errors.Is(err, coherence.ErrUnsupportedOperation) {
+		t.Fatalf("unverified seek: %v", err)
+	}
+	check(t, coherence.SubscriberHeartbeat(ctx, observed))
+	t.Log("subscriber heads skip unpopulated channels and unverified seek leaves subscriber live")
 	// Local close can precede the proxy's departure on the topic service.
 	// A late departure can invalidate the next subscriber's fresh receipt.
 	check(t, observed.Close(ctx))
@@ -202,6 +217,9 @@ func verifyReassignment(t *testing.T, ctx context.Context, first coherence.Subsc
 	if owners := waitOwned(t, ctx, first, 2); slices.Contains(owners, int32(1)) {
 		t.Fatalf("first kept lost channel: %v", owners)
 	}
+	if _, err = coherence.SubscriberHeads(ctx, first, 1); !errors.Is(err, coherence.ErrChannelNotAllocated) {
+		t.Fatalf("stale owner heads: %v", err)
+	}
 	if _, err = first.Commit(ctx, 1, rows[1].Position); !errors.Is(err, coherence.ErrChannelNotAllocated) {
 		t.Fatalf("stale owner commit: %v", err)
 	}
@@ -246,6 +264,11 @@ func verifyAnonymous(t *testing.T, ctx context.Context, s, other *coherence.Sess
 	check(t, err)
 	status, err := pub.Publish(ctx, 9007199254740999)
 	check(t, err)
+	heads, err := coherence.SubscriberHeads(ctx, anonymous)
+	check(t, err)
+	if len(heads) != 1 || heads[status.PublishedChannel] == nil {
+		t.Fatalf("anonymous heads: %v", heads)
+	}
 	rows, err := coherence.ReceiveWait(ctx, anonymous)
 	check(t, err)
 	if len(rows) != 1 || *rows[0].Value != 9007199254740999 || rows[0].Channel != status.PublishedChannel || !proto.Equal(rows[0].Position, status.Position) {
@@ -339,6 +362,10 @@ func verifyCanceledOffer(t *testing.T, ctx context.Context, observer *coherence.
 
 // relayPrimary transparently forwards the initial cache connection.
 func relayPrimary(ctx context.Context, l net.Listener, target string) <-chan error {
+	return relayTopic(ctx, l, target, func(dst, src net.Conn) { _, _ = io.Copy(dst, src) })
+}
+
+func relayTopic(ctx context.Context, l net.Listener, target string, forward func(net.Conn, net.Conn)) <-chan error {
 	cacheDone := make(chan error, 1)
 	go func() {
 		down, e := l.Accept()
@@ -354,7 +381,7 @@ func relayPrimary(ctx context.Context, l net.Listener, target string) <-chan err
 		}
 		defer func() { _ = up.Close() }()
 		sent := make(chan struct{})
-		go func() { _, _ = io.Copy(down, up); close(sent) }()
+		go func() { forward(down, up); close(sent) }()
 		_, e = io.Copy(up, down)
 		_ = up.Close()
 		<-sent

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -48,6 +49,8 @@ type TopicChannel struct {
 	err          error
 	delivered    map[delivery]struct{}
 	lastCommit   map[int32]Position
+	allocation   atomic.Uint64
+	selected     []int32
 }
 
 type delivery struct {
@@ -56,10 +59,10 @@ type delivery struct {
 }
 
 type topicRequest struct {
-	channel, id int64
-	destroy     bool
-	decode      func(*decoder)
-	result      chan struct{}
+	channel, id   int64
+	destroy, seek bool
+	decode        func(*decoder)
+	result        chan struct{}
 }
 
 func (c *Client) Topic(ctx context.Context, name string, count int32) (*TopicChannel, error) {
@@ -112,6 +115,8 @@ func (t *TopicChannel) ensure(ctx context.Context, count int32, channels []int32
 	}
 	if t.kind == ensureSimpleSubscriber {
 		t.delivered = make(map[delivery]struct{})
+		t.selected = slices.Clone(channels)
+		slices.Sort(t.selected)
 		t.lastCommit = make(map[int32]Position)
 		m.ints(12, pofTrue) // CompleteOnEmpty
 		if t.group != "" {
@@ -127,7 +132,7 @@ func (t *TopicChannel) ensure(ctx context.Context, count int32, channels []int32
 	}
 	_, err := s.exchangeWith(ctx, m, 0, true, func(frame []byte) (reply, error) {
 		d := decoder{Reader: bytes.NewReader(frame)}
-		if err := d.topicHeader(s.serviceID, s.next); err != nil {
+		if err := d.topicHeader(s.serviceID, s.next, false); err != nil {
 			return reply{}, err
 		}
 		d.opened(t)
@@ -145,7 +150,7 @@ func (t *TopicChannel) ensure(ctx context.Context, count int32, channels []int32
 		m.ints(2, pofInt32, int64(count), 3, pofInt32, int64(count))
 		_, err = s.exchangeWith(ctx, m, 0, true, func(frame []byte) (reply, error) {
 			d := decoder{Reader: bytes.NewReader(frame)}
-			if err := d.topicHeader(s.serviceID, s.next); err != nil {
+			if err := d.topicHeader(s.serviceID, s.next, false); err != nil {
 				return reply{}, err
 			}
 			t.ChannelCount = d.boxedInt()
@@ -172,10 +177,17 @@ func (t *TopicChannel) ensure(ctx context.Context, count int32, channels []int32
 	return s.conn.SetDeadline(time.Time{})
 }
 
-func (d *decoder) topicHeader(channel, id int64) error {
+func (d *decoder) topicHeader(channel, id int64, seek bool) error {
 	field, err := d.responseHeader(channel, 0, 1, id, false)
 	if err != nil {
 		return err
+	}
+	if seek {
+		if field != 2 {
+			return errWire
+		}
+		d.expect(entrySetFormat, 5)
+		return d.err
 	}
 	if field != 3 {
 		return errWire
@@ -227,7 +239,7 @@ func (t *TopicChannel) readTopics(notify func(string)) error {
 				return errWire
 			}
 			d = decoder{Reader: bytes.NewReader(frame)}
-			if err = d.topicHeader(ch, r.id); err != nil {
+			if err = d.topicHeader(ch, r.id, r.seek); err != nil {
 				return err
 			}
 			r.decode(&d)
@@ -321,6 +333,11 @@ func (t *TopicChannel) notification(ch, kind int64, d *decoder) (string, bool, e
 		if d.err != nil || i != -1 || d.Len() != 0 {
 			return "", false, errWire
 		}
+		if typ == 1 || typ == 2 || typ == 8 {
+			// Multi-request navigation must not cross an allocation change
+			// or a connector disconnect on the same TCP connection.
+			t.allocation.Add(1)
+		}
 		switch typ {
 		case 0:
 			return "GroupDestroyed", true, nil
@@ -364,6 +381,10 @@ func (t *TopicChannel) call(ctx context.Context, serviceCall bool, op int64, fie
 // retired. Wait for the reader to finish with any captured result before
 // returning. A lost confirmation cannot initiate another offer or commit.
 func (t *TopicChannel) exchange(ctx context.Context, serviceCall bool, op int64, fields message, mutation bool, decode func(*decoder)) error {
+	return t.exchangeBound(ctx, serviceCall, op, fields, mutation, nil, decode)
+}
+
+func (t *TopicChannel) exchangeBound(ctx context.Context, serviceCall bool, op int64, fields message, mutation bool, allocation *uint64, decode func(*decoder)) error {
 	s := t.s
 	ch := t.id
 	s.next++
@@ -391,9 +412,12 @@ func (t *TopicChannel) exchange(ctx context.Context, serviceCall bool, op int64,
 	}
 	stop := context.AfterFunc(ctx, s.Close)
 	defer stop()
-	r := &topicRequest{channel: ch, id: s.next, decode: decode, destroy: serviceCall && op == 3, result: make(chan struct{}, 1)}
+	r := &topicRequest{channel: ch, id: s.next, decode: decode, destroy: serviceCall && op == 3, seek: !serviceCall && op == 23, result: make(chan struct{}, 1)}
 	t.pending.Store(r)
 	defer t.pending.Store(nil)
+	if allocation != nil && *allocation != t.allocation.Load() {
+		return ErrNotOwner
+	}
 	n, err := s.conn.Write(b)
 	if err == nil && n != len(b) {
 		err = io.ErrShortWrite
@@ -417,7 +441,7 @@ func (t *TopicChannel) exchange(ctx context.Context, serviceCall bool, op int64,
 	if ctx.Err() != nil {
 		err = contextError(ctx)
 	}
-	if mutation && !errors.Is(err, errRejected) {
+	if mutation && (r.seek || !errors.Is(err, errRejected)) {
 		return fmt.Errorf("%w: %w", ErrUncertain, err)
 	}
 	return err

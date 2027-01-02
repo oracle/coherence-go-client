@@ -142,3 +142,34 @@ func TestReceiveWait(t *testing.T) {
 		})
 	}
 }
+
+func TestExtendSeekProfile(t *testing.T) {
+	ctx := t.Context()
+	if _, err := configuredSession(ctx, WithFormat("pof"), WithPOFMessaging(), WithVerifiedExtendSeek()); !errors.Is(err, ErrUnsupportedOperation) {
+		t.Fatalf("gRPC seek option: %v", err)
+	}
+	if _, err := configuredSession(ctx, WithTransport(TransportExtend), WithFormat("pof"), WithVerifiedExtendSeek()); !errors.Is(err, ErrUnsupportedOperation) {
+		t.Fatalf("missing POF messaging: %v", err)
+	}
+	position := func(msg proto.Message) *topics.TopicPosition {
+		a, err := anypb.New(msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &topics.TopicPosition{Position: a}
+	}
+	boundary := position(&topics.PagedPosition{Page: 1 << 56, Offset: -1})
+	if p, err := nativePosition(boundary, true); err != nil || !proto.Equal(apiPosition(p), boundary) {
+		t.Fatalf("seek boundary: %v, %v", p, err)
+	}
+	if _, err := nativePosition(boundary, false); err == nil {
+		t.Fatal("accepted a boundary for commit")
+	}
+	unknown := proto.Clone(boundary).(*topics.TopicPosition)
+	unknown.Position.ProtoReflect().SetUnknown([]byte{0x78, 0x01})
+	for _, bad := range []*topics.TopicPosition{nil, unknown, position(wrapperspb.Int64(0)), position(&topics.PagedPosition{Page: -1}), position(&topics.PagedPosition{Offset: -2})} {
+		if _, err := nativePosition(bad, true); err == nil {
+			t.Fatalf("accepted %v", bad)
+		}
+	}
+}

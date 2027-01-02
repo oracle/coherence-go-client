@@ -188,19 +188,8 @@ func (t *TopicChannel) IsCommitted(ctx context.Context, ch int32, p Position) (b
 }
 
 func (t *TopicChannel) LastCommitted(ctx context.Context) (map[int32]Position, error) {
-	positions := make(map[int32]Position)
-	err := t.call(ctx, false, 20, nil, false, func(d *decoder) {
-		d.expect(pofMap)
-		for range d.topicSize(maxTopicBatch) {
-			ch := d.boxedInt()
-			p := d.position()
-			if _, duplicate := positions[ch]; ch < 0 || duplicate || d.err != nil {
-				d.err = errWire
-				return
-			}
-			positions[ch] = p
-		}
-	})
+	var positions map[int32]Position
+	err := t.call(ctx, false, 20, nil, false, func(d *decoder) { positions = d.positionMap() })
 	if err != nil {
 		return nil, err
 	}

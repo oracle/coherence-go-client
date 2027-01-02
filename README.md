@@ -74,6 +74,10 @@ durable-group subscriber, explicit commits and cleanup.
 
 For native Extend, enable [POF Topics](docs/session-transport.md#native-extend-topics)
 explicitly. The adapter negotiates the two topic protocols separately from caches.
+`SubscriberHeads` returns retained page boundaries on owned, populated channels.
+[Position seek on Extend](docs/session-transport.md#subscriber-heads-and-position-seek)
+requires `WithVerifiedExtendSeek()` after a deployment check. Seeking backwards
+can roll back a durable group's progress.
 [Cache-backed FIFO queues and deques](docs/session-transport.md#native-extend-queues)
 also require an explicit list of verified, Java-provisioned cache names.
 Paged queues require gRPC.

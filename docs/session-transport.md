@@ -672,7 +672,7 @@ chosen proxy and storage configuration before relying on these operations.
 | --- | --- |
 | Named topic | `GetNamedTopic`, `ChannelCount`, durable group creation, listing and destruction, `RemainingMessages`, local close and cluster-wide destroy |
 | Publisher | `CreatePublisher`, `Publish`, single-channel `PublishBatch` and close |
-| Simple subscriber | `CreateSubscriber`, anonymous or durable group, explicit channel assignment for groups, `Receive`, `ReceiveWait`, manual or automatic commit, `OwnedChannels`, `SubscriberHeartbeat`, `LastCommitted`, `IsPositionCommitted` and close |
+| Simple subscriber | `CreateSubscriber`, anonymous or durable group, explicit channel assignment for groups, `Receive`, `ReceiveWait`, manual or automatic commit, `OwnedChannels`, `SubscriberHeartbeat`, `SubscriberHeads`, `LastCommitted`, `IsPositionCommitted` and close |
 
 * Use `NamedTopic.CreateSubscriberGroup` and `NamedTopic.DestroySubscriberGroup`
   for group administration. Closing a subscriber leaves its durable group
@@ -700,6 +700,61 @@ chosen proxy and storage configuration before relying on these operations.
   and group state before deciding how to proceed. Go never replays the request
   or transfers a handle to another socket. Acquire a new handle after loss.
 
-Subscriber filters, transformers, null messages, raw frames, seek, peek,
-head and tail queries, subscriber-based group destruction and administration
-by bare proxy ID are outside this profile.
+Subscriber filters, transformers, null messages, raw frames, subscriber-based
+group destruction and administration by bare proxy ID are outside this profile.
+
+### Subscriber heads and position seek
+
+`coherence.SubscriberHeads(ctx, sub, channels...)` returns the boundary
+before the first retained page of each requested, populated channel. An
+empty selection means all owned channels. Empty channels have no map entry.
+An unowned channel gives `ErrChannelNotAllocated`. A head can have offset
+`-1`. Keep the position opaque and use it only with its channel. A head
+is neither a delivery receipt nor proof of commit.
+
+**Verify the deployment before enabling seek.** On stock CE 26.10 a simple
+subscriber acknowledged a position seek but failed to deliver the next
+retained message without another publish. NamedTopic 1 alone cannot detect
+this. Check partial and drained reads, actual next delivery and durable
+rollback on every eligible proxy and storage configuration with
+[`TestJavaSeek`](../coherence/internal/extend/README.md#topic-coverage).
+Only then add `coherence.WithVerifiedExtendSeek()` alongside
+`coherence.WithPOFMessaging()` on the Extend session. The option records
+your verification. Go does no trial seek. Without the option, Extend
+returns `ErrUnsupportedOperation` before dispatch. gRPC uses its existing
+seek path and does not accept this option.
+
+For example, to read again from the oldest retained page on channel 1,
+stop processing and committing earlier deliveries first. This can roll
+back the group's durable position and cause redelivery to other members.
+
+```go
+heads, err := coherence.SubscriberHeads(ctx, sub, 1)
+if err != nil {
+    return err
+}
+if start := heads[1]; start != nil {
+    moved, err := coherence.Seek(ctx, sub, 1, start)
+    if err != nil {
+        return err
+    }
+    // The server can clamp the target to the retained range.
+    log.Printf("moved to %v, next head %v", moved.SeekedTo, moved.Head)
+}
+```
+
+Go serializes seek with receive, checks ownership and verifies the reported
+durable progress for a group. A successful seek clears earlier receipts
+only on that channel. Commit only after fresh delivery and processing.
+Lost confirmation or an acknowledgement with unverifiable progress
+retires that subscriber and returns `ErrUncertainMutation`. Check
+`LastCommitted` on a fresh group subscriber before resuming. Some
+deployments can report a stale `RemainingMessages` count after a rewind.
+Go never automatically repeats a seek.
+
+The simple subscriber uses a native subscriber tails request internally
+to avoid querying heads on empty channels. This supplies no public tail
+API. Java's position-specific peek requires a channel and a position.
+Go's argument-free `Peek` remains unsupported and never consumes a row.
+Timestamp seek uses a separate selection rule. Neither timestamp seek
+nor the full Java subscriber connector is exposed by this API.

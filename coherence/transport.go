@@ -102,6 +102,9 @@ func (o *SessionOptions) validateTransport() error {
 	if o.invalidTransport {
 		return errors.New("invalid or repeated transport, proxy, identity or queue option")
 	}
+	if o.verifiedExtendSeek && (o.transport != TransportExtend || !o.POFMessaging) {
+		return fmt.Errorf("%w: verified subscriber seek requires Extend POF messaging", ErrUnsupportedOperation)
+	}
 	if o.extendQueues != nil {
 		if o.extendQueues.err != nil {
 			return o.extendQueues.err

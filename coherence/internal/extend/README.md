@@ -67,6 +67,44 @@ the cache connection usable.
 and partial results, retired channels and a commit losing confirmation.
 These are scripted controls. The CE 26.10 test uses the simple subscriber.
 
+[Go #483](https://github.com/oracle/coherence-go-client/issues/483) also
+checks populated, empty, anonymous and reassigned channels on the stock
+server. The simple subscriber uses NamedTopic 22 to identify populated
+channels, 21 for retained page boundaries and 23 for a single position
+seek. A seek returns both a next head and the actual position. The client
+checks group progress separately with request 20. The scripted tests
+cover malformed and stale replies, cancellation, reassignment on a live
+connection and independent outstanding receipts on other channels.
+
+Run the positive seek check on an isolated deployment with a core JAR
+for Extend and the matching full gRPC server classpath. Set both variables
+to compare the two providers. An unset variable skips that provider.
+
+```sh
+EXTEND_SEEK_CLASSPATH=/path/to/coherence.jar \
+GRPC_SEEK_CLASSPATH="$(cat /path/to/grpc-classpath.txt)" \
+go test -race -count=1 -v -run '^TestJavaSeek$' ./coherence/internal/extend
+```
+
+[SeekPeer.java](testdata/SeekPeer.java) publishes five values once. Go
+checks the exact next deliveries after partial and drained reads. Java
+checks the exact stored commit at each stage and reopens the group to verify
+the exact suffix by channel, value and position. The Extend case withholds
+a rollback response until Java observes its effect, then cancels the call.
+Run this separately from ordinary stock tests. Stock CE 26.10 acknowledged
+the partial seek without resuming delivery during the test. Keep seek
+disabled on unverified routes, including after server changes.
+
+Keep remaining counts separate from commit verification. In the CE 26.1
+development build `26.1.0-0-1-20270102.034757-77`, Java still counted
+four pending messages after both transports rewound before the first of
+five. Storage reported no commit. The Extend test also observed two
+remaining after rolling back from the third message to the second, even
+though Java reopened at the third and read all three remaining positions.
+The test logs the counts and requires the exact storage positions and
+reopened deliveries. It also checks counts after forward commits and
+after the final drain.
+
 ## Cache-backed queues
 
 [Go #461](https://github.com/oracle/coherence-go-client/issues/461) exercises
