@@ -115,6 +115,9 @@ type operation struct {
 	allowed       map[string]struct{}
 	seen          map[string]struct{}
 	traversal     *traversal
+	truncate      bool
+	limit         *PageRequest
+	filterCookie  []byte
 }
 
 // Keep duplicate detection and the byte budget across all fragments.
@@ -188,6 +191,9 @@ func (h *Handle) execute(ctx context.Context, op operation, previous *Session, c
 		owner = s
 		var err error
 		result, err = h.exchangeOperation(ctx, s, op, cookie)
+		if err == nil && op.truncate {
+			s.caches[h.name].pageEpoch.Add(1)
+		}
 		return err
 	})
 	return result, owner, err
@@ -199,7 +205,7 @@ func (h *Handle) exchangeOperation(ctx context.Context, s *Session, op operation
 	s.next++
 	m := op.request(ctx, ch, s.cacheVersion(), s.next, cookie)
 	kind := int64(0)
-	if op.traversal != nil {
+	if op.traversal != nil || op.limit != nil {
 		kind = partial
 	}
 	return s.exchangeWith(ctx, m, kind, op.mutation, func(frame []byte) (reply, error) {
@@ -213,7 +219,14 @@ func (op operation) request(ctx context.Context, ch, version, id int64, cookie [
 	if op.keysOnly {
 		m.ints(2, pofTrue)
 	}
-	if cookie != nil {
+	if op.limit != nil {
+		m.ints(4)
+		if op.filterCookie == nil {
+			m.ints(pofNull)
+		} else {
+			m = append(m, op.filterCookie...)
+		}
+	} else if cookie != nil {
 		m.ints(3)
 		m.binary(cookie)
 	}
@@ -310,7 +323,9 @@ func (op operation) decode(frame []byte, ch, kind, version, id int64) (reply, er
 	default:
 		return reply{}, errWire
 	}
-	if kind == partial {
+	if op.limit != nil {
+		out.filterCookie = op.limit.readState(&d, frame, len(out.rows))
+	} else if kind == partial {
 		state := op.traversal
 		if state == nil || len(frame) > maxResultBytes-state.bytes {
 			return reply{}, fmt.Errorf("%w: traversal limit", errWire)

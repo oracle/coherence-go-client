@@ -7,6 +7,7 @@
 <cache-config xmlns="http://xmlns.oracle.com/coherence/coherence-cache-config">
   <caching-scheme-mapping>
     <cache-mapping><cache-name>available</cache-name><scheme-name>data</scheme-name></cache-mapping>
+    <cache-mapping><cache-name>pager</cache-name><scheme-name>data</scheme-name></cache-mapping>
     <cache-mapping><cache-name>no-storage</cache-name><scheme-name>empty</scheme-name></cache-mapping>
   </caching-scheme-mapping>
   <caching-schemes>

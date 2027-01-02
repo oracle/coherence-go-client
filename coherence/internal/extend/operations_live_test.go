@@ -69,6 +69,15 @@ func testNativeOperations(t *testing.T, ctx context.Context, s, observer *cohere
 	if n == nil || *n != 3 {
 		t.Fatal("count all")
 	}
+	pager, e := coherence.NewValuePager(c, greater, 1, coherence.OrderBy(extractors.Inverse[int64]()))
+	check(t, e)
+	for _, want := range []int64{wide, 2} {
+		page, err := pager.Next(ctx)
+		check(t, err)
+		if len(page) != 1 || page[0] == nil || *page[0] != want {
+			t.Fatalf("wide value order %v", page)
+		}
+	}
 	ordered, e := coherence.QueryEntriesBy(ctx, c, greater, coherence.QueryLimits{MaxRows: 2, MaxBytes: 1024}, id, false)
 	check(t, e)
 	if len(ordered) != 2 || ordered[0].Key != "wide" || *ordered[1].Value != 2 {
@@ -153,9 +162,6 @@ func testNativeOperations(t *testing.T, ctx context.Context, s, observer *cohere
 	}
 	if ready, e := c.IsReady(ctx); e != nil || !ready {
 		t.Fatalf("v11 readiness: %v", e)
-	}
-	if _, e := coherence.NewEntryPager(c, nil, 10); !errors.Is(e, coherence.ErrUnsupportedOperation) {
-		t.Fatalf("numbered pager %v", e)
 	}
 	if v, e := coherence.Aggregate(ctx, c, aggregators.LongMax(id)); e != nil || v != nil {
 		t.Fatalf("empty maximum %v %v", v, e)

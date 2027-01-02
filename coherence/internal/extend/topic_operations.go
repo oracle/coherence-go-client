@@ -15,7 +15,7 @@ import (
 func (t *TopicChannel) Count(ctx context.Context) (int32, error) {
 	var n int32
 	err := t.call(ctx, true, 1, nil, false, func(d *decoder) {
-		n = d.topicInt()
+		n = d.boxedInt()
 		if n <= 0 {
 			d.err = errWire
 		}
@@ -71,7 +71,7 @@ func (t *TopicChannel) Remaining(ctx context.Context, group string, channels []i
 	}
 	var n int32
 	err := t.call(ctx, false, 1, m, false, func(d *decoder) {
-		n = d.topicInt()
+		n = d.boxedInt()
 		if n < 0 {
 			d.err = errWire
 		}
@@ -192,7 +192,7 @@ func (t *TopicChannel) LastCommitted(ctx context.Context) (map[int32]Position, e
 	err := t.call(ctx, false, 20, nil, false, func(d *decoder) {
 		d.expect(pofMap)
 		for range d.topicSize(maxTopicBatch) {
-			ch := d.topicInt()
+			ch := d.boxedInt()
 			p := d.position()
 			if _, duplicate := positions[ch]; ch < 0 || duplicate || d.err != nil {
 				d.err = errWire

@@ -1,4 +1,4 @@
-# Migrating filtered pages from Extend
+# Filtered query paging over gRPC and Extend
 
 Choose the operation from the desired navigation behavior.
 
@@ -6,14 +6,68 @@ Choose the operation from the desired navigation behavior.
 | --- | --- | --- |
 | Visit the whole cache | Unfiltered key, entry or value iteration | Opaque page cookie for that traversal |
 | Consume filtered rows in bounded batches | `StreamEntryPages` and the key and value variants | One query stream, split by the client |
-| Jump to page N, go forward or back | `NewEntryPager`, `NewKeyPager`, `NewValuePager` | Frozen query, page number and whether the last page was short |
+| Jump to page N, go forward or back | `NewEntryPager`, `NewKeyPager`, `NewValuePager` | Frozen query, page number and end state, plus a cache binding and filter cookie on Extend |
 
 For a single filtered traversal, prefer the stream. Treat a terminal error as
-an incomplete result even after receiving earlier batches. Numbered paging
+an incomplete result even after receiving earlier batches. Numbered paging over gRPC
 requires a proxy with the [sorted query](https://github.com/oracle/coherence/issues/228)
 and [LimitFilter](https://github.com/oracle/coherence/issues/248) fixes. The
 Go integration test checks the helper and the verified Netty implementation
 before exercising those calls. Check the actual deployment on every route.
+
+## Native Extend pages
+
+Use the existing pagers on an Extend POF session. For example, given a
+`NamedMap[string, int64]` named `totals`, fetch the highest values first.
+
+```go
+pages, err := coherence.NewEntryPager(totals, nil, 20,
+    coherence.OrderBy(extractors.Inverse[int64]()))
+if err != nil {
+    return err
+}
+first, err := pages.Next(ctx)
+if err != nil {
+    return err
+}
+third, err := pages.Page(ctx, 2)
+if err != nil {
+    return err
+}
+second, err := pages.Previous(ctx)
+```
+
+Each call requesting data sends one Query 41 with a LimitFilter. The
+[Go and Java tests](../coherence/internal/extend/pages_live_test.go)
+use pass-through POF on CE 14.1.1-0-29, 14.1.2-0-10, 15.1.1-0-6 and 26.10
+(NamedCache 10 through 13). Use an ordinary filter or nil. Query-only
+restrictions such as `InKeySet` cannot be nested inside a LimitFilter.
+
+* Without an order, the server selects the page. Go retains the validated
+  member and skip counts from the filter cookie. Key pages request keys only.
+* Entry and value pages support natural ascending `extractors.Safe[V](true)`
+  (nulls first) and descending `extractors.Inverse[V]()` (nulls last) for
+  `int16`, `int32`, `int64`, `bool` and `string`. Storage uses the comparator
+  to select candidates. Like Java RemoteNamedCache, Go stably sorts **all**
+  returned candidates together, then takes the requested slice once.
+  Equal ranks keep their encounter order within that response. A later
+  response can choose different keys at a tie boundary.
+* Other comparators return `ErrUnsupportedOperation`. In particular, an
+  ascending nulls-last selection can omit a required candidate on stock
+  servers. Sorting the remaining rows cannot recover it. For explicit
+  bounded local ordering use `QueryEntriesBy` or `QueryEntriesOrdered`.
+* A page must fit one 16 MiB response and 1,048,576 rows. Ordered pages
+  can require the whole prefix through the end of the requested page.
+  Its requested length is subject to the same row limit. Deep jumps may
+  therefore be expensive or fail even with a small page size.
+
+The qualified profile returns null top and bottom anchors. Go rejects
+non-null anchors, an ordinary transfer cookie or inconsistent returned
+filter state. Only a complete, decoded page commits the new position.
+Cancellation or failure returns no partial page. After connection loss,
+channel replacement or observed truncate, use `Page(ctx, 0)` to restart
+on a live handle. Release or destruction requires reacquisition and a new
+pager. There is no automatic retry, durable cursor or snapshot.
 
 ## What the proxy returns
 
@@ -48,7 +102,7 @@ and ordering or use a service providing an explicit snapshot contract.
 
 ## What the comparator compares
 
-Use `OrderBy` on entry or value queries to order by values, including
+On gRPC use `OrderBy` on entry or value queries to order by values, including
 properties extracted from the value. Key pages have no comparator. A key
 predicate restricts membership and does not define sort order.
 

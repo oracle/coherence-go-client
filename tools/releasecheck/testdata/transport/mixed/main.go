@@ -285,6 +285,19 @@ func keys(ctx context.Context, x, g *coherence.Session) {
 	v, found, err := peer.Lookup(ctx, "null")
 	check(err)
 	require(v == nil && found, "lost mapped null on bulk write")
+
+	// Page the values written by gRPC without mutating the classic peer's fixture.
+	pages := must(coherence.NewEntryPager(peer, nil, 1, coherence.OrderBy(extractors.Safe[int64](true))))
+	first := must(pages.Next(ctx))
+	require(len(first) == 1 && first[0].Key == "null" && first[0].Value == nil, "lost ranked null")
+	second := must(pages.Next(ctx))
+	require(len(second) == 1 && second[0].Key == "wide", "lost ranked Long")
+	equal(second[0].Value, int64(9007199254740993))
+	require(len(must(pages.Next(ctx))) == 0, "unexpected third rank")
+	back := must(pages.Previous(ctx))
+	require(len(back) == 1 && back[0].Key == "wide", "wrong previous page")
+	equal(back[0].Value, int64(9007199254740993))
+	fmt.Println("Extend numbered pages verified against gRPC null and wide Long")
 }
 
 func observe(ctx context.Context, name string, writer, reader *coherence.Session) {

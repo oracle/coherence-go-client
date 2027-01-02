@@ -485,7 +485,7 @@ func (h *Handle) Prime(ctx context.Context, key []byte) (Event, error) {
 }
 
 func (h *Handle) Truncate(ctx context.Context) error {
-	op := operation{code: clearCache, mutation: true}
+	op := operation{code: clearCache, mutation: true, truncate: true}
 	op.fields.ints(1, pofTrue)
 	_, _, err := h.execute(ctx, op, nil, nil)
 	return err
@@ -546,6 +546,7 @@ func (s *Session) readResponse() ([]byte, error) {
 		for _, c := range s.caches {
 			if c.id == ch {
 				known = true
+				c.pageEpoch.Add(1)
 				if kind == notifyClosed {
 					c.destroyed = true
 				}

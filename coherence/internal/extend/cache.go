@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
@@ -77,6 +78,7 @@ type Cache struct {
 	name      string
 	id        int64
 	destroyed bool
+	pageEpoch atomic.Uint64
 }
 
 // Dial accepts only an explicit numeric loopback endpoint.
@@ -345,6 +347,7 @@ func (c *Cache) Release(ctx context.Context) error {
 const maxRetiredChannels = 256
 
 func (s *Session) retire(c *Cache) {
+	c.pageEpoch.Add(1)
 	delete(s.caches, c.name)
 	if len(s.retired) == maxRetiredChannels {
 		s.retired = slices.Delete(s.retired, 0, 1)

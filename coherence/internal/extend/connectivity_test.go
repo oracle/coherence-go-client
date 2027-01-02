@@ -282,6 +282,11 @@ func TestJavaConnectivity(t *testing.T) {
 		retained, err := coherence.GetNamedCache[string, int32](discovered, "routes")
 		check(t, err)
 		read(retained)
+		pager, err := coherence.NewKeyPager(retained, nil, 1)
+		check(t, err)
+		if rows, e := pager.Next(ctx); e != nil || len(rows) != 1 {
+			t.Fatalf("initial page: %v %v", rows, e)
+		}
 		afterLoss := observeRecovery(t, ctx, discovered, s)
 		transitions := make(chan coherence.SessionLifecycleEventType, 4)
 		discovered.AddSessionLifecycleListener(coherence.NewSessionLifecycleListener().OnAny(func(e coherence.SessionLifecycleEvent) { transitions <- e.Type() }))
@@ -309,6 +314,12 @@ func TestJavaConnectivity(t *testing.T) {
 		read(retained)
 		expect(coherence.Reconnected)
 		assertRoute(discovered, a, 2)
+		if rows, e := pager.Next(ctx); e == nil || rows != nil {
+			t.Fatalf("page migrated after %s: %v %v", mode, rows, e)
+		}
+		if rows, e := pager.Page(ctx, 0); e != nil || len(rows) != 1 {
+			t.Fatalf("page restart after %s: %v %v", mode, rows, e)
+		}
 		afterLoss()
 		assertRoute(s, a, 1)
 		read(cache)
