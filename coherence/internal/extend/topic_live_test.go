@@ -58,10 +58,13 @@ func TestJavaTopics(t *testing.T) {
 	if len(rows) != 1 || *rows[0].Value != 9007199254740997 || rows[0].Channel != 1 || rows[0].Timestamp.IsZero() {
 		t.Fatalf("Java message: %v", rows)
 	}
+	// Local close can precede the proxy's departure on the topic service.
+	// A late departure can invalidate the next subscriber's fresh receipt.
 	check(t, observed.Close(ctx))
 	if _, err = observed.Commit(ctx, 1, rows[0].Position); !errors.Is(err, coherence.ErrSubscriberClosed) {
 		t.Fatalf("closed commit: %v", err)
 	}
+	verify("closed", false)
 	retry, err := coherence.CreateSubscriber[int64](ctx, s, "from-java", subscriber.InSubscriberGroup("go"))
 	check(t, err)
 	again, err := coherence.ReceiveWait(ctx, retry)
@@ -86,6 +89,7 @@ func TestJavaTopics(t *testing.T) {
 	}
 	check(t, coherence.SubscriberHeartbeat(ctx, retry))
 	check(t, retry.Close(ctx))
+	verify("closed", false)
 	fresh, err := coherence.CreateSubscriber[int64](ctx, s, "from-java", subscriber.InSubscriberGroup("go"))
 	check(t, err)
 	empty, err := fresh.Receive(ctx)
@@ -94,6 +98,7 @@ func TestJavaTopics(t *testing.T) {
 		t.Fatal("committed row redelivered")
 	}
 	check(t, fresh.Close(ctx))
+	verify("closed", false)
 	t.Log("Java to Go verified wide value, exact channel and position, uncommitted redelivery and committed restart")
 
 	out, err := coherence.GetNamedTopic[int64](ctx, s, "from-go", topic.WithChannelCount(3))
@@ -149,6 +154,7 @@ func TestJavaTopics(t *testing.T) {
 	// initialization can stall against connection-close processing.
 	verify("read", false)
 	check(t, pub.Close(ctx))
+	verify("closed", false)
 	verifyReassignment(t, ctx, first, other, received)
 	check(t, out.DestroySubscriberGroup(ctx, "transfer"))
 	check(t, out.Close(ctx))
@@ -162,6 +168,10 @@ func TestJavaTopics(t *testing.T) {
 	}
 	verifyAnonymous(t, ctx, s, other)
 	verifyCanceledOffer(t, ctx, s, addr.String())
+	// Drain the fixture's clients before the final independent readback
+	// and JVM shutdown. Cleanup above also covers early test failures.
+	s.Close()
+	other.Close()
 	verify("topics", true)
 	t.Log("Go to Java verified ordered POF offer, independent group readback and cache isolation")
 }
