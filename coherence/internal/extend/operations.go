@@ -179,20 +179,25 @@ func (h *Handle) execute(ctx context.Context, op operation, previous *Session, c
 			return ErrReleased
 		}
 		owner = s
-		ch := s.caches[h.name].id
-		s.next++
-		m := op.request(ch, s.cacheVersion(), s.next, cookie)
-		kind := int64(0)
-		if op.traversal != nil {
-			kind = partial
-		}
 		var err error
-		result, err = s.exchangeWith(ctx, m, kind, op.mutation, func(frame []byte) (reply, error) {
-			return op.decode(frame, ch, kind, s.cacheVersion(), s.next)
-		})
+		result, err = h.exchangeOperation(ctx, s, op, cookie)
 		return err
 	})
 	return result, owner, err
+}
+
+// The caller holds the connection gate and has bound this handle.
+func (h *Handle) exchangeOperation(ctx context.Context, s *Session, op operation, cookie []byte) (reply, error) {
+	ch := s.caches[h.name].id
+	s.next++
+	m := op.request(ch, s.cacheVersion(), s.next, cookie)
+	kind := int64(0)
+	if op.traversal != nil {
+		kind = partial
+	}
+	return s.exchangeWith(ctx, m, kind, op.mutation, func(frame []byte) (reply, error) {
+		return op.decode(frame, ch, kind, s.cacheVersion(), s.next)
+	})
 }
 
 func (op operation) request(ch, version, id int64, cookie []byte) message {
@@ -446,30 +451,93 @@ func (h *Handle) PutAll(ctx context.Context, rows []Pair, ttl int64) error {
 	if len(rows) == 0 {
 		return nil
 	}
+	op, err := h.putAllOperation(rows, ttl)
+	if err != nil {
+		return err
+	}
+	r, _, err := h.execute(ctx, op, nil, nil)
+	if err == nil && len(r.rows) != 0 {
+		return errPutResult
+	}
+	return err
+}
+
+var errPutResult = fmt.Errorf("%w: unexpected expiry result", ErrUncertain)
+
+// The v10 baseline does not include CacheProcessors.PutAllWithExpiry (493).
+var ErrBundleExpiryUnsupported = errors.New("bundled expiry requires Extend NamedCache protocol 11 and processor 493")
+
+func (h *Handle) putAllOperation(rows []Pair, ttl int64) (operation, error) {
 	if len(rows) > maxRows {
-		return errWire
+		return operation{}, errWire
 	}
 	for _, row := range rows {
 		if len(row.Key) < 2 || len(row.Value) < 2 || row.Key[0] != external || row.Value[0] != external {
-			return errWire
+			return operation{}, errWire
 		}
 	}
 	if ttl != 0 {
-		return h.putAllExpiring(ctx, rows, ttl)
+		return h.putAllExpiring(rows, ttl)
 	}
 	op := operation{code: putAll, mutation: true}
 	op.fields.ints(1, pofMap, int64(len(rows)))
 	for _, row := range rows {
 		k, err := h.key(row.Key)
 		if err != nil {
-			return err
+			return operation{}, err
 		}
 		op.fields.binary(k)
 		op.fields.binary(row.Value)
 		if len(op.fields) > maxFrame {
-			return errWire
+			return operation{}, errWire
 		}
 	}
-	_, _, err := h.execute(ctx, op, nil, nil)
-	return err
+	return op, nil
+}
+
+// WriteBundle chooses the surviving callers after waiting for the shared
+// connection and any replacement cache channel. A non-nil processor means
+// keyed removal. Both operations have a single reply, never a page cookie.
+func (h *Handle) WriteBundle(ctx context.Context, ttl int64, remove []byte, claim func() ([]Pair, error)) ([]Pair, error) {
+	if h.released.Load() {
+		return nil, ErrReleased
+	}
+	var result reply
+	err := h.client.run(ctx, func(ctx context.Context, s *Session) error {
+		if ttl != 0 && s.cacheVersion() < 11 {
+			return ErrBundleExpiryUnsupported
+		}
+		if err := h.bind(ctx, s); err != nil {
+			return err
+		}
+		if h.released.Load() {
+			return ErrReleased
+		}
+		if err := contextError(ctx); err != nil {
+			return err
+		}
+		rows, err := claim()
+		if err != nil || len(rows) == 0 {
+			return err
+		}
+		var op operation
+		if remove == nil {
+			op, err = h.putAllOperation(rows, ttl)
+		} else {
+			keys := make([][]byte, len(rows))
+			for i := range rows {
+				keys[i] = rows[i].Key
+			}
+			op, err = h.selection(invokeKeys, keys, nil, remove)
+		}
+		if err != nil {
+			return err
+		}
+		result, err = h.exchangeOperation(ctx, s, op, nil)
+		if err == nil && remove == nil && len(result.rows) != 0 {
+			return errPutResult
+		}
+		return err
+	})
+	return result.rows, err
 }

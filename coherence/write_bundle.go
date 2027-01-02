@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
+	"github.com/oracle/coherence-go-client/v2/coherence/internal/extend"
 	"github.com/oracle/coherence-go-client/v2/coherence/processors"
 	pb "github.com/oracle/coherence-go-client/v2/proto"
 	pb1 "github.com/oracle/coherence-go-client/v2/proto/v1"
@@ -37,6 +38,7 @@ type WriteBundler[K comparable, V any] struct {
 
 type bundleWrite struct {
 	ctx      context.Context
+	dispatch mutationDispatch
 	entry    *pb.Entry
 	identity string
 	remove   bool
@@ -49,19 +51,17 @@ type bundleWrite struct {
 // first caller. A full batch, repeated key, change of operation or expiry,
 // or caller-specific metadata flushes it early. Close the worker when done.
 // Qualify PutAll and InvokeAll on the deployed service before use.
+// Extend bundles with a nonzero expiry require NamedCache 11 and
+// CacheProcessors.PutAllWithExpiry on the proxy and storage members.
+// After dispatch, cancellation returns ErrUncertainMutation with the
+// caller's cause and leaves the shared request running for other callers.
 func NewWriteBundler[K comparable, V any](source NamedMap[K, V], size int, delay time.Duration) (*WriteBundler[K, V], error) {
 	if source == nil || size <= 0 || delay <= 0 {
 		return nil, errors.New("write bundler requires a source, positive size and positive delay")
 	}
 	bc := source.getBaseClient()
-	if bc.extend != nil {
-		return nil, ErrUnsupportedOperation
-	}
-	if !bc.listenerActive() {
-		return nil, ErrReleased
-	}
-	if bc.session.IsClosed() {
-		return nil, ErrClosed
+	if err := bc.handleError(); err != nil {
+		return nil, err
 	}
 	life, stop := context.WithCancelCause(context.Background())
 	b := &WriteBundler[K, V]{bc: bc, size: size, delay: delay, life: life, stop: stop, incoming: make(chan *bundleWrite)}
@@ -99,18 +99,18 @@ func (b *WriteBundler[K, V]) submit(parent context.Context, key K, value *V, ttl
 	if err := context.Cause(b.life); err != nil {
 		return err
 	}
-	if !b.bc.listenerActive() {
-		return ErrReleased
+	if err := b.bc.handleError(); err != nil {
+		return err
 	}
 	raw, err := b.bc.keySerializer.Serialize(key)
 	if err != nil {
 		return err
 	}
-	_, id, err := b.bc.viewKey(string(raw))
+	entry := &pb.Entry{Key: bytes.Clone(raw)}
+	_, id, err := b.bc.viewKey(string(entry.Key))
 	if err != nil {
 		return err
 	}
-	entry := &pb.Entry{Key: bytes.Clone(raw)}
 	if value != nil {
 		if err = b.bc.session.checkWriteExpiry(pb1.NamedCacheRequestType_PutAll, ttl); err != nil {
 			return err
@@ -132,17 +132,22 @@ func (b *WriteBundler[K, V]) submit(parent context.Context, key K, value *V, ttl
 	}
 	select {
 	case <-ctx.Done():
-		return context.Cause(ctx)
+		return req.abandon(context.Cause(ctx))
 	case <-b.life.Done():
-		// Preserve a terminal error already delivered by the dispatched batch.
-		select {
-		case err := <-req.done:
-			return err
-		default:
-			return context.Cause(b.life)
-		}
+		return req.abandon(context.Cause(b.life))
 	case err := <-req.done:
 		return err
+	}
+}
+
+// The worker and a departing caller compete for inclusion in the batch.
+// Once included, stopping the wait cannot stop a shared mutation.
+func (r *bundleWrite) abandon(cause error) error {
+	select {
+	case err := <-r.done:
+		return err
+	default:
+		return r.dispatch.finish(cause)
 	}
 }
 
@@ -167,18 +172,14 @@ func (b *WriteBundler[K, V]) run() {
 		batch, later := b.collect(first)
 		next = later
 		err, dispatched := b.flush(batch)
-		if closed := context.Cause(b.life); closed != nil {
-			err = closed
-		}
 		for _, r := range batch {
-			if cause := context.Cause(r.ctx); cause != nil {
-				r.done <- cause
-			} else {
+			if r.ctx.Err() == nil && b.life.Err() == nil {
 				r.done <- err
 			}
 		}
 		if err != nil && dispatched {
-			b.stop(errors.Join(ErrWriteBundlerClosed, err))
+			// A queued or later caller did not participate in the failure.
+			b.Close()
 			return
 		}
 	}
@@ -221,84 +222,118 @@ func (b *WriteBundler[K, V]) flush(batch []*bundleWrite) (error, bool) {
 	if first.headers != nil {
 		ctx = metadata.NewOutgoingContext(ctx, first.headers)
 	}
-	if err := b.bc.ensureClientConnectionContext(ctx); err != nil {
+	if err := b.bc.ensureEntryConnection(ctx); err != nil {
 		return err, false
 	}
-	if !first.remove {
-		if err := b.bc.session.checkWriteExpiry(pb1.NamedCacheRequestType_PutAll, first.ttl); err != nil {
+	var agent preparedProcessor
+	if first.remove {
+		var err error
+		agent, err = b.bc.session.serializeProcessor(processors.Nop().AndThen(processors.ConditionalRemove(filters.Always(), false)))
+		if err != nil {
 			return err, false
 		}
+	} else if err := b.bc.session.checkWriteExpiry(pb1.NamedCacheRequestType_PutAll, first.ttl); err != nil {
+		return err, false
 	}
-	// Installing fences can wait for other readers. Recheck every caller
-	// after that wait and freeze the surviving group for dispatch.
+	// A fence can block, as can acquiring an Extend connection. Claim each
+	// surviving caller only after those waits. Keep the exact same frames
+	// for routing, invalidation and response validation.
 	fenced := make([][]byte, len(batch))
 	for i, r := range batch {
 		fenced[i] = r.entry.Key
 	}
 	defer b.bc.session.fenceNear(b.bc.name, fenced...)()
-	if err := context.Cause(ctx); err != nil {
-		return err, false
+
+	var entries []*pb.Entry
+	var pending map[string]bool
+	if first.remove {
+		pending = make(map[string]bool, len(batch))
 	}
-	if !b.bc.listenerActive() {
-		return ErrReleased, false
-	}
-	keys := make([][]byte, 0, len(batch))
-	entries := make([]*pb.Entry, 0, len(batch))
-	for _, r := range batch {
-		if r.ctx.Err() == nil {
-			keys = append(keys, r.entry.Key)
-			entries = append(entries, r.entry)
+	claim := func() error {
+		if err := context.Cause(ctx); err != nil {
+			return err
 		}
+		if err := b.bc.handleError(); err != nil {
+			return err
+		}
+		for _, r := range batch {
+			if r.ctx.Err() != nil || !r.dispatch.begin() {
+				continue
+			}
+			entries = append(entries, r.entry)
+			if first.remove {
+				pending[r.identity] = true
+			}
+		}
+		return nil
 	}
-	if len(keys) == 0 {
-		return nil, false
+	var err error
+	if h := b.bc.extend; h != nil {
+		var results []extend.Pair
+		results, err = h.WriteBundle(ctx, first.ttl.Milliseconds(), agent.frame, func() ([]extend.Pair, error) {
+			if e := claim(); e != nil {
+				return nil, e
+			}
+			rows := make([]extend.Pair, len(entries))
+			for i, r := range entries {
+				rows[i] = extend.Pair{Key: r.Key, Value: r.Value}
+			}
+			return rows, nil
+		})
+		err = extendError(err)
+		if err == nil && first.remove {
+			accept := b.removalResult(pending, agent)
+			for _, row := range results {
+				if err = accept(row.Key, row.Value); err != nil {
+					break
+				}
+			}
+		}
+	} else {
+		if err = claim(); err != nil || len(entries) == 0 {
+			return err, false
+		}
+		if first.remove {
+			keys := make([][]byte, len(entries))
+			for i, r := range entries {
+				keys[i] = r.Key
+			}
+			err = b.bc.streamInvokeAll(ctx, agent.frame, keys, nil, b.removalResult(pending, agent))
+		} else {
+			err = b.bc.putAllEncoded(ctx, entries, first.ttl)
+		}
 	}
 	if first.remove {
-		return b.removeAll(ctx, keys), true
+		if err == nil && len(pending) != 0 {
+			err = errors.Join(ErrUncertainMutation, errors.New("incomplete bundled removal results"))
+		}
+		if err != nil && len(pending) < len(entries) && !errors.Is(err, ErrUncertainMutation) {
+			err = errors.Join(ErrUncertainMutation, err)
+		}
 	}
-	return b.bc.putAllEncoded(ctx, entries, first.ttl), true
+	return err, len(entries) > 0
 }
 
-// ConditionalRemove alone omits successful rows. Require one explicit
-// composite result per key, including absent keys. Even a clean early EOF
-// must not be reported as a complete removal.
-func (b *WriteBundler[K, V]) removeAll(ctx context.Context, keys [][]byte) error {
-	agent, err := b.bc.session.serializeControl(processors.Nop().AndThen(processors.ConditionalRemove(filters.Always(), false)))
-	if err != nil {
-		return err
-	}
-	pending := make(map[string]bool, len(keys))
-	for _, key := range keys {
+// ConditionalRemove alone omits successful rows. The composite gives one
+// explicit [true, null] per target, including absent keys.
+func (b *WriteBundler[K, V]) removalResult(pending map[string]bool, agent preparedProcessor) func([]byte, []byte) error {
+	decode := invocationDecoder[[]any](b.bc.session, agent)
+	return func(key, value []byte) error {
 		_, id, err := b.bc.viewKey(string(key))
 		if err != nil {
-			return err
-		}
-		pending[id] = true
-	}
-	decode := processorDecoder[[]any](b.bc.session)
-	err = b.bc.streamInvokeAll(ctx, agent, keys, nil, func(key, value []byte) error {
-		_, id, err := b.bc.viewKey(string(key))
-		if err != nil {
-			return err
+			return errors.Join(ErrUncertainMutation, err)
 		}
 		if !pending[id] {
-			return errors.New("unexpected or duplicate bundled removal result")
+			return errors.Join(ErrUncertainMutation, errors.New("unexpected or duplicate bundled removal result"))
 		}
 		result, err := decode(value)
 		if err != nil {
-			return err
+			return errors.Join(ErrUncertainMutation, err)
 		}
 		if result == nil || len(*result) != 2 || (*result)[0] != true || (*result)[1] != nil {
-			return errors.New("invalid bundled removal result")
+			return errors.Join(ErrUncertainMutation, errors.New("invalid bundled removal result"))
 		}
 		delete(pending, id)
 		return nil
-	})
-	if err != nil {
-		return err
 	}
-	if len(pending) != 0 {
-		return errors.New("incomplete bundled removal results")
-	}
-	return nil
 }

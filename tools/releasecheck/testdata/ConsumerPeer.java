@@ -77,7 +77,7 @@ public final class ConsumerPeer {
                 var rows = CacheFactory.getCache(name);
                 require(rows.size() == 1 && Integer.valueOf(43).equals(rows.get("value")), name);
             }
-            for (String name : new String[]{"unconfirmed-grpc", "unconfirmed-extend"}) {
+            for (String name : new String[]{"unconfirmed-grpc", "unconfirmed-extend", "bundled-grpc", "bundled-extend"}) {
                 var rows = CacheFactory.getCache(name);
                 require(rows.size() == 1 && Integer.valueOf(78).equals(rows.get("key"))
                         && !rows.containsKey("absent"), name);

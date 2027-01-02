@@ -1774,12 +1774,9 @@ func (bc *baseClient[K, V]) generateMapEvent(client interface{}, eventResponse *
 	}
 }
 
-// Operations with an Extend implementation check handle lifetime here.
-// The adapter negotiates any replacement when it dispatches the request.
-func (bc *baseClient[K, V]) ensureEntryConnection(ctx context.Context) error {
-	if bc.extend == nil {
-		return bc.ensureClientConnectionContext(ctx)
-	}
+// Check only the original handle. This never reconnects or acquires a
+// replacement by name, so it is also safe to use before bundle admission.
+func (bc *baseClient[K, V]) handleError() error {
 	if bc.destroyed.Load() {
 		return ErrDestroyed
 	}
@@ -1788,6 +1785,18 @@ func (bc *baseClient[K, V]) ensureEntryConnection(ctx context.Context) error {
 	}
 	if bc.session.IsClosed() {
 		return ErrClosed
+	}
+	return nil
+}
+
+// Operations with an Extend implementation check handle lifetime here.
+// The adapter negotiates any replacement when it dispatches the request.
+func (bc *baseClient[K, V]) ensureEntryConnection(ctx context.Context) error {
+	if bc.extend == nil {
+		return bc.ensureClientConnectionContext(ctx)
+	}
+	if err := bc.handleError(); err != nil {
+		return err
 	}
 	return context.Cause(ctx)
 }

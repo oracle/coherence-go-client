@@ -40,11 +40,12 @@ func NewReadBundler[K comparable, V any](source NamedMap[K, V], size int, delay 
 	if source == nil || size <= 0 || delay <= 0 {
 		return nil, errors.New("read bundler requires a source, positive size and positive delay")
 	}
-	if source.getBaseClient().extend != nil {
-		return nil, ErrUnsupportedOperation
+	bc := source.getBaseClient()
+	if err := bc.handleError(); err != nil {
+		return nil, err
 	}
 	life, stop := context.WithCancelCause(context.Background())
-	return &ReadBundler[K, V]{bc: source.getBaseClient(), size: size, delay: delay, life: life, stop: stop}, nil
+	return &ReadBundler[K, V]{bc: bc, size: size, delay: delay, life: life, stop: stop}, nil
 }
 
 // Close cancels pending reads without releasing the source or its session.
@@ -65,9 +66,10 @@ type readGroup struct {
 	err         error
 }
 
-// Get returns a detached value and a presence flag. A stored null returns
-// (nil, true, nil). Duplicate keys share one wire request. Cancellation
-// removes only this caller. A transport error discards the whole batch.
+// Get returns a detached value and a presence flag. A stored null has
+// found=true even when the decoded pointer is nil. Duplicate keys
+// share one wire request. Cancellation removes only this caller.
+// A transport error discards the whole batch.
 // Each caller decodes its own value after successful completion. A request
 // with explicit outgoing gRPC metadata gets its own RPC. Shared calls use
 // session credentials, with individual contexts controlling cancellation
@@ -122,7 +124,10 @@ func (b *ReadBundler[K, V]) readError(ctx context.Context) error {
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
-	return context.Cause(b.life)
+	if err := context.Cause(b.life); err != nil {
+		return err
+	}
+	return b.bc.handleError()
 }
 
 func (b *ReadBundler[K, V]) join(ctx context.Context, key string) *readGroup {
@@ -184,7 +189,7 @@ func (b *ReadBundler[K, V]) dispatch(g *readGroup) {
 		b.pending = nil
 	}
 	b.mu.Unlock()
-	if g.err = b.bc.ensureClientConnectionContext(g.ctx); g.err != nil {
+	if g.err = b.bc.ensureEntryConnection(g.ctx); g.err != nil {
 		return
 	}
 	keys := make([][]byte, 0, len(g.slots))
