@@ -225,10 +225,10 @@ func (b *WriteBundler[K, V]) flush(batch []*bundleWrite) (error, bool) {
 	if err := b.bc.ensureEntryConnection(ctx); err != nil {
 		return err, false
 	}
-	var agent []byte
+	var agent preparedProcessor
 	if first.remove {
 		var err error
-		agent, err = b.bc.session.serializeControl(processors.Nop().AndThen(processors.ConditionalRemove(filters.Always(), false)))
+		agent, err = b.bc.session.serializeProcessor(processors.Nop().AndThen(processors.ConditionalRemove(filters.Always(), false)))
 		if err != nil {
 			return err, false
 		}
@@ -270,7 +270,7 @@ func (b *WriteBundler[K, V]) flush(batch []*bundleWrite) (error, bool) {
 	var err error
 	if h := b.bc.extend; h != nil {
 		var results []extend.Pair
-		results, err = h.WriteBundle(ctx, first.ttl.Milliseconds(), agent, func() ([]extend.Pair, error) {
+		results, err = h.WriteBundle(ctx, first.ttl.Milliseconds(), agent.frame, func() ([]extend.Pair, error) {
 			if e := claim(); e != nil {
 				return nil, e
 			}
@@ -282,7 +282,7 @@ func (b *WriteBundler[K, V]) flush(batch []*bundleWrite) (error, bool) {
 		})
 		err = extendError(err)
 		if err == nil && first.remove {
-			accept := b.removalResult(pending)
+			accept := b.removalResult(pending, agent)
 			for _, row := range results {
 				if err = accept(row.Key, row.Value); err != nil {
 					break
@@ -298,7 +298,7 @@ func (b *WriteBundler[K, V]) flush(batch []*bundleWrite) (error, bool) {
 			for i, r := range entries {
 				keys[i] = r.Key
 			}
-			err = b.bc.streamInvokeAll(ctx, agent, keys, nil, b.removalResult(pending))
+			err = b.bc.streamInvokeAll(ctx, agent.frame, keys, nil, b.removalResult(pending, agent))
 		} else {
 			err = b.bc.putAllEncoded(ctx, entries, first.ttl)
 		}
@@ -316,8 +316,8 @@ func (b *WriteBundler[K, V]) flush(batch []*bundleWrite) (error, bool) {
 
 // ConditionalRemove alone omits successful rows. The composite gives one
 // explicit [true, null] per target, including absent keys.
-func (b *WriteBundler[K, V]) removalResult(pending map[string]bool) func([]byte, []byte) error {
-	decode := processorDecoder[[]any](b.bc.session)
+func (b *WriteBundler[K, V]) removalResult(pending map[string]bool, agent preparedProcessor) func([]byte, []byte) error {
+	decode := invocationDecoder[[]any](b.bc.session, agent)
 	return func(key, value []byte) error {
 		_, id, err := b.bc.viewKey(string(key))
 		if err != nil {

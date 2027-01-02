@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 	pb "github.com/oracle/coherence-go-client/v2/proto"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -294,5 +295,31 @@ func TestWriteBundleOwnsSubmittedFrames(t *testing.T) {
 	call.result <- errors.Join(ErrUncertainMutation, io.ErrUnexpectedEOF)
 	if err := receiveListener(t, pending); !errors.Is(err, ErrUncertainMutation) || !errors.Is(err, io.ErrUnexpectedEOF) || receiveListener(t, f.keys) != string(entry.Key) {
 		t.Fatal("lost failure or wrong final invalidation", err)
+	}
+}
+
+// Object[] and Collection can both decode to [true, nil]. Only the first
+// is a CompositeProcessor confirmation.
+func TestWriteBundlePOFConfirmation(t *testing.T) {
+	s, _ := scriptedSession(t, "v0", false, nil, WithFormat("pof"))
+	s.pofCodec = pof.NewCodec(nil)
+	m, err := GetNamedMap[string, int32](s, "bundle-confirm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &compositeReplyClient{NamedCacheServiceClient: m.getBaseClient().client}
+	m.getBaseClient().client = fake
+	b, err := NewWriteBundler(m, 1, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	fake.value = []byte{0x15, 0x57, 2, 0x61, 0x64}
+	if err = b.Remove(t.Context(), "a"); err != nil {
+		t.Fatal(err)
+	}
+	fake.value = []byte{0x15, 0x55, 2, 0x61, 0x64}
+	if err = b.Remove(t.Context(), "a"); !errors.Is(err, ErrUncertainMutation) {
+		t.Fatalf("expected uncertain result for POF Collection, got %v", err)
 	}
 }
