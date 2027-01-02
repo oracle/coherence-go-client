@@ -18,6 +18,11 @@ before exercising those calls. Check the actual deployment on every route.
 
 ## Ordered gRPC pages
 
+By default the cursor uses CacheService 3. With
+[guarded operations](cache-capabilities.md) it requires CacheService 4 and
+checks the owners on the cursor stream before each open, continuation and
+explicit replay.
+
 Use `NewOrderedPages` when you need to stop between requests and continue
 in server order. The server remembers the last rank and key, so deleting
 the last row of one page does not remove the starting point for the next.

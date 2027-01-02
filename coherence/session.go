@@ -108,6 +108,7 @@ type SessionOptions struct {
 	extendProxy        string
 	extendIdentity     *extendIdentity
 	verifiedExpiry     *expiryPolicy
+	guardedCache       bool
 	extendQueues       *extendQueuePolicy
 	verifiedExtendSeek bool
 	Address            string

@@ -114,6 +114,10 @@ func (c *ContinuousAggregation[K, V, R]) request(parent context.Context, op pb.C
 		}
 		return data, extendError(err)
 	}
+	if bc.session.sessOpts.guardedCache {
+		query := op == pb.ContinuousAggregationRequest_Query
+		return bc.executeGuarded(ctx, OperationContinuousAggregation, &pb.ContinuousAggregationRequest{Operation: op, Filter: c.filter, Aggregator: c.agent}, query, !query)
+	}
 	return c.requestGRPC(ctx, op)
 }
 

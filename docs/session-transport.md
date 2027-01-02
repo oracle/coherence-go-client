@@ -142,6 +142,9 @@ timeouts are rejected.
 
 ## Check capabilities
 
+Use [per-cache capability checks](cache-capabilities.md) to inspect individual
+operations or require fresh owner evidence for sensitive gRPC calls.
+
 `session.GetTransport()` identifies the selected adapter.
 `session.Capabilities()` returns a value snapshot of protocol versions and
 client operations. A connected Extend cache uses Messaging 3,

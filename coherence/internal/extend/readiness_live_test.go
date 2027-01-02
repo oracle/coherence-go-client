@@ -53,6 +53,11 @@ func TestJavaReadiness(t *testing.T) {
 			noStorage, err := coherence.GetNamedMap[string, int32](s, "no-storage")
 			check(t, err)
 			for _, c := range []coherence.NamedMap[string, int32]{cache, noStorage} {
+				report, e := coherence.ProbeCacheCapabilities(ctx, c, coherence.OperationContinuousAggregation, coherence.OperationOrderedPages)
+				check(t, e)
+				if report[0].Effective != coherence.CapabilityUnknown || report[0].ProtocolSupported != (tc.version >= 13) || report[0].NamedCacheVersion != tc.version || report[1].ClientSupported || report[1].Effective != coherence.CapabilityUnknown {
+					t.Fatal("inferred deployment from native handshake", report)
+				}
 				got, e := c.IsReady(ctx)
 				if tc.version == 10 {
 					if got || !errors.Is(e, coherence.ErrUnsupportedOperation) {

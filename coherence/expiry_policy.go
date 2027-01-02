@@ -66,7 +66,7 @@ func memberUUID(raw []byte) string {
 
 // CacheServiceInfo describes the current ordinary cache connection. The
 // expiry flags report local permission to send nonzero TTLs, not advertised
-// server capabilities. v0 has no Init metadata and permits both operations.
+// server capabilities. v0 permits both unless guarded operations are required.
 type CacheServiceInfo struct {
 	ProtocolVersion   int32
 	ServerVersion     string
@@ -81,7 +81,7 @@ func (o *SessionOptions) cacheInfo(init *pb.InitResponse) CacheServiceInfo {
 		ServerVersion:   init.GetVersion(),
 		ProxyMemberUUID: memberUUID(init.GetProxyMemberUuid()),
 	}
-	if info.ProtocolVersion == 1 && o.verifiedExpiry != nil {
+	if info.ProtocolVersion >= 1 && o.verifiedExpiry != nil {
 		member := o.verifiedExpiry.members[info.ProxyMemberUUID]
 		info.BulkExpiry, info.ConditionalExpiry = member.Bulk, member.Conditional
 	}
@@ -99,7 +99,8 @@ func (s *Session) GetCacheServiceInfo() (CacheServiceInfo, error) {
 	}
 	m := s.v1StreamManagerCache
 	if m == nil {
-		return CacheServiceInfo{BulkExpiry: true, ConditionalExpiry: true}, nil
+		allowed := !s.sessOpts.guardedCache
+		return CacheServiceInfo{BulkExpiry: allowed, ConditionalExpiry: allowed}, nil
 	}
 	m.mutex.RLock()
 	defer m.mutex.RUnlock()

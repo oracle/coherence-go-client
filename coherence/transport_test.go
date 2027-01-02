@@ -80,7 +80,7 @@ func TestSessionTransportOptions(t *testing.T) {
 	for name, opt := range map[string]func(*SessionOptions){
 		"implicit address": WithAddress(""), "implicit TLS": func(o *SessionOptions) { o.PlainText = false },
 		"format": WithFormat("json"), "number": WithJSONNumbers(), "scope": WithScope("other"),
-		"expiry": WithVerifiedV1Expiry(), "ready": WithReadyTimeout(time.Second),
+		"guarded cache": WithGuardedCacheOperations(), "expiry": WithVerifiedV1Expiry(), "ready": WithReadyTimeout(time.Second),
 		"disconnect": WithDisconnectTimeout(time.Second), "request": WithRequestTimeout(-1),
 		"tls": WithTLSConfig(&tls.Config{}), "cert": WithTLSClientCert("cert"), "key": WithTLSClientKey("key"),
 		"CA": WithTLSCertsPath("CA"), "ignore": WithIgnoreInvalidCerts(),
