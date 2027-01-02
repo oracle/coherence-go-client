@@ -7,9 +7,9 @@
 package extend_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
-	"io"
 	"iter"
 	"maps"
 	"net"
@@ -19,8 +19,10 @@ import (
 	"time"
 
 	"github.com/oracle/coherence-go-client/v2/coherence"
+	"github.com/oracle/coherence-go-client/v2/coherence/extractors"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
 	"github.com/oracle/coherence-go-client/v2/coherence/internal/extend"
+	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 )
 
 // Keep the foreground connection alive while breaking both dedicated watches.
@@ -33,7 +35,7 @@ type membershipRelay struct {
 	sizes   []int
 }
 
-func measureMembership(t *testing.T, target string) *membershipRelay {
+func measureMembership(t *testing.T, target string, onQuery, onEvent func()) *membershipRelay {
 	t.Helper()
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	check(t, err)
@@ -67,8 +69,8 @@ func measureMembership(t *testing.T, target string) *membershipRelay {
 				defer proxy.Close()
 				stop := context.AfterFunc(ctx, func() { c.Close(); proxy.Close() })
 				defer stop()
-				wg.Go(func() { defer proxy.Close(); _, _ = io.Copy(proxy, c) })
-				extend.CopyReplies(c, proxy, func(n int) { r.mu.Lock(); r.sizes = append(r.sizes, n); r.mu.Unlock() })
+				wg.Go(func() { defer proxy.Close(); extend.RelayMembership(proxy, c, onQuery, nil, nil) })
+				extend.RelayMembership(c, proxy, nil, onEvent, func(n int) { r.mu.Lock(); r.sizes = append(r.sizes, n); r.mu.Unlock() })
 			})
 		}
 	})
@@ -102,7 +104,7 @@ func (r *membershipRelay) measure() (int, int) {
 }
 
 func testMembership(t *testing.T, ctx context.Context, target string, writer *coherence.Session) {
-	relay := measureMembership(t, target)
+	relay := measureMembership(t, target, nil, nil)
 	session, err := coherence.NewSession(ctx, coherence.WithTransport(coherence.TransportExtend), coherence.WithAddress(relay.Addr().String()), coherence.WithPlainText(), coherence.WithFormat("pof"))
 	check(t, err)
 	defer session.Close()
@@ -232,4 +234,99 @@ func testMembership(t *testing.T, ctx context.Context, target string, writer *co
 		t.Fatalf("large keys %d across %d responses, %d bytes", len(seen), fragments, total)
 	}
 	t.Logf("257 large keys across %d partial responses", fragments)
+}
+
+// Both keys route to the same partition, as checked by ReadyPeer. Even a
+// proxy which skips empty partitions can return an absent key for a fully
+// indexed InKeySet keys-only query.
+func testRestrictedMembership(t *testing.T, ctx context.Context, target string, writer *coherence.Session) {
+	t.Helper()
+	const missing, nullable = "absent-355", "nullable"
+	m, err := coherence.GetNamedCache[string, pof.RawValue](writer, "available")
+	check(t, err)
+	defer m.Release()
+	null := encoded(t, nil)
+	_, err = m.Put(ctx, nullable, null)
+	check(t, err)
+	for _, extracted := range []bool{false, true} {
+		testDirtyMembership(t, ctx, target, m, nullable, missing, extracted)
+	}
+	keys := []string{}
+	for row := range m.KeySetFilter(ctx, filters.InKeySet(filters.Always(), nullable, missing)) {
+		check(t, row.Err)
+		keys = append(keys, row.Key)
+	}
+	if len(keys) != 1 || keys[0] != nullable {
+		t.Errorf("restricted keys %v", keys)
+	}
+	value, found, err := m.Lookup(ctx, nullable)
+	check(t, err)
+	if !found || value == nil || !bytes.Equal(value.Bytes(), null.Bytes()) {
+		t.Fatal("lost mapped null")
+	}
+	t.Log("same-partition restricted keys, key and extracted view repairs checked")
+}
+
+func testDirtyMembership(t *testing.T, ctx context.Context, target string, m coherence.NamedCache[string, pof.RawValue], nullable, missing string, extracted bool) {
+	t.Helper()
+	_, err := m.Put(ctx, missing, encoded(t, int32(5)))
+	check(t, err)
+
+	// Let the two subscriptions complete. Force a deletion on the independent
+	// writer while the initial Query is in flight and forward the notification
+	// before its response. The view must reconcile the deleted key before use.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	changed := make(chan struct{})
+	deleted := make(chan error, 1)
+	before := sync.OnceFunc(func() {
+		old, e := m.Remove(ctx, missing)
+		if e == nil && old == nil {
+			e = errors.New("missing original mapping")
+		}
+		deleted <- e
+		if e == nil {
+			select {
+			case <-changed:
+			case <-ctx.Done():
+			}
+		}
+	})
+	relay := measureMembership(t, target, before, sync.OnceFunc(func() { close(changed) }))
+	reader, err := coherence.NewSession(ctx, coherence.WithTransport(coherence.TransportExtend), coherence.WithAddress(relay.Addr().String()), coherence.WithPlainText(), coherence.WithFormat("pof"))
+	check(t, err)
+	defer reader.Close()
+	source, err := coherence.GetNamedMap[string, pof.RawValue](reader, "available")
+	check(t, err)
+	var view interface {
+		ContainsKey(string) (bool, error)
+		Status() coherence.ViewStatus
+		Close()
+	}
+	expected := 2 // membership scan and restricted repair
+	if extracted {
+		expected = 4 // each followed by the corresponding extraction
+		view, err = coherence.NewExtractedQueryCache(ctx, source, filters.Always(), extractors.Identity[int32]())
+	} else {
+		view, err = coherence.NewContinuousKeySet(ctx, source, filters.Always())
+	}
+	check(t, err)
+	defer view.Close()
+	select {
+	case e := <-deleted:
+		check(t, e)
+	default:
+		t.Fatal("missing bootstrap deletion")
+	}
+	_, responses := relay.measure()
+	if responses != expected || view.Status().QueueHighWater == 0 {
+		t.Fatalf("expected initial image and dirty repair, got %d responses, status %+v", responses, view.Status())
+	}
+	for _, k := range []string{nullable, missing} {
+		ok, e := view.ContainsKey(k)
+		check(t, e)
+		if ok != (k == nullable) {
+			t.Errorf("extracted=%v repaired membership %s=%v", extracted, k, ok)
+		}
+	}
 }

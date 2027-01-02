@@ -106,14 +106,15 @@ func (m *message) binary(b []byte) {
 }
 
 type operation struct {
-	code      int64
-	action    ContinuousAction
-	keysOnly  bool
-	fields    message
-	mutation  bool
-	allowed   map[string]struct{}
-	seen      map[string]struct{}
-	traversal *traversal
+	code          int64
+	action        ContinuousAction
+	keysOnly      bool
+	discardValues bool
+	fields        message
+	mutation      bool
+	allowed       map[string]struct{}
+	seen          map[string]struct{}
+	traversal     *traversal
 }
 
 // Keep duplicate detection and the byte budget across all fragments.
@@ -301,6 +302,9 @@ func (op operation) decode(frame []byte, ch, kind, version, id int64) (reply, er
 					return reply{}, errWire
 				}
 			}
+			if op.discardValues {
+				value = nil
+			}
 			out.rows = append(out.rows, Pair{key, value})
 		}
 	default:
@@ -433,9 +437,31 @@ func (h *Handle) GetAll(ctx context.Context, keys [][]byte, emit func([]byte, []
 	return h.stream(ctx, op, emit)
 }
 
-func (h *Handle) Query(ctx context.Context, filter []byte, keysOnly bool, emit func([]byte, []byte) error) error {
+// scan selects the same wire shape for public queries and watched view
+// repairs. A fully indexed InKeySet keys-only query can return an absent
+// key in an occupied partition. Keep the explicit restriction, but ask
+// storage for entries so it checks existence. Validate and charge the full
+// reply, then drop values before application decoding or image accounting.
+func (h *Handle) scan(filter, extractor []byte, keysOnly bool) (operation, error) {
+	if extractor != nil {
+		if keysOnly {
+			return operation{}, errWire
+		}
+		return h.selection(invokeFilter, nil, filter, extractor)
+	}
 	op, err := h.selection(query, nil, filter, nil)
-	op.keysOnly = keysOnly
+	if err != nil || !keysOnly {
+		return op, err
+	}
+	// The control encoder allows InKeySetFilter only at the root.
+	const inKeySetFilter = 72
+	op.discardValues = bytes.HasPrefix(filter, packed([]byte{external}, inKeySetFilter))
+	op.keysOnly = !op.discardValues
+	return op, nil
+}
+
+func (h *Handle) Query(ctx context.Context, filter []byte, keysOnly bool, emit func([]byte, []byte) error) error {
+	op, err := h.scan(filter, nil, keysOnly)
 	if err != nil {
 		return err
 	}

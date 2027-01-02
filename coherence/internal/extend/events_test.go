@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"slices"
 	"testing"
@@ -324,21 +325,76 @@ func TestRetiredChannelBound(t *testing.T) {
 	}
 }
 
-// CopyReplies observes only complete partial-response bodies. It excludes
-// negotiation, listener ACKs, events and the packed length prefix.
-func CopyReplies(client, proxy net.Conn, record func(int)) {
-	s := newSession(proxy)
+// RelayMembership observes complete frames before forwarding them. Only
+// partial response bodies count towards the measured transfer sizes.
+func RelayMembership(dst, src net.Conn, onQuery, onEvent func(), record func(int)) {
+	s := newSession(src)
 	for {
 		frame, err := s.readFrame()
 		if err != nil {
 			return
 		}
 		d := decoder{Reader: bytes.NewReader(frame)}
-		if d.number(32) > 0 && d.number(32) == partial && d.err == nil {
-			record(len(frame))
+		if ch, kind := d.number(32), d.number(32); ch > 0 && d.err == nil {
+			switch {
+			case kind == query && onQuery != nil:
+				onQuery()
+			case kind == mapEvent && onEvent != nil:
+				onEvent()
+			case kind == partial && record != nil:
+				record(len(frame))
+			}
 		}
-		if _, err = client.Write(append(packed(nil, int64(len(frame))), frame...)); err != nil {
+		if _, err = dst.Write(append(packed(nil, int64(len(frame))), frame...)); err != nil {
 			return
 		}
+	}
+}
+
+func TestNoStorageNotification(t *testing.T) {
+	for _, tc := range []struct {
+		name, frame string
+		version     int32
+		valid       bool
+	}{
+		{"sibling", "08380a", 10, true},
+		{"traced", "08380d0064", 13, true},
+		{"unknown", "09380a", 10, false},
+		{"wrong version", "08380b", 10, false},
+		{"legacy trace", "08380a0064", 10, false},
+		{"not a trace", "08380d004101", 13, false},
+		{"extra property", "08380d00640164", 13, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, p := pipeCache(t)
+			s := c.session
+			s.profile.NamedCache = tc.version
+			sibling := &Cache{session: s, id: 8, name: "idle"}
+			s.caches[sibling.name] = sibling
+			k, v := stringKey(t, "k"), encoded(t, "v").Bytes()
+			done := make(chan error, 1)
+			go func() { _, err := c.Put(t.Context(), k, v); done <- err }()
+			expectRequest(t, p, "0705")
+			if tc.valid {
+				ack := request(7, 0, int64(tc.version), 1)
+				ack.ints(3, pofNull)
+				writeTogether(t, p, tc.frame, fmt.Sprintf("%x", []byte(ack)))
+				check(t, <-done)
+				if sibling.destroyed || c.destroyed || s.IsClosed() {
+					t.Fatal("storage notification retired cache or session")
+				}
+			} else {
+				respond(t, p, wireBytes(t, tc.frame))
+				if err := <-done; !errors.Is(err, ErrUncertain) || !errors.Is(err, errWire) {
+					t.Fatalf("unexpected response %v", err)
+				}
+			}
+		})
+	}
+	events := make(chan Event, 1)
+	w, p := openTestWatch(t, events)
+	respond(t, p, wireBytes(t, "07380a"))
+	if err := w.Wait(); !errors.Is(err, errNoStorage) || len(events) != 0 {
+		t.Fatalf("expected gap without event, got %v and %d events", err, len(events))
 	}
 }

@@ -20,8 +20,10 @@ type ContinuousKeySet[K comparable, V any] struct {
 }
 
 // NewContinuousKeySet subscribes with lite listeners and loads matching
-// keys without fetching source values. It uses the same predicate and
-// options as [NewContinuousQueryCache]. The caller owns the source.
+// keys. Extend uses key-only image scans. During restricted repairs it
+// checks membership from entries and discards the serialized values.
+// The predicate and options match [NewContinuousQueryCache]. The caller
+// owns the source.
 func NewContinuousKeySet[K comparable, V any](ctx context.Context, source NamedMap[K, V], predicate filters.Filter, options ...ViewOption) (*ContinuousKeySet[K, V], error) {
 	view, err := newContinuousQueryCache(ctx, source, predicate, viewMode{keysOnly: true}, options...)
 	if err != nil {

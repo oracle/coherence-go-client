@@ -178,6 +178,17 @@ a map at 5. Strip just the integer routing decoration. Check the complete
 serialized key identity across fragments, even for keys sharing a partition.
 Keep one channel, one deadline and the original row, byte and cookie limits.
 
+For an explicit `InKeySet`, use entry format throughout the traversal.
+On stock CE 14.1.1-0-29, 14.1.2-0-10, 15.1.1-0-6 and 26.10 a keys-only
+query returned a missing key in the same partition as a stored null.
+Reading entries checks the backing mapping and keeps the original
+restriction. Go validates and counts the value frames, then discards
+them for key results. The same rule applies to restricted repairs of key
+views and membership checks for extracted views. `TestJavaReadiness`
+deletes a key after subscription and before the initial scan, observes
+the deletion on the view channel and checks both repaired images. Java
+verifies the partition and the final mappings independently.
+
 `TestJavaCache/Membership` counts complete partial-response bodies on the
 loopback proxy, excluding length prefixes and unrelated traffic. On stock
 CE 26.10, 257 entries with 4 KiB values took 1,057,175 bytes. The initial

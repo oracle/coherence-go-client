@@ -432,3 +432,35 @@ func TestKeyOnlyResponseShape(t *testing.T) {
 		}
 	}
 }
+
+// The server can return requested but absent keys in a keys-only
+// InKeySet result. Every fragment must use entries, including repairs.
+func TestRestrictedKeyTransfer(t *testing.T) {
+	h := &Handle{}
+	op, err := h.scan(object(72), nil, true)
+	check(t, err)
+	for i, key := range []string{"first", "second"} {
+		id := int64(i + 1)
+		want := request(7, query, namedCacheMin, id)
+		want.ints(1, 72, 0, -1)
+		var cookie []byte
+		if i > 0 {
+			cookie = []byte{1, 2}
+			want.ints(3)
+			want.binary(cookie)
+		}
+		if got := op.request(t.Context(), 7, namedCacheMin, id, cookie); !bytes.Equal(got, want) {
+			t.Fatalf("request %x, want %x", got, want)
+		}
+		frame := packed(fragment(t, query, id, key, nil), -1)
+		before := op.traversal.bytes
+		reply, err := op.decode(frame, 7, partial, namedCacheMin, id)
+		check(t, err)
+		if op.traversal.bytes-before != len(frame) || len(reply.rows) != 1 || reply.rows[0].Value != nil || !bytes.Equal(reply.rows[0].Key, stringKey(t, key)) {
+			t.Fatal("did not charge complete entry and retain only its key")
+		}
+	}
+	if _, err := op.decode(packed(keyFragment(3, nil, stringKey(t, "third")), -1), 7, partial, namedCacheMin, 3); err == nil {
+		t.Fatal("accepted keys without proof of membership")
+	}
+}
