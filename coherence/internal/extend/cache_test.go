@@ -153,8 +153,9 @@ func TestUncertainWrite(t *testing.T) {
 	for _, scenario := range []string{"partial send", "lost reply", "cancel", "mismatched reply", "invalid reply", "close"} {
 		t.Run(scenario, func(t *testing.T) {
 			c, peer := pipeCache(t)
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
+			cause := errors.New("stop after dispatch")
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
 			k, v := stringKey(t, "k"), encoded(t, "v").Bytes()
 			done := make(chan error, 1)
 			go func() { _, err := c.Put(ctx, k, v); done <- err }()
@@ -169,7 +170,7 @@ func TestUncertainWrite(t *testing.T) {
 				case "lost reply":
 					peer.Close()
 				case "cancel":
-					cancel()
+					cancel(cause)
 				case "close":
 					c.session.Close()
 				case "mismatched reply":
@@ -179,7 +180,7 @@ func TestUncertainWrite(t *testing.T) {
 				}
 			}
 			err := <-done
-			if !errors.Is(err, ErrUncertain) || (scenario == "cancel" && !errors.Is(err, context.Canceled)) {
+			if !errors.Is(err, ErrUncertain) || (scenario == "cancel" && (!errors.Is(err, context.Canceled) || !errors.Is(err, cause))) {
 				t.Fatalf("expected uncertain mutation, got %v", err)
 			}
 			if _, err := c.Remove(t.Context(), k); !errors.Is(err, net.ErrClosed) {
@@ -209,5 +210,20 @@ func TestCancelQueuedWrite(t *testing.T) {
 	respond(t, peer, wireBytes(t, "07000a004201035b00"))
 	check(t, <-read)
 	c.session.Close()
+	expectClosed(t, peer)
+}
+
+// A failure flag on the matching cache channel and request is a peer
+// rejection. A mismatched response cannot settle the operation.
+func TestMatchingMutationRefusal(t *testing.T) {
+	c, peer := pipeCache(t)
+	k, v := stringKey(t, "k"), encoded(t, "v").Bytes()
+	done := make(chan error, 1)
+	go func() { _, err := c.Put(t.Context(), k, v); done <- err }()
+	expectRequest(t, peer, "07050a004201")
+	respond(t, peer, wireBytes(t, "07000a00420101610364"))
+	if err := <-done; !errors.Is(err, errRejected) || errors.Is(err, ErrUncertain) {
+		t.Fatal(err)
+	}
 	expectClosed(t, peer)
 }

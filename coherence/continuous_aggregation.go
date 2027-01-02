@@ -118,6 +118,9 @@ func (c *ContinuousAggregation[K, V, R]) request(parent context.Context, op pb.C
 	if err = bc.ensureClientConnectionContext(ctx); err != nil {
 		return nil, err
 	}
+	if op != pb.ContinuousAggregationRequest_Query {
+		req.mutation = &mutationDispatch{}
+	}
 	var result *wrapperspb.BytesValue
 	err = m.streamResponses(ctx, req, kind, func(r *pb.NamedCacheResponse) error {
 		if op != pb.ContinuousAggregationRequest_Query || result != nil || r.GetMessage() == nil {

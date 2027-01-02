@@ -52,7 +52,7 @@ func (m *streamManagerV1) destroyCache(ctx context.Context, name string, owner l
 		return err
 	}
 	if err = op.wait(ctx); err != nil {
-		return err
+		return req.mutation.finish(err)
 	}
 
 	// A late or omitted event must not leave a successfully destroyed

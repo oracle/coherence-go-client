@@ -24,6 +24,9 @@ type Client struct {
 	topicChannels atomic.Int64
 	connect       func(context.Context) (*Session, error)
 	generation    uint64 // under gate
+	// Set once after Open and before publishing the client. Called under
+	// gate, never on the separate listener, queue or topic connections.
+	OnConnectionChange func(connected bool)
 }
 
 // Handle binds a cache name across connection generations until released.
@@ -123,14 +126,14 @@ func (c *Client) runOn(ctx context.Context, previous *Session, op func(context.C
 	case <-c.life.Done():
 		return net.ErrClosed
 	case <-ctx.Done():
-		return ctx.Err()
+		return contextError(ctx)
 	case c.gate <- struct{}{}:
 	}
 	defer func() { <-c.gate }()
 	if c.IsClosed() {
 		return net.ErrClosed
 	}
-	if err := ctx.Err(); err != nil {
+	if err := contextError(ctx); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -156,18 +159,25 @@ func (c *Client) runOn(ctx context.Context, previous *Session, op func(context.C
 			s.Close()
 			return net.ErrClosed
 		}
+		if c.generation > 1 && c.OnConnectionChange != nil {
+			c.OnConnectionChange(true)
+		}
 	}
 	if op == nil {
 		return nil
 	}
 	err := op(ctx, s)
-	if s.IsClosed() {
-		c.current.CompareAndSwap(s, nil)
-	}
+	c.retireClosed(s)
 	if err != nil && c.IsClosed() {
 		return errors.Join(net.ErrClosed, err)
 	}
 	return err
+}
+
+func (c *Client) retireClosed(s *Session) {
+	if s.IsClosed() && c.current.CompareAndSwap(s, nil) && !c.IsClosed() && c.OnConnectionChange != nil {
+		c.OnConnectionChange(false)
+	}
 }
 
 func (c *Client) Ensure(ctx context.Context, name string) (*Handle, error) {
@@ -226,6 +236,7 @@ func (h *Handle) Release(ctx context.Context) {
 		if err := s.caches[h.name].Release(ctx); err != nil {
 			s.Close()
 		}
+		c.retireClosed(s)
 	}
 }
 

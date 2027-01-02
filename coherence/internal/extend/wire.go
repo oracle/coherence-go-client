@@ -459,6 +459,12 @@ func (d *decoder) responseHeader(channel, kind, version, id int64, ns bool) (int
 		if d.err != nil {
 			return 0, errWire
 		}
+		// The failure flag alone cannot settle a mutation if the
+		// response stops before the POF terminator.
+		var end [1]byte
+		if _, err := d.ReadAt(end[:], d.Size()-1); d.Len() == 0 || err != nil || end[0] != 0x40 {
+			return 0, errWire
+		}
 		if channel == 0 && kind == 0 && !ns {
 			return 0, d.redirect()
 		}

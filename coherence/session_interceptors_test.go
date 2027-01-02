@@ -19,6 +19,7 @@ import (
 
 	"github.com/oracle/coherence-go-client/v2/coherence/aggregators"
 	"github.com/oracle/coherence-go-client/v2/coherence/filters"
+	"github.com/oracle/coherence-go-client/v2/coherence/processors"
 	v0 "github.com/oracle/coherence-go-client/v2/proto"
 	v1 "github.com/oracle/coherence-go-client/v2/proto/v1"
 	"google.golang.org/grpc"
@@ -597,5 +598,62 @@ func TestSessionInterceptorsV1StreamsAndRecovery(t *testing.T) {
 	observation := interceptorNext(t, ctx, replacement, "subChannel")
 	if observation.protocol != string(cacheServiceProtocol) || observation.version != 1 || trace.count(method) != 6 {
 		t.Fatalf("replacement stream: %+v count=%d", observation, trace.count(method))
+	}
+}
+
+func (p *interceptorPeer) Put(ctx context.Context, req *v0.PutRequest) (*wrapperspb.BytesValue, error) {
+	if req.Cache == "reject" {
+		return nil, status.Error(codes.PermissionDenied, "write rejected")
+	}
+	return nil, p.wait(ctx, "put")
+}
+
+func (p *interceptorPeer) InvokeAll(_ *v0.InvokeAllRequest, stream v0.NamedCacheService_InvokeAllServer) error {
+	return p.wait(stream.Context(), "invoke")
+}
+
+func TestLegacyMutationOutcome(t *testing.T) {
+	address, _, p := startInterceptorPeer(t, "127.0.0.1:0", 0, 0)
+	session := interceptorSession(t, t.Context(), address, &interceptorTrace{})
+	m, err := GetNamedMap[int, string](session, "wait")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reject, err := GetNamedMap[int, string](session, "reject")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = reject.Put(t.Context(), 1, "x"); status.Code(err) != codes.PermissionDenied || errors.Is(err, ErrUncertainMutation) {
+		t.Fatal(err)
+	}
+	cause := errors.New("abandon RPC")
+	early, stop := context.WithCancelCause(t.Context())
+	stop(cause)
+	if _, err = m.Put(early, 1, "x"); !errors.Is(err, cause) || errors.Is(err, ErrUncertainMutation) {
+		t.Fatal(err)
+	}
+	for _, op := range []string{"put", "invoke", "size"} {
+		ctx, cancel := context.WithCancelCause(t.Context())
+		done := runListenerOp(func() error {
+			switch op {
+			case "put":
+				_, err := m.Put(ctx, 1, "x")
+				return err
+			case "invoke":
+				return (<-InvokeAll[int, string, any](ctx, m, processors.Touch())).Err
+			default:
+				_, err := m.Size(ctx)
+				return err
+			}
+		})
+		if got := receiveListener(t, p.waiting); got != op {
+			cancel(nil)
+			t.Fatal(got)
+		}
+		cancel(cause)
+		err := receiveListener(t, done)
+		if status.Code(err) != codes.Canceled || errors.Is(err, ErrUncertainMutation) != (op != "size") || !errors.Is(err, cause) {
+			t.Fatalf("%s: %v", op, err)
+		}
 	}
 }

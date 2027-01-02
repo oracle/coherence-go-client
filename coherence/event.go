@@ -40,13 +40,16 @@ const (
 	// as a result of a call to NamedMap.Release().
 	Released MapLifecycleEventType = "map_released"
 
-	// Connected raised when the session has connected.
+	// Connected is reserved for the initial connection. NewSession returns
+	// after opening the session and does not replay this event to listeners.
 	Connected SessionLifecycleEventType = "session_connected"
 
-	// Disconnected raised when the session has disconnected.
+	// Disconnected signals loss of the gRPC channel or the foreground
+	// Extend cache connection. Independent subscription gaps are separate.
 	Disconnected SessionLifecycleEventType = "session_disconnected"
 
-	// Reconnected raised when the session has re-connected.
+	// Reconnected signals gRPC recovery after the cache listener barrier,
+	// or a new Extend foreground handshake. Views rebuild independently.
 	Reconnected SessionLifecycleEventType = "session_reconnected"
 
 	// Closed raised when the session has been closed.

@@ -263,6 +263,9 @@ func deliverNotices[K comparable, V, E any](ctx context.Context, c *ContinuousQu
 			yield(zero, err)
 			return
 		}
+		if event.Kind == ViewReset {
+			c.bc.session.withdrawFronts(true)
+		}
 		if !yield(event, nil) {
 			return
 		}

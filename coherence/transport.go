@@ -38,7 +38,8 @@ var (
 	// perform the operation or honor a requested option. No fallback occurs.
 	ErrUnsupportedOperation = errors.New("unsupported operation for the selected transport")
 
-	// ErrUncertainMutation means an Extend mutation may have reached storage.
+	// ErrUncertainMutation means a mutation may have reached storage without
+	// confirmation. Use errors.Is to inspect both this marker and its cause.
 	// Reconcile with the server before deciding whether to write again.
 	ErrUncertainMutation = extend.ErrUncertain
 
@@ -292,6 +293,7 @@ func (s *Session) openExtend(ctx context.Context) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.extend.OnConnectionChange = s.extendTransition
 	return s, nil
 }
 

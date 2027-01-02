@@ -30,7 +30,7 @@ func TestJavaTopics(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	t.Cleanup(cancel)
-	addr, verify := startPeer(t, ctx, jar, "TopicPeer")
+	addr, verify := startInteractivePeer(t, ctx, jar, "TopicPeer")
 	open := func() *coherence.Session {
 		s, err := coherence.NewSession(ctx, coherence.WithTransport(coherence.TransportExtend), coherence.WithPlainText(), coherence.WithFormat("pof"), coherence.WithAddress(addr.String()), coherence.WithPOFMessaging(), coherence.WithRequestTimeout(10*time.Second))
 		check(t, err)
@@ -144,6 +144,10 @@ func TestJavaTopics(t *testing.T) {
 	if remaining != 2 {
 		t.Fatal(remaining)
 	}
+	// Start the Java observer while the publisher is live. On stock
+	// 26.10, opening it during connection-close processing can block
+	// PagedTopicCaches.ensureConnected against disconnected.
+	verify("subscribe", false)
 	check(t, pub.Close(ctx))
 	verifyReassignment(t, ctx, first, other, received)
 	check(t, out.DestroySubscriberGroup(ctx, "transfer"))
@@ -158,7 +162,7 @@ func TestJavaTopics(t *testing.T) {
 	}
 	verifyAnonymous(t, ctx, s, other)
 	verifyCanceledOffer(t, ctx, s, addr.String())
-	verify("topics")
+	verify("topics", true)
 	t.Log("Go to Java verified ordered POF offer, independent group readback and cache isolation")
 }
 

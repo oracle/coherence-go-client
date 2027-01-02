@@ -130,7 +130,7 @@ func (c Config) connect(ctx context.Context) (*Session, error) {
 			return nil, fmt.Errorf("%w: recursive redirect", errWire)
 		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, contextError(ctx)
 		}
 		// Only an unavailable route permits the next candidate. Stop on
 		// TLS, authentication, protocol or server refusal.
@@ -170,7 +170,7 @@ func (c Config) dial(ctx context.Context, e endpoint, ns, redirected bool) (*Ses
 	fail := func(err error) (*Session, error) {
 		_ = raw.Close()
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, contextError(ctx)
 		}
 		return nil, err
 	}
@@ -210,7 +210,7 @@ func (c Config) dial(ctx context.Context, e endpoint, ns, redirected bool) (*Ses
 		return fail(err)
 	}
 	if !stop() || ctx.Err() != nil {
-		return fail(ctx.Err())
+		return fail(contextError(ctx))
 	}
 	return s, nil
 }

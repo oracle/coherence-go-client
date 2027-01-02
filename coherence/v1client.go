@@ -59,6 +59,7 @@ type responseMessage struct {
 	namedQueueResponse *pb1.NamedQueueResponse
 	namedTopicResponse *pb1topics.TopicServiceResponse
 	complete           bool
+	malformed          bool
 	err                *string
 }
 
@@ -279,7 +280,7 @@ func (m *streamManagerV1) rejectMalformedResponse(id int64, err error) {
 	m.mutex.RUnlock()
 	if route.inbox != nil || route.ack != nil || route.messaging != nil {
 		message := err.Error()
-		m.processResponse(id, &responseMessage{err: &message})
+		m.processResponse(id, &responseMessage{err: &message, malformed: true})
 	}
 }
 
@@ -435,7 +436,7 @@ func (m *streamManagerV1) processResponse(reqID int64, resp *responseMessage) {
 		delete(m.requests, reqID)
 		var err error
 		if resp.err != nil {
-			err = errors.New(*resp.err)
+			err = resp.failure(*resp.err)
 		}
 		e.ack <- err
 	}

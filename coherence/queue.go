@@ -296,7 +296,7 @@ func getQueue[V any](ctx context.Context, s *Session, name string, kind NamedQue
 	if err != nil {
 		return nil, err
 	}
-	r, err := m.messagingCall(ctx, req, replyID)
+	r, err := m.messagingCall(ctx, req, replyID, nil)
 	if err != nil {
 		return nil, err
 	}

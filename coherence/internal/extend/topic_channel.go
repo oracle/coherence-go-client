@@ -383,7 +383,7 @@ func (t *TopicChannel) exchange(ctx context.Context, serviceCall bool, op int64,
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err = ctx.Err(); err != nil {
+	if err = contextError(ctx); err != nil {
 		return err
 	}
 	if s.IsClosed() {
@@ -415,9 +415,9 @@ func (t *TopicChannel) exchange(ctx context.Context, serviceCall bool, op int64,
 		}
 	}
 	if ctx.Err() != nil {
-		err = context.Cause(ctx)
+		err = contextError(ctx)
 	}
-	if mutation {
+	if mutation && !errors.Is(err, errRejected) {
 		return fmt.Errorf("%w: %w", ErrUncertain, err)
 	}
 	return err

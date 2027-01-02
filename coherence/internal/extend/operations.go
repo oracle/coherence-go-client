@@ -302,7 +302,15 @@ func (op operation) decode(frame []byte, ch, kind, version, id int64) (reply, er
 	return out, nil
 }
 
-func (h *Handle) stream(ctx context.Context, op operation, emit func([]byte, []byte) error) error {
+func (h *Handle) stream(ctx context.Context, op operation, emit func([]byte, []byte) error) (err error) {
+	// An invocation may have already applied a page before the next
+	// fragment is canceled, refused or loses its original connection.
+	var partialWrite bool
+	defer func() {
+		if partialWrite && err != nil && !errors.Is(err, ErrUncertain) {
+			err = errors.Join(ErrUncertain, err)
+		}
+	}()
 	var owner *Session
 	var cookie []byte
 
@@ -311,8 +319,9 @@ func (h *Handle) stream(ctx context.Context, op operation, emit func([]byte, []b
 		if err != nil {
 			return err
 		}
+		partialWrite = op.mutation && r.cookie != nil
 		for _, row := range r.rows {
-			if err = ctx.Err(); err != nil {
+			if err = contextError(ctx); err != nil {
 				return err
 			}
 			if err = emit(row.Key, row.Value); err != nil {

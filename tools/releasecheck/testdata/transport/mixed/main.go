@@ -11,8 +11,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/oracle/coherence-go-client/v2/coherence"
@@ -96,6 +100,8 @@ func main() {
 	observe(ctx, "from-extend", x, g)
 	observe(ctx, "from-grpc", g, x)
 	checkProfile(ctx, x, extendAddr)
+	lostReply(ctx, open, coherence.TransportGRPC, grpcAddr, x)
+	lostReply(ctx, open, coherence.TransportExtend, extendAddr, g)
 
 	// Retiring one provider cannot revoke handles on the other.
 	survivor := must(coherence.GetNamedCache[string, string](g, "shared"))
@@ -299,4 +305,108 @@ func checkProfile(ctx context.Context, x *coherence.Session, addr string) {
 	equal(must(c.Get(ctx, "hello")), "mixed")
 	require(x.Capabilities().TopicServiceVersion == 0 && x.Capabilities().ExtendGeneration == 1, "changed provider after refusal")
 	fmt.Println("unsupported operations rejected and messaging remained opt-in")
+}
+
+// Delay only the response direction. The other transport must observe
+// the write before we cancel, then overwrite it before releasing replies.
+func lostReply(ctx context.Context, open func(coherence.Transport, string) *coherence.Session, provider coherence.Transport, addr string, observer *coherence.Session) {
+	l := must(net.Listen("tcp4", "127.0.0.1:0"))
+	life, stop := context.WithCancel(ctx)
+	var tasks sync.WaitGroup
+	var hold atomic.Bool
+	held := make(chan struct{}, 1)
+	resume := make(chan struct{})
+	defer func() { stop(); _ = l.Close(); tasks.Wait() }()
+	tasks.Go(func() {
+		for {
+			down, err := l.Accept()
+			if err != nil {
+				return
+			}
+			tasks.Go(func() {
+				defer down.Close()
+				up, err := (&net.Dialer{}).DialContext(life, "tcp", addr)
+				if err != nil {
+					return
+				}
+				defer up.Close()
+				detach := context.AfterFunc(life, func() { _ = up.Close(); _ = down.Close() })
+				defer detach()
+				tasks.Go(func() { _, _ = io.Copy(up, down); _ = up.Close() })
+				buf := make([]byte, 32768)
+				for {
+					n, err := up.Read(buf)
+					if n > 0 {
+						if hold.Load() {
+							select {
+							case held <- struct{}{}:
+							default:
+							}
+							select {
+							case <-life.Done():
+								return
+							case <-resume:
+							}
+						}
+						if _, werr := down.Write(buf[:n]); werr != nil {
+							return
+						}
+					}
+					if err != nil {
+						return
+					}
+				}
+			})
+		}
+	})
+	writer := open(provider, l.Addr().String())
+	defer closeSession(writer)
+	name := "unconfirmed-" + string(provider)
+	cache := must(coherence.GetNamedCache[string, int32](writer, name))
+	witness := must(coherence.GetNamedCache[string, int32](observer, name))
+	require(must(cache.Get(ctx, "key")) == nil, "unexpected initial data")
+	cause := errors.New("abandon write")
+	before, cancel := context.WithCancelCause(ctx)
+	cancel(cause)
+	_, err := cache.Put(before, "absent", 76)
+	require(errors.Is(err, cause) && !errors.Is(err, coherence.ErrUncertainMutation), "pre-canceled write")
+	pending, abandon := context.WithCancelCause(ctx)
+	defer abandon(nil)
+	done := make(chan error, 1)
+	hold.Store(true)
+	go func() { _, err := cache.Put(pending, "key", 77); done <- err }()
+	wait, finish := context.WithTimeout(ctx, 10*time.Second)
+	defer finish()
+	select {
+	case <-held:
+	case <-wait.Done():
+		panic("no withheld reply")
+	case err := <-done:
+		panic(fmt.Sprintf("write finished early: %v", err))
+	}
+	for {
+		if value := must(witness.Get(wait, "key")); value != nil {
+			equal(value, int32(77))
+			break
+		}
+		select {
+		case <-wait.Done():
+			panic("applied write not observed")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	abandon(cause)
+	select {
+	case err := <-done:
+		require(errors.Is(err, cause) && errors.Is(err, coherence.ErrUncertainMutation), fmt.Sprintf("lost confirmation: %v", err))
+	case <-wait.Done():
+		panic("cancellation did not interrupt write")
+	}
+	equal(must(witness.Put(ctx, "key", 78)), int32(77))
+	hold.Store(false)
+	close(resume)
+	equal(must(cache.Get(ctx, "key")), int32(78))
+	require(must(witness.Get(ctx, "absent")) == nil, "pre-canceled write applied")
+	require(writer.GetTransport() == provider, "transport changed after cancellation")
+	fmt.Printf("withheld %s reply: peer verified 77, cancellation and 78 without replay\n", provider)
 }
