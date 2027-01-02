@@ -42,14 +42,22 @@ jobs:
         with:
           java-version: '21'
           distribution: zulu
-      - name: Exercise native Extend against a stock Java POF proxy
+      - name: Exercise native Extend against stock Java POF proxies
         env:
           EXTEND_COHERENCE_JAR: ${{ runner.temp }}/coherence-26.10.jar
+          EXTEND_COHERENCE_V10_JAR: ${{ runner.temp }}/coherence-14.1.1-0-29.jar
+          EXTEND_COHERENCE_V11_JAR: ${{ runner.temp }}/coherence-14.1.2-0-10.jar
         run: |
-          curl --fail --silent --show-error --retry 3 --max-time 60 --proto '=https' \
-            https://repo.maven.apache.org/maven2/com/oracle/coherence/ce/coherence/26.10/coherence-26.10.jar \
-            --output "$EXTEND_COHERENCE_JAR"
-          echo "1c973969ab3a469d4aa9d7a4d9a1d6841fb2063ff8766252160f19df6f6fa4cf  $EXTEND_COHERENCE_JAR" | sha256sum --check
+          fetch_coherence() {
+            curl --fail --silent --show-error --retry 3 --max-time 60 --proto '=https' \
+              "https://repo.maven.apache.org/maven2/com/oracle/coherence/ce/coherence/$1/coherence-$1.jar" \
+              --output "$2"
+            echo "$3  $2" | sha256sum --check
+          }
+          fetch_coherence 14.1.1-0-29 "$EXTEND_COHERENCE_V10_JAR" a8fd356687c41e3654edf6b549badbe1e93a6bc4d251d74438a731a71a6efa9a
+          fetch_coherence 14.1.2-0-10 "$EXTEND_COHERENCE_V11_JAR" 4353be734cad788209355a5f369e5551d5bbb43ec9d02d731791e0258063b403
+          fetch_coherence 26.10 "$EXTEND_COHERENCE_JAR" 1c973969ab3a469d4aa9d7a4d9a1d6841fb2063ff8766252160f19df6f6fa4cf
+          go test -race -v -count=1 -timeout=4m -run '^TestJavaReadiness$' ./coherence/internal/extend
           go test -race -v -count=1 -timeout=4m -run '^TestJava(Cache|Connectivity|Topics|Queues)$' ./coherence/internal/extend
       - name: Capture local read latency, allocations and RPC counts
         run: go test -run '^$' -bench '^BenchmarkNearReads$' -benchtime=1000x -benchmem -count=3 ./coherence

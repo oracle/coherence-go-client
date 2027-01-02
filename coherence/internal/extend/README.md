@@ -9,7 +9,7 @@ The Go client's gRPC defaults are unchanged.
 ## Scope
 
 * Connect by direct TCP or scoped NameService v1. For caches offer only Messaging 3,
-  CacheService 1 and NamedCache 10. Channel zero can reply with the Java
+  CacheService 1 and NamedCache 10–11. Channel zero can reply with the Java
   pre-negotiation factory version 4. Open CacheService on channel zero,
   ensure the cache on the service channel, and confirm the returned
   NamedCache channel ID before using it.
@@ -71,7 +71,7 @@ These are scripted controls. The CE 26.10 test uses the simple subscriber.
 
 [Go #461](https://github.com/oracle/coherence-go-client/issues/461) exercises
 [verified FIFO queues and deques](../../../docs/session-transport.md#native-extend-queues)
-on NamedCache 10. [QueuePeer.java](testdata/QueuePeer.java) provisions the
+on NamedCache 10 or 11. [QueuePeer.java](testdata/QueuePeer.java) provisions the
 stock simple queue index. It verifies Java reads of Go writes, including
 signed IDs, associated partition, a UTF-8 name and integers above 2^53.
 Go reads Java writes in both directions. Acquisition requires a false
@@ -91,6 +91,29 @@ and never-expire offers. It also checks release, clear, external truncate,
 destroy and canceled calls after Java confirms storage changes through
 a separate handle. Scripted tests reject malformed results and a channel
 close without a matching destroy acknowledgement.
+
+## Cache readiness
+
+Offer NamedCache `[11, 10]` (current, minimum) in OpenConnection property 3.
+The Java peer lists only downgrades in property 6 of its response. An
+omitted entry selects 11. Each new connection has its own selection,
+including a connection to a redirected endpoint. Only version 11 in this
+range can send ReadyRequest (61).
+
+Set these environment variables to stock CE core JAR paths, then run
+`go test -race -count=1 -v -run '^TestJavaReadiness$' ./coherence/internal/extend`
+from the repository root. Each case skips without its corresponding JAR.
+
+| Variable | CE version | Expected result |
+| --- | --- | --- |
+| `EXTEND_COHERENCE_V10_JAR` | 14.1.1-0-29 | 10, readiness unsupported, read and write succeed |
+| `EXTEND_COHERENCE_V11_JAR` | 14.1.2-0-10 | 11, true with storage and false without storage |
+| `EXTEND_COHERENCE_JAR` | 26.10 | 11, same results on a newer peer |
+
+[ReadyPeer.java](testdata/ReadyPeer.java) checks the storage-disabled
+service has no owners and reads back the Go write. The scripted tests
+also cover redirects, invalid replies, and a retained handle moving from
+11 to 10 and back with reused channel IDs.
 
 ## Cache operation coverage
 

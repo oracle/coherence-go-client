@@ -569,7 +569,7 @@ func (nc *NamedCacheClient[K, V]) Values(ctx context.Context) <-chan *StreamedVa
 // An example of when this method would return false would
 // be where a partitioned cache service that owns this cache has no
 // storage-enabled members.
-// If it is not supported by the gRPC proxy, an error will be returned.
+// Unsupported proxies return an error. Extend requires NamedCache version 11.
 func (nc *NamedCacheClient[K, V]) IsReady(ctx context.Context) (bool, error) {
 	return executeIsReady[K, V](ctx, nc.baseClient)
 }

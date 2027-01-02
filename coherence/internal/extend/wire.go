@@ -19,12 +19,13 @@ import (
 	"github.com/oracle/coherence-go-client/v2/coherence/pof"
 )
 
-// Each channel has its own message factory. Only these exact protocol
-// versions are offered. Channel zero is created *before* negotiation.
+// Channel zero is created before negotiation. Each cache connection
+// negotiates its own NamedCache factory, including watches and queues.
 const (
-	messaging  = 3
-	service    = 1
-	namedCache = 10
+	messaging         = 3
+	service           = 1
+	namedCacheMin     = 10
+	namedCacheCurrent = 11
 
 	openConnection        = 1
 	openChannel           = 11
@@ -149,7 +150,7 @@ func connectRequest(id int64, cfg Config, ns, redirected bool) (message, error) 
 			pof.MapEntry{Key: "NamedTopicProtocol", Value: []int32{1, 1}})
 	} else {
 		versions = append(versions, pof.MapEntry{Key: "CacheServiceProtocol", Value: []int32{service, service}},
-			pof.MapEntry{Key: "NamedCacheProtocol", Value: []int32{namedCache, namedCache}})
+			pof.MapEntry{Key: "NamedCacheProtocol", Value: []int32{namedCacheCurrent, namedCacheMin}})
 	}
 	if err := m.field(3, versions); err != nil {
 		return nil, err
@@ -258,15 +259,16 @@ func (d *decoder) uuid() {
 }
 
 type reply struct {
-	rows    []Pair
-	cookie  []byte
-	count   int
-	flag    bool
-	route   endpoint
-	channel int64
-	uri     string
-	value   pof.RawValue
-	found   bool
+	cacheVersion int32 // OpenConnection downgrade, zero if omitted
+	rows         []Pair
+	cookie       []byte
+	count        int
+	flag         bool
+	route        endpoint
+	channel      int64
+	uri          string
+	value        pof.RawValue
+	found        bool
 }
 
 func (d *decoder) singleton(key []byte) (pof.RawValue, bool) {
@@ -308,10 +310,29 @@ func decodeResponse(frame []byte, channel, kind, version, id int64, key []byte, 
 	switch {
 	case channel == 0 && kind == 0:
 		d.connectionIDs()
-		if redirected {
-			d.expect(10, pofTrue)
+		// Java returns only protocols negotiated below our maximum.
+		// Of the offered ranges only NamedCache can be downgraded.
+		next := d.number(32)
+		if next == 6 {
+			d.expect(pofMap, 1)
+			if ns || string(d.blob(pofString)) != "NamedCacheProtocol" {
+				return reply{}, errWire
+			}
+			d.expect(pofInt32, namedCacheMin)
+			result.cacheVersion = namedCacheMin
+			next = d.number(32)
 		}
-		// No downgrade map is valid for the offered singleton ranges.
+		if redirected {
+			if next != 10 {
+				return reply{}, errWire
+			}
+			d.expect(pofTrue)
+			next = d.number(32)
+		}
+		if next != -1 || d.err != nil || d.Len() != 0 {
+			return reply{}, errWire
+		}
+		return result, nil
 	case channel == 0:
 		d.expect(pofInt32)
 		result.channel = d.number(32)

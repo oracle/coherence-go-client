@@ -113,13 +113,18 @@ func startInteractivePeer(t *testing.T, ctx context.Context, jar, peer string) (
 	}
 	run("javac", append([]string{"-proc:none", "-cp", jar, "-d", classes}, files...)...)
 	run("java", "-cp", jar, "com.tangosol.io.pof.generator.PortableTypeGenerator", classes)
+	return runPeer(t, ctx, jar, peer, classes, "server.xml", "pof.xml")
+}
+
+func runPeer(t *testing.T, ctx context.Context, jar, peer, classes, config, pofConfig string) (netip.AddrPort, func(string, bool)) {
+	t.Helper()
 	proxy := port(t, 0)
 	cluster := port(t, proxy)
 	sep := string(os.PathListSeparator)
 	cmd := exec.CommandContext(ctx, "java", "-Xmx384m", "-Djava.net.preferIPv4Stack=true",
 		"-Dcoherence.localhost=127.0.0.1", "-Dcoherence.wka=127.0.0.1",
 		fmt.Sprintf("-Dcoherence.cluster=go-extend-%d-%d", os.Getpid(), proxy), "-Dcoherence.clusterport="+strconv.Itoa(cluster),
-		"-Dcoherence.cacheconfig=server.xml", "-Dcoherence.pof.config=pof.xml", "-Dcoherence.serializer=pof",
+		"-Dcoherence.cacheconfig="+config, "-Dcoherence.pof.config="+pofConfig, "-Dcoherence.serializer=pof",
 		"-Dproof.port="+strconv.Itoa(proxy), "-cp", classes+sep+"testdata"+sep+jar, "sample."+peer)
 	var log bytes.Buffer
 	cmd.Stderr = &log
@@ -182,7 +187,7 @@ func TestJavaCache(t *testing.T) {
 	if s.ID() == other.ID() || s.GetTransport() != coherence.TransportExtend || s.GetProtocolVersion() != -1 {
 		t.Fatal("unexpected session identity or transport")
 	}
-	wantCaps := coherence.SessionCapabilities{Transport: coherence.TransportExtend, ExtendGeneration: 1, ExtendEndpoint: addr.String(), MessagingVersion: 3, CacheServiceVersion: 1, NamedCacheVersion: 10, SingleEntry: true,
+	wantCaps := coherence.SessionCapabilities{Transport: coherence.TransportExtend, ExtendGeneration: 1, ExtendEndpoint: addr.String(), MessagingVersion: 3, CacheServiceVersion: 1, NamedCacheVersion: 11, SingleEntry: true,
 		Bulk: true, SinglePutExpiry: true, EntryProcessors: true, Aggregations: true, Queries: true, MapListeners: true, NearCache: true, Destroy: true}
 	if got := s.Capabilities(); got != wantCaps {
 		t.Fatalf("negotiation: %+v", got)

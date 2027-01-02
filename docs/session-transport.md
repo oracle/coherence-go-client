@@ -115,7 +115,7 @@ timeouts are rejected.
 `session.GetTransport()` identifies the selected adapter.
 `session.Capabilities()` returns a value snapshot of protocol versions and
 client operations. A connected Extend cache uses Messaging 3,
-CacheService 1 and NamedCache 10. A gRPC session reports its ordinary
+CacheService 1 and NamedCache 10 or 11. A gRPC session reports its ordinary
 cache protocol version and leaves the Extend-specific versions zero.
 These numbers belong to different protocols. They cannot establish
 storage-owner eligibility or deployment-specific fixes. The gRPC diagnostic
@@ -138,7 +138,8 @@ storage-owner eligibility or deployment-specific fixes. The gRPC diagnostic
 | `Truncate`, `Destroy` | Truncate clears data without individual deletes. Destroy deactivates the cache across the cluster. |
 | [Topics](#native-extend-topics) | Opt in with `WithPOFMessaging()`. Requires the separate TopicService 1 and NamedTopic 1 protocols. |
 | [FIFO queues and deques](#native-extend-queues) | Requires POF messaging and a verified, Java-provisioned simple queue for each name. |
-| Other remote operations | Unsupported, including readiness (v11), continuous aggregation (v13) and paged queues. |
+| Cache and map `IsReady` | NamedCache 11 checks storage readiness. Version 10 returns `ErrUnsupportedOperation`. |
+| Other remote operations | Unsupported, including continuous aggregation (v13) and paged queues. |
 
 For a typed value, `Lookup` returns `nil, false, nil` for absence,
 `nil, true, nil` for mapped null, and a non-nil pointer for zero.
@@ -150,11 +151,30 @@ local release, truncation and remote cache deactivation.
 The legacy method `cache.InvokeAll` on session-created handles now
 returns a stream error on both providers. Use the typed package functions instead.
 
+### Cache readiness
+
+Extend previously offered only NamedCache 10. It now offers versions 10
+through 11 and negotiates again on each new proxy connection. Use
+`session.Capabilities().NamedCacheVersion` for diagnostics. A retained
+handle can move to a different version after reconnect, so check the
+result of each `IsReady(ctx)` call.
+
+* On version 11, `true, nil` means the cache is ready at the time of the
+  request. A service with no storage members can return `false, nil`.
+* On version 10, `errors.Is(err, coherence.ErrUnsupportedOperation)` reports
+  that the client cannot ask the proxy. Ordinary cache operations remain
+  available. No readiness request goes on the wire.
+* Handle cancellation, connection failures and invalid replies as errors.
+  A successful connection alone tells you nothing about storage readiness.
+
+The gRPC default and its readiness behavior are unchanged. Queue readiness
+is a separate operation.
+
 ## Native Extend cache operations
 
 Use the same typed filters, extractors, processors and one-shot aggregators
 as on a POF gRPC session. The adapter encodes protocol objects separately
-from cache data. It negotiates NamedCache 10 and uses the POF types
+from cache data. It uses the POF types
 registered on the proxy and storage members. The interoperability tests
 use matching POF storage and a stock CE 26.10 POF proxy. Other serializer
 combinations have no qualification here.
@@ -270,7 +290,7 @@ each view. They use the session's discovery, identity and TLS settings.
 Registration waits for a matching acknowledgement. Removing one owner keeps
 other owners of that selector active. The last removal waits for the
 unsubscribe acknowledgement. Already queued callbacks can still run.
-User callbacks run on a worker. NamedCache 10 has no per-request flag for
+User callbacks run on a worker. Neither version has a per-request flag for
 `SetSynchronous`.
 
 * [Priming](listener-priming.md) uses a short-lived additional connection per
@@ -279,7 +299,7 @@ User callbacks run on a worker. NamedCache 10 has no per-request flag for
   the requesting owner. Recovery primes the remaining owners. Changes can race
   the initial value across connections. A priming request requires protocol 6,
   its explicit event flag requires 7 and expiry metadata requires 9. The Go
-  adapter negotiates 10. Transformed values reach only matching filter IDs.
+  adapter negotiates 10 or 11. Transformed values reach only matching filter IDs.
 * Near-cache hits can lag a remote write until the notification arrives.
   A detected listener gap revokes pending fills and clears resident entries.
   Reads can bypass the front until every active subscription is acknowledged

@@ -28,21 +28,21 @@ func TestNamedCacheEventFields(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := wireBytes(t, "0a"+tc.fields)
-			e, err := decodeEvent(&decoder{Reader: bytes.NewReader(data)})
+			e, err := decodeEvent(&decoder{Reader: bytes.NewReader(data)}, namedCacheMin)
 			check(t, err)
 			w := tc.want
 			if e.ID != w.ID || !slices.Equal(e.Filters, w.Filters) || !bytes.Equal(e.Key, w.Key) || !bytes.Equal(e.New, w.New) || !bytes.Equal(e.Old, w.Old) || e.Synthetic != w.Synthetic || e.Priming != w.Priming || e.Expired != w.Expired || e.Transformed != w.Transformed || e.Truncated != w.Truncated {
 				t.Fatalf("got %+v", e)
 			}
 			for i := range data {
-				if _, err := decodeEvent(&decoder{Reader: bytes.NewReader(data[:i])}); err == nil {
+				if _, err := decodeEvent(&decoder{Reader: bytes.NewReader(data[:i])}, namedCacheMin); err == nil {
 					t.Fatalf("accepted partial frame at %d", i)
 				}
 			}
 		})
 	}
 	for _, fields := range []string{"0a40", "09004102024c0315412a40", "0a004104024c0315412a40", "0a004102024c0315412a076140", "0a004101024c0315412a06410340", "0a004101024c0315412a0561056140", "0a0041010158420140024c0315412a40", "0a004101024c0315412a4040"} {
-		if _, err := decodeEvent(&decoder{Reader: bytes.NewReader(wireBytes(t, fields))}); err == nil {
+		if _, err := decodeEvent(&decoder{Reader: bytes.NewReader(wireBytes(t, fields))}, namedCacheMin); err == nil {
 			t.Fatalf("accepted %s", fields)
 		}
 	}

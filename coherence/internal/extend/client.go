@@ -151,7 +151,6 @@ func (c *Client) runOn(ctx context.Context, previous *Session, op func(context.C
 		}
 		c.generation++
 		s.profile.Generation = c.generation
-		s.profile.Messaging, s.profile.Service, s.profile.NamedCache = s.Versions()
 		c.current.Store(s)
 		if c.IsClosed() {
 			s.Close()

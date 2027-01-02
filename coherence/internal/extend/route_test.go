@@ -150,8 +150,8 @@ func TestRedirectSelection(t *testing.T) {
 				defer cancel()
 				c, err := Open(ctx, cfg)
 				if err == nil {
-					if c.Profile().Endpoint != b.Addr().String() {
-						err = errors.New("wrong endpoint")
+					if c.Profile().Endpoint != b.Addr().String() || c.Profile().NamedCache != 10 {
+						err = errors.New("wrong redirected endpoint or version")
 					}
 					c.Close()
 				}
@@ -175,8 +175,8 @@ func TestRedirectSelection(t *testing.T) {
 				if scenario == "recursive" {
 					respond(t, next, redirectReply(t, port(a)))
 				} else {
-					m := request(0, 0, 4, 1)
-					m.ints(3, pofArray, 2, 14, 0, 0, pofInt64, 1, -1, 14, 0, 0, pofInt64, 2, -1, 10, pofTrue)
+					m := versionReply("NamedCacheProtocol", 1, pofInt32, 10)
+					m.ints(10, pofTrue)
 					respond(t, next, m)
 					expectRequest(t, next, "000b03004202")
 					respond(t, next, wireBytes(t, "000c04004202034107"))

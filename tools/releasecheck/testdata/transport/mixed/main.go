@@ -77,10 +77,10 @@ func main() {
 	require(j.GetTransport() == coherence.TransportGRPC && j.GetOptions().Format == "json" && j.GetProtocolVersion() == expected, "mixed defaults")
 	require(g.GetTransport() == coherence.TransportGRPC && g.GetOptions().Format == "pof" && g.GetProtocolVersion() == expected, "gRPC negotiation")
 	profile := x.Capabilities()
-	require(profile.Transport == coherence.TransportExtend && x.GetProtocolVersion() == -1 && x.GetOptions().Format == "pof" && profile.ExtendEndpoint == extendAddr && profile.MessagingVersion == 3 && profile.CacheServiceVersion == 1 && profile.NamedCacheVersion == 10, "Extend negotiation")
+	require(profile.Transport == coherence.TransportExtend && x.GetProtocolVersion() == -1 && x.GetOptions().Format == "pof" && profile.ExtendEndpoint == extendAddr && profile.MessagingVersion == 3 && profile.CacheServiceVersion == 1 && profile.NamedCacheVersion == 11, "Extend negotiation")
 	info := must(g.GetCacheServiceInfo())
 	require(info.ProtocolVersion == expected && (expected == 0 && info.ServerVersion == "" || expected == 1 && info.ServerVersion == "26.10"), "unexpected server metadata: "+info.ServerVersion)
-	fmt.Printf("coexistence gRPC JSON/POF cache=%d Extend POF protocols=3/1/10\n", expected)
+	fmt.Printf("coexistence gRPC JSON/POF cache=%d Extend POF protocols=3/1/11\n", expected)
 
 	exchange(ctx, j, "native", "json")
 	closeSession(j)
@@ -92,7 +92,7 @@ func main() {
 	keys(ctx, x, g)
 	observe(ctx, "from-extend", x, g)
 	observe(ctx, "from-grpc", g, x)
-	unsupported(ctx, x, extendAddr)
+	checkProfile(ctx, x, extendAddr)
 
 	// Retiring one provider cannot revoke handles on the other.
 	survivor := must(coherence.GetNamedCache[string, string](g, "shared"))
@@ -229,7 +229,7 @@ func destroy(ctx context.Context, name string, writer, reader *coherence.Session
 	fmt.Println(name, "peer destruction verified")
 }
 
-func unsupported(ctx context.Context, x *coherence.Session, addr string) {
+func checkProfile(ctx context.Context, x *coherence.Session, addr string) {
 	if bad, err := coherence.NewSession(ctx, coherence.WithAddress(addr), coherence.WithPlainText(), coherence.WithTransport(coherence.TransportExtend), coherence.WithFormat("json")); err == nil {
 		bad.Close()
 		panic("accepted JSON on Extend")
@@ -239,8 +239,7 @@ func unsupported(ctx context.Context, x *coherence.Session, addr string) {
 	_, err := x.GetCacheServiceInfo()
 	require(errors.Is(err, coherence.ErrUnsupportedOperation), "gRPC diagnostics on Extend")
 	c := must(coherence.GetNamedCache[string, string](x, "shared"))
-	_, err = c.IsReady(ctx)
-	require(errors.Is(err, coherence.ErrUnsupportedOperation), "guessed readiness")
+	require(must(c.IsReady(ctx)), "shared cache is not ready on Extend")
 	_, err = coherence.GetNamedQueue[int64](ctx, x, "absent", coherence.Queue)
 	require(errors.Is(err, coherence.ErrUnsupportedOperation), "implicit queue")
 	_, err = coherence.GetNamedTopic[string](ctx, x, "absent")

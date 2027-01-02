@@ -22,7 +22,7 @@ func main() {
 		coherence.WithFormat("pof"), coherence.WithTransport(coherence.TransportExtend)))
 	defer closeSession(s)
 	c := s.Capabilities()
-	require(c.Transport == coherence.TransportExtend && c.ExtendEndpoint == os.Args[1] && c.MessagingVersion == 3 && c.CacheServiceVersion == 1 && c.NamedCacheVersion == 10, "unexpected native profile")
+	require(c.Transport == coherence.TransportExtend && c.ExtendEndpoint == os.Args[1] && c.MessagingVersion == 3 && c.CacheServiceVersion == 1 && c.NamedCacheVersion == 11, "unexpected native profile")
 	exchange(ctx, s, "default", "native")
-	fmt.Println("native Extend POF protocols=3/1/10")
+	fmt.Println("native Extend POF protocols=3/1/11")
 }
