@@ -118,6 +118,9 @@ func main() {
 	observe(ctx, "from-extend", x, g)
 	observe(ctx, "from-grpc", g, x)
 	checkProfile(ctx, x, extendAddr)
+	guarded(ctx, grpcAddr, expected)
+	transfer(ctx, x, g)
+	transfer(ctx, g, x)
 	maintained(ctx, x, g, expected)
 	for _, bundled := range []bool{false, true} {
 		lostReply(ctx, open, coherence.TransportGRPC, grpcAddr, x, bundled)
