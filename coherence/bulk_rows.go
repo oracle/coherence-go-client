@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027 Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -40,28 +40,42 @@ func (r bulkRows[K]) decode(frame []byte) (*K, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The POF key decoder verifies the original frame byte for byte. Do
-	// not compare ordinary Go values or convert a key through the value codec.
+	if key == nil {
+		if r.keys.Format() == "json" {
+			return nil, ErrInvalidJSONKey
+		}
+		return nil, pof.ErrUnsupported
+	}
+	if err = r.checkFrame(frame); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
+// checkFrame accounts for a wire identity without constructing an application
+// key. Decoding still has to verify the POF key is canonical.
+func (r bulkRows[K]) checkFrame(frame []byte) error {
 	identity := frame
 	invalid := pof.ErrUnsupported
 	if r.keys.Format() == "json" {
 		invalid = ErrInvalidJSONKey
-		if key == nil {
-			return nil, invalid
+		if len(frame) < 2 || frame[0] != jsonSerializationPrefix {
+			return invalid
 		}
+		var err error
 		identity, err = jsonkey.Normalize(bytes.TrimSpace(frame[1:]))
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
 	_, exists := r.ids[string(identity)]
-	if key == nil || exists != r.explicit {
-		return nil, fmt.Errorf("%w: duplicate or unexpected bulk result key", invalid)
+	if exists != r.explicit {
+		return fmt.Errorf("%w: duplicate or unexpected bulk result key", invalid)
 	}
 	if r.explicit {
 		delete(r.ids, string(identity))
 	} else {
 		r.ids[string(identity)] = struct{}{}
 	}
-	return key, nil
+	return nil
 }

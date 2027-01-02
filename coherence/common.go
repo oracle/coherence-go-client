@@ -109,6 +109,7 @@ type InvalidationStrategyType int
 
 // baseClient is a struct that is used for both NamedMap and NamedCache
 type baseClient[K comparable, V any] struct {
+	pages             pageGeneration
 	session           *Session
 	name              string          // Name of the NamedMap or NamedCache
 	sessionOpts       *SessionOptions // Options for the sessions
@@ -326,10 +327,16 @@ func executeTruncate[K comparable, V any](ctx context.Context, bc *baseClient[K,
 		return extendError(bc.extend.Truncate(newCtx))
 	}
 	if bc.session.GetProtocolVersion() > 0 {
+		// Capture both local handles before dispatch. A late ACK must
+		// never retire a same-name replacement.
+		cache := bc.session.getNamedCacheClient(bc.name)
+		namedMap := bc.session.getNamedMapClient(bc.name)
 		err = bc.session.v1StreamManagerCache.truncateCache(newCtx, bc.name)
 		if err != nil {
 			return err
 		}
+		// The ACK can precede the asynchronous truncate notification.
+		invalidatePages(cache, namedMap)
 	} else {
 		request := pb.TruncateRequest{Cache: bc.name, Scope: bc.sessionOpts.Scope}
 

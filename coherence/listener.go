@@ -556,6 +556,7 @@ func (r *listenerRegistry[K, V]) drain() {
 }
 
 func (bc *baseClient[K, V]) listenerGap() {
+	bc.invalidatePages()
 	r := bc.listeners
 	r.mu.Lock()
 	defer r.mu.Unlock()
